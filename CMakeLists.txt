@@ -17,6 +17,7 @@ add_library(relayup_core STATIC
   src/lock.cpp
   src/provider_file.cpp
   src/http_provider.cpp
+  src/archive.cpp
   src/applier.cpp
   src/update_manager.cpp
   src/self_update.cpp

@@ -1,5 +1,6 @@
 #include "relayup/http.h"
 
+#include "relayup/archive.h"
 #include "relayup/mini_json.h"
 #include "relayup/sha256.h"
 
@@ -581,6 +582,21 @@ Result<std::filesystem::path> HttpProvider::stage_artifact(
     if (!moved)
         return moved.error();
     std::filesystem::remove(meta_path, ec);
+
+    if (artifact.archive) {
+        const std::filesystem::path payload = staging_root / "payload";
+        std::filesystem::remove_all(payload, ec);
+        auto extracted = extract_archive(destination, payload);
+        if (!extracted) {
+            std::filesystem::remove(destination, ec);
+            return extracted.error();
+        }
+        std::filesystem::remove(destination, ec);
+        if (progress)
+            progress(existing, existing);
+        return payload;
+    }
+
     if (progress)
         progress(existing, existing);
     return destination;

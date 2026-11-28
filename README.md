@@ -22,7 +22,6 @@
 **非目标（留给后续版本）**
 
 - 真实 Ed25519 验签（骨架只有 `TestSignatureVerifier`）。
-- zip/tar 解包；`HttpProvider` 当前下载的是单个产物文件，尚未自动解包成目录。
 - 增量更新、多 CDN、灰度。
 - macOS 包签名/公证、Windows Authenticode。
 
@@ -50,6 +49,7 @@ include/relayup/
   verifier.h          验签抽象 + 骨架测试实现
   provider.h          UpdateProvider / FileSystemProvider
   http.h              HttpTransport / HttpProvider / TlsPolicy
+  archive.h           zip/tar 解包与路径校验
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚
@@ -147,6 +147,8 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 
 - 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
+- 归档产物：清单里 `"archive": true`（或 `"kind": "archive"`）时，下载完成后解包到 `staging_root/payload`；解包前校验条目，拒绝绝对路径、盘符、`..`，解包后拒绝符号链接。
+- 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希，`archive_sha256` 保留归档哈希。
 - TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
 - 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)。
 
@@ -377,7 +379,8 @@ feed/
 
 ## 11. 已知限制 / TODO
 
-- **HTTP 产物尚未自动解包**：`HttpProvider` 下载单个文件；要替换目录/`.app`，还需要 zip/tar 解包与目录树哈希校验。
+- **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`；已做条目路径预检，但仍建议后续替换为受控解包库。
+- **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
 - **验签是占位实现**：`TestSignatureVerifier` 只认 `"test-signature"`，不可用于生产。
 - **journal 未签名**：生产必须加签或限制安装目录白名单。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。

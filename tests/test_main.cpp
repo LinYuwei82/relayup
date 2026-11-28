@@ -1,4 +1,5 @@
 #include "relayup/applier.h"
+#include "relayup/archive.h"
 #include "relayup/http.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
@@ -52,6 +53,19 @@ std::string read_text(const std::filesystem::path &path)
     std::ifstream input(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(input),
                        std::istreambuf_iterator<char>());
+}
+
+bool make_zip(const std::filesystem::path &source_file, const std::filesystem::path &archive)
+{
+#ifdef _WIN32
+    const std::string command = "tar.exe -a -cf \"" + archive.string() + "\" -C \"" +
+                                source_file.parent_path().string() + "\" \"" +
+                                source_file.filename().string() + "\"";
+#else
+    const std::string command = "/usr/bin/ditto -c -k --norsrc \"" + source_file.string() +
+                                "\" \"" + archive.string() + "\"";
+#endif
+    return std::system(command.c_str()) == 0;
 }
 
 std::string lower_ascii(std::string value)
@@ -468,6 +482,76 @@ void test_manager_state_machine()
     std::filesystem::remove_all(root);
 }
 
+void test_archive_extraction()
+{
+    const auto root = make_temp("archive");
+    const std::string content = "archived-content";
+    write_text(root / "app.bin", content);
+    const auto archive = root / "app.zip";
+    CHECK(make_zip(root / "app.bin", archive));
+
+    const auto dest = root / "extract";
+    auto extracted = relayup::extract_archive(archive, dest);
+    CHECK(extracted.ok());
+    CHECK(extracted.ok() && read_text(dest / "app.bin") == content);
+
+    std::filesystem::remove_all(root);
+}
+
+void test_manager_archive_journal()
+{
+    const auto root = make_temp("manager-archive");
+    const std::string content = "archived-app";
+    const auto source_root = root / "feed";
+    const auto payload_file = root / "app.bin";
+    write_text(payload_file, content);
+    const auto archive = source_root / "app.zip";
+    CHECK(make_zip(payload_file, archive));
+
+    auto archive_hash = relayup::sha256_file(archive);
+    CHECK(archive_hash.ok());
+    const std::uint64_t archive_size =
+        static_cast<std::uint64_t>(std::filesystem::file_size(archive));
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"app.zip","size":)" + std::to_string(archive_size) +
+        R"(,"sha256":")" + archive_hash.value() +
+        R"(","signature":"test-signature","archive":true}})";
+    write_text(source_root / "manifest.json", manifest);
+
+    std::filesystem::create_directories(root / "install");
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = root / "work";
+    options.install_root = root / "install";
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+    options.health_file = "health";
+
+    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(source_root),
+                                   verifier);
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    if (checked.ok()) {
+        auto staged = manager.download_and_stage(checked.value().info);
+        CHECK(staged.ok());
+        if (staged.ok()) {
+            CHECK(staged.value().payload.filename() == "payload");
+            CHECK(read_text(staged.value().payload / "app.bin") == content);
+            CHECK(staged.value().journal.archive_sha256 == archive_hash.value());
+            CHECK(staged.value().journal.archive_size == archive_size);
+            auto tree_hash = relayup::sha256_tree(staged.value().payload);
+            CHECK(tree_hash.ok());
+            CHECK(tree_hash.ok() &&
+                  staged.value().journal.artifact_sha256 == tree_hash.value());
+        }
+    }
+
+    std::filesystem::remove_all(root);
+}
+
 void test_http_provider()
 {
     const auto root = make_temp("http-provider");
@@ -512,6 +596,44 @@ void test_http_provider()
             CHECK(staged.ok() && read_text(staged.value()) == body);
         }
         CHECK(raw->requests.size() >= 2);
+    }
+
+    // HTTP 归档：下载 zip 后解包为 payload
+    {
+        const std::string archived = "http-archived-app";
+        const auto payload_file = root / "http-app.bin";
+        write_text(payload_file, archived);
+        const auto archive = root / "http-app.zip";
+        CHECK(make_zip(payload_file, archive));
+        const std::string archive_bytes = read_text(archive);
+        auto archive_hash = relayup::sha256_file(archive);
+        CHECK(archive_hash.ok());
+        const std::uint64_t archive_size = archive_bytes.size();
+        const std::string archive_url = "https://example.com/pkg.zip";
+        const std::string archive_manifest =
+            R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+            R"("url":"pkg.zip","size":)" + std::to_string(archive_size) +
+            R"(,"sha256":")" + archive_hash.value() +
+            R"(","signature":"test-signature","archive":true}})";
+
+        auto fake = std::make_unique<FakeHttpTransport>();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{archive_manifest, "\"m\"", "date", false};
+        fake->resources[archive_url] = FakeHttpTransport::Resource{archive_bytes};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-archive";
+        relayup::HttpProvider provider(options, std::move(fake));
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-archive", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && staged.value().filename() == "payload");
+            CHECK(staged.ok() && read_text(staged.value() / "http-app.bin") == archived);
+        }
     }
 
     // 206 分块续传：manifest + 3 段 range
@@ -652,6 +774,8 @@ int main()
         test_apply_commit();
         test_apply_rollback();
         test_manager_state_machine();
+        test_archive_extraction();
+        test_manager_archive_journal();
         test_http_provider();
     } catch (const std::exception &error) {
         std::cerr << "unhandled exception: " << error.what() << "\n";

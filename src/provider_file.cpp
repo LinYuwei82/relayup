@@ -1,5 +1,6 @@
 #include "relayup/provider.h"
 
+#include "relayup/archive.h"
 #include "relayup/mini_json.h"
 #include "relayup/sha256.h"
 
@@ -47,6 +48,10 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
     artifact.sha256 = value.find("sha256") ? value.find("sha256")->as_string() : "";
     artifact.signature = value.find("signature") ? value.find("signature")->as_string() : "";
     artifact.size = value.find("size") ? value.find("size")->as_u64(0) : 0;
+    artifact.archive =
+        value.find("archive")
+            ? value.find("archive")->as_bool(false)
+            : (value.find("kind") && value.find("kind")->as_string() == "archive");
 
     if (artifact.url.empty() || !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
@@ -238,6 +243,18 @@ Result<std::filesystem::path> FileSystemProvider::stage_artifact(
             return make_error(ErrorCode::HashMismatch, "产物大小不匹配", "stage");
         if (progress)
             progress(size, size);
+
+        if (artifact.archive) {
+            const std::filesystem::path payload = staging_root / "payload";
+            std::filesystem::remove_all(payload, ec);
+            auto extracted = extract_archive(destination, payload);
+            if (!extracted) {
+                std::filesystem::remove(destination, ec);
+                return extracted.error();
+            }
+            std::filesystem::remove(destination, ec);
+            return payload;
+        }
         return destination;
     }
 

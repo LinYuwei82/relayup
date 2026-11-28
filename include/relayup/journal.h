@@ -24,8 +24,10 @@ struct Journal {
     std::string to_version;
     int to_build = 0;
 
-    std::string artifact_sha256; // 目录树哈希
+    std::string artifact_sha256; // 解包后的目录树哈希，Applier 用它校验 payload
     std::uint64_t artifact_size = 0;
+    std::string archive_sha256; // 可选的原始归档哈希
+    std::uint64_t archive_size = 0;
 
     std::string relaunch_exe; // 绝对路径，或相对 install_root
     std::vector<std::string> relaunch_args;

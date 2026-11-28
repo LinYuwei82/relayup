@@ -1,6 +1,7 @@
 #include "relayup/update_manager.h"
 
 #include "relayup/process.h"
+#include "relayup/sha256.h"
 
 #include <algorithm>
 #include <charconv>
@@ -26,6 +27,18 @@ std::vector<int> version_parts(std::string_view version)
         begin = end + 1;
     }
     return parts;
+}
+
+std::uint64_t tree_size_bytes(const std::filesystem::path &root)
+{
+    std::uint64_t total = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_regular_file(ec))
+            total += static_cast<std::uint64_t>(it->file_size(ec));
+    }
+    return total;
 }
 
 int compare_versions(std::string_view left, std::string_view right)
@@ -234,6 +247,17 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     if (!verifying)
         return verifying.error();
 
+    if (!std::filesystem::is_directory(staged.value(), ec)) {
+        finish(UpdateState::Failed);
+        return make_error(ErrorCode::InvalidManifest,
+                          "产物必须是目录；归档请在清单中声明 archive=true", "verify");
+    }
+    auto tree_hash = sha256_tree(staged.value());
+    if (!tree_hash) {
+        finish(UpdateState::Failed);
+        return tree_hash.error();
+    }
+
     Journal journal;
     journal.product = options_.product;
     journal.install_root = options_.install_root.string();
@@ -244,8 +268,10 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     journal.from_build = 0;
     journal.to_version = info.version;
     journal.to_build = info.build;
-    journal.artifact_sha256 = info.artifact.sha256;
-    journal.artifact_size = info.artifact.size;
+    journal.artifact_sha256 = tree_hash.value();
+    journal.artifact_size = tree_size_bytes(staged.value());
+    journal.archive_sha256 = info.artifact.archive ? info.artifact.sha256 : "";
+    journal.archive_size = info.artifact.archive ? info.artifact.size : 0;
     journal.relaunch_exe = options_.relaunch_exe;
     journal.relaunch_args = options_.relaunch_args;
     journal.health_file = options_.health_file;

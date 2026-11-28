@@ -25,10 +25,11 @@ bool is_safe_artifact_url(std::string_view url);
 bool is_sha256_hex(std::string_view value);
 
 struct Artifact {
-    std::string url; // 相对 provider 根目录；禁止绝对路径
+    std::string url; // 文件系统 Provider 下是相对路径；HTTP 下可为绝对 URL
     std::uint64_t size = 0;
     std::string sha256;
     std::string signature;
+    bool archive = false; // true: 下载/复制后解包，staging 结果为目录
 };
 
 struct UpdaterInfo {

@@ -166,9 +166,11 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
 
 ## 8. 当前边界与后续
 
-- 只下载单个文件，不自动解包 zip/tar；要更新目录/`.app`，下一步需要：
-  1. 解包到 `staging_root/payload`；
-  2. 对解包后的目录做 `sha256_tree`；
-  3. 在 journal 中记录“归档哈希”和“目录树哈希”两个值。
+- 归档产物在清单中声明 `"archive": true` 后，会解包到 `staging_root/payload`：
+  - 解包前先列出条目，拒绝绝对路径、盘符和 `..`；
+  - 解包后拒绝符号链接和特殊文件；
+  - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
+- journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
 - 未实现：HTTP 认证头、代理配置、SPKI pinning、HTTP/2 调优、多 CDN 故障转移。
+- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
