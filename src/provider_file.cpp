@@ -138,6 +138,17 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
+    bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
+    // rollout 支持数字或 {"percentage": n}，超出 0-100 时截断。
+    bundle.info.rollout = 100;
+    if (const json::Value *rollout = root.find("rollout")) {
+        const json::Value *percentage = rollout->is_object() ? rollout->find("percentage")
+                                                             : rollout;
+        if (percentage) {
+            const double value = percentage->as_number(100.0);
+            bundle.info.rollout = static_cast<int>(value < 0 ? 0 : (value > 100 ? 100 : value));
+        }
+    }
     bundle.signature_url =
         root.find("signature_url") ? root.find("signature_url")->as_string() : "";
 

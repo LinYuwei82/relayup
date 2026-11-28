@@ -44,6 +44,10 @@ struct UpdaterInfo {
 struct UpdateInfo {
     std::string version;
     int build = 0;
+    // 渠道（如 stable/beta）；为空表示对所有渠道可见。
+    std::string channel;
+    // 灰度百分比 0-100；100 表示全量。按 device_id + version + build 稳定分桶。
+    int rollout = 100;
     Artifact artifact;
     std::optional<UpdaterInfo> updater;
     std::string signature; // 覆盖清单原始字节

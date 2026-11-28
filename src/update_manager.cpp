@@ -2,9 +2,11 @@
 
 #include "relayup/mini_json.h"
 #include "relayup/process.h"
+#include "relayup/random.h"
 #include "relayup/sha256.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <sstream>
@@ -166,6 +168,78 @@ Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
     return {};
 }
 
+std::string trim_ascii(std::string text)
+{
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin])))
+        ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])))
+        --end;
+    return text.substr(begin, end - begin);
+}
+
+// 灰度分桶需要一个跨进程稳定的设备标识：优先用配置，其次 work_root/device-id，
+// 都没有时用系统 CSPRNG 生成并原子写入。
+Result<std::string> resolve_device_id(const UpdateOptions &options)
+{
+    if (!options.device_id.empty())
+        return options.device_id;
+    if (options.work_root.empty())
+        return make_error(ErrorCode::Internal, "未配置 work_root，无法持久化 device id",
+                          "check");
+
+    const std::filesystem::path path = options.work_root / "device-id";
+    std::ifstream input(path, std::ios::binary);
+    if (input) {
+        std::ostringstream buffer;
+        buffer << input.rdbuf();
+        const std::string value = trim_ascii(buffer.str());
+        if (!value.empty())
+            return value;
+    }
+
+    const std::string generated = random_hex(16);
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied,
+                          "创建 device id 目录失败：" + ec.message(), "check", false, ec.value());
+
+    const std::filesystem::path temp = path.string() + ".tmp";
+    {
+        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+        if (!output)
+            return make_error(ErrorCode::PermissionDenied,
+                              "无法写入 device id：" + temp.string(), "check");
+        output << generated << '\n';
+        if (!output)
+            return make_error(ErrorCode::DiskFull, "写入 device id 失败：" + temp.string(),
+                              "check");
+    }
+
+    std::filesystem::remove(path, ec);
+    ec.clear();
+    std::filesystem::rename(temp, path, ec);
+    if (ec)
+        return make_error(ErrorCode::Internal, "保存 device id 失败：" + ec.message(), "check",
+                          false, ec.value());
+    return generated;
+}
+
+// 同一设备访问同一版本必须落进同一桶；用 sha256(device|version|build) 取前 32 位。
+int rollout_bucket(std::string_view device_id, const UpdateInfo &info)
+{
+    const std::string key =
+        std::string(device_id) + "|" + info.version + "|" + std::to_string(info.build);
+    const std::string digest = sha256_hex(key);
+    std::uint32_t value = 0;
+    const auto parsed = std::from_chars(digest.data(), digest.data() + 8, value, 16);
+    if (parsed.ec != std::errc{})
+        return 0;
+    return static_cast<int>(value % 100);
+}
+
 } // namespace
 
 bool is_newer_version(std::string_view candidate_version, int candidate_build,
@@ -325,6 +399,22 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
             finish(UpdateState::Failed);
             return saved.error();
         }
+    }
+
+    // 渠道与灰度：只影响“本次是否下发”，签名与防降级已在上方完成。
+    const bool channel_allowed = options_.channel.empty() || result.info.channel.empty() ||
+                                 result.info.channel == options_.channel;
+    if (result.available && !channel_allowed)
+        result.available = false;
+
+    if (result.available && result.info.rollout < 100) {
+        auto device_id = resolve_device_id(options_);
+        if (!device_id) {
+            finish(UpdateState::Failed);
+            return device_id.error();
+        }
+        if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout)
+            result.available = false;
     }
 
     finish(result.available ? UpdateState::Available : UpdateState::UpToDate);

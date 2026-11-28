@@ -28,6 +28,11 @@ struct UpdateOptions {
     std::vector<std::string> relaunch_args;
     std::string health_file = "update-health";
 
+    // 渠道过滤：非空时只接受同渠道或未声明渠道的清单。
+    std::string channel;
+    // 灰度分桶用的设备标识；为空时自动生成并持久化到 work_root/device-id。
+    std::string device_id;
+
     // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
     std::filesystem::path updater_manifest;
     std::string updater_version;

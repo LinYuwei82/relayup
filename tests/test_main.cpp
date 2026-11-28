@@ -1385,6 +1385,116 @@ void test_multi_cdn()
     remove_tree(root);
 }
 
+void test_channel_rollout()
+{
+    const auto root = make_temp("channel-rollout");
+
+    auto check_case = [&](const std::string &name, int build, const std::string &extra,
+                          const std::string &channel, const std::string &device_id,
+                          bool expect_available) {
+        const auto case_root = root / name;
+        const auto feed = case_root / "feed";
+        const std::string manifest =
+            R"({"version":"1.1.0","build":)" + std::to_string(build) +
+            R"(,"signature":"test-signature",)" + extra + R"("artifact":{)"
+            R"("url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", manifest);
+
+        relayup::UpdateOptions options;
+        options.product = "test";
+        options.work_root = case_root / "work";
+        options.install_root = case_root / "install";
+        options.updater_exe = noop_executable();
+        options.relaunch_exe = options.updater_exe.string();
+        options.channel = channel;
+        options.device_id = device_id;
+
+        auto verifier = std::make_shared<TestSignatureVerifier>();
+        relayup::UpdateManager manager(options,
+                                       std::make_unique<relayup::FileSystemProvider>(feed),
+                                       verifier);
+        auto checked = manager.check("1.0.0", 1);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available == expect_available);
+        return case_root;
+    };
+
+    // rollout 支持数字与 {"percentage": n} 两种写法。
+    {
+        auto parsed = relayup::parse_manifest(
+            R"({"version":"1.1.0","build":2,"channel":"beta","rollout":25,)"
+            R"("signature":"test-signature","artifact":{)"
+            R"("url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})");
+        CHECK(parsed.ok());
+        CHECK(parsed.ok() && parsed.value().info.channel == "beta");
+        CHECK(parsed.ok() && parsed.value().info.rollout == 25);
+
+        auto object = relayup::parse_manifest(
+            R"({"version":"1.1.0","build":2,"rollout":{"percentage":0},)"
+            R"("signature":"test-signature","artifact":{)"
+            R"("url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})");
+        CHECK(object.ok());
+        CHECK(object.ok() && object.value().info.rollout == 0);
+    }
+
+    // 渠道：不匹配不下发；未配置渠道或清单未声明渠道时都放行。
+    check_case("channel-mismatch", 2, R"("channel":"beta",)", "stable", "dev-1", false);
+    check_case("channel-match", 2, R"("channel":"beta",)", "beta", "dev-1", true);
+    check_case("channel-unset", 2, R"("channel":"beta",)", "", "dev-1", true);
+    check_case("channel-absent", 2, "", "beta", "dev-1", true);
+
+    // 灰度：0% 不下发，100% 全量，对象写法等价。
+    const auto zero = check_case("rollout-zero", 2, R"("channel":"beta","rollout":0,)",
+                                 "beta", "dev-1", false);
+    CHECK(!std::filesystem::exists(zero / "work" / "device-id"));
+    check_case("rollout-full", 2, R"("channel":"beta","rollout":100,)", "beta", "dev-1",
+               true);
+    check_case("rollout-object-zero", 2,
+               R"("channel":"beta","rollout":{"percentage":0},)", "beta", "dev-1", false);
+
+    // device_id 为空时生成并持久化；重复检查必须稳定命中同一个桶。
+    {
+        const auto case_root = root / "device-persist";
+        const auto feed = case_root / "feed";
+        const std::string manifest =
+            R"({"version":"1.1.0","build":2,"channel":"beta","rollout":50,)"
+            R"("signature":"test-signature","artifact":{)"
+            R"("url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", manifest);
+
+        relayup::UpdateOptions options;
+        options.product = "test";
+        options.work_root = case_root / "work";
+        options.install_root = case_root / "install";
+        options.updater_exe = noop_executable();
+        options.relaunch_exe = options.updater_exe.string();
+        options.channel = "beta";
+
+        auto verifier = std::make_shared<TestSignatureVerifier>();
+        auto make_manager = [&] {
+            return std::make_unique<relayup::UpdateManager>(
+                options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
+        };
+
+        auto first = make_manager()->check("1.0.0", 1);
+        CHECK(first.ok());
+        const std::string device_id = read_text(options.work_root / "device-id");
+        CHECK(!device_id.empty());
+
+        auto second = make_manager()->check("1.0.0", 1);
+        CHECK(second.ok());
+        CHECK(first.ok() && second.ok() &&
+              first.value().available == second.value().available);
+        CHECK(read_text(options.work_root / "device-id") == device_id);
+    }
+
+    remove_tree(root);
+}
+
 void test_resume_after_interruption()
 {
     const auto root = make_temp("http-resume-interrupt");
@@ -1890,6 +2000,7 @@ int main()
         test_manager_archive_journal();
         test_http_provider();
         test_multi_cdn();
+        test_channel_rollout();
         test_resume_after_interruption();
         test_self_signed_certificate_rejected();
     } catch (const std::exception &error) {
