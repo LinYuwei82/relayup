@@ -33,6 +33,10 @@ struct UpdateOptions {
     // 灰度分桶用的设备标识；为空时自动生成并持久化到 work_root/device-id。
     std::string device_id;
 
+    // 平台签名：写入 journal，更新器在替换安装目录后校验 relaunch_exe。
+    bool require_platform_signature = false;
+    bool require_notarization = false;
+
     // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
     std::filesystem::path updater_manifest;
     std::string updater_version;

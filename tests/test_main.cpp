@@ -5,6 +5,7 @@
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
+#include "relayup/platform_signature.h"
 #include "relayup/process.h"
 #include "relayup/self_update.h"
 #include "relayup/sha256.h"
@@ -467,6 +468,7 @@ void test_journal()
     journal.relaunch_exe = "MyApp";
     journal.relaunch_args = {"--updated", "1.1.0"};
     journal.health_file = "update-health";
+    journal.require_platform_signature = true;
     journal.state = "prepared";
 
     auto parsed = relayup::parse_journal(relayup::serialize_journal(journal));
@@ -478,6 +480,8 @@ void test_journal()
     CHECK(parsed.value().relaunch_args.size() == 2);
     CHECK(parsed.value().relaunch_args[1] == "1.1.0");
     CHECK(parsed.value().health_file == "update-health");
+    CHECK(parsed.value().require_platform_signature);
+    CHECK(!parsed.value().require_notarization);
 
     const auto bad = relayup::parse_journal(R"({"version":"1.1.0"})");
     CHECK(!bad.ok());
@@ -1610,6 +1614,100 @@ void test_delta_update()
     remove_tree(root);
 }
 
+void test_platform_signature()
+{
+    const auto root = make_temp("platform-signature");
+    const auto plain = root / "plain.txt";
+    write_text(plain, "not signed");
+
+    // 默认关闭：不做平台校验。
+    CHECK(relayup::verify_platform_signature(plain, {}).ok());
+
+    relayup::PlatformSignatureOptions enabled;
+    enabled.enabled = true;
+    auto unsigned_result = relayup::verify_platform_signature(plain, enabled);
+    CHECK(!unsigned_result.ok());
+    CHECK(!unsigned_result.ok() &&
+          unsigned_result.error().code == relayup::ErrorCode::SignatureInvalid);
+
+#ifdef __APPLE__
+    // 用系统二进制做 ad-hoc 签名，验证成功路径；公证评估对 ad-hoc 必须失败。
+    const std::filesystem::path system_binary =
+        std::filesystem::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
+    if (std::filesystem::is_regular_file(system_binary) &&
+        std::filesystem::is_regular_file("/usr/bin/codesign")) {
+        const auto signed_copy = root / "signed-true";
+        std::error_code ec;
+        std::filesystem::copy_file(system_binary, signed_copy,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        CHECK(!ec);
+        const std::string command = "/usr/bin/codesign --force --sign - \"" +
+                                    signed_copy.string() + "\" >/dev/null 2>&1";
+        CHECK(std::system(command.c_str()) == 0);
+
+        auto verified = relayup::verify_platform_signature(signed_copy, enabled);
+        CHECK(verified.ok());
+
+        relayup::PlatformSignatureOptions notarized;
+        notarized.enabled = true;
+        notarized.require_notarization = true;
+        CHECK(!relayup::verify_platform_signature(signed_copy, notarized).ok());
+    }
+#endif
+
+    remove_tree(root);
+}
+
+void test_apply_platform_signature_rollback()
+{
+    const auto root = make_temp("apply-platform-signature");
+    const auto install = root / "install";
+    const auto staging = root / "staging";
+    const auto payload = staging / "payload";
+    write_text(install / "old.txt", "old");
+    write_text(payload / "new.txt", "new");
+    write_text(payload / "unsigned-app", "not a signed binary");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    if (!tree_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    relayup::Journal journal;
+    journal.product = "demo";
+    journal.install_root = install.string();
+    journal.staging_root = staging.string();
+    journal.backup_root = (root / "backup").string();
+    journal.to_version = "1.1.0";
+    journal.to_build = 31;
+    journal.artifact_sha256 = tree_hash.value();
+    journal.relaunch_exe = "unsigned-app";
+    journal.require_platform_signature = true;
+    journal.health_file = (root / "health").string();
+    journal.state = "prepared";
+
+    const auto journal_path = root / "journal.json";
+    CHECK(relayup::write_journal(journal, journal_path).ok());
+    write_text(root / "health", "ok");
+
+    relayup::ApplyOptions options;
+    options.health_timeout = std::chrono::milliseconds(200);
+    options.poll_interval = std::chrono::milliseconds(10);
+    auto applied = relayup::apply_journal(journal, journal_path, options);
+    CHECK(!applied.ok());
+    CHECK(!applied.ok() &&
+          applied.error().code == relayup::ErrorCode::SignatureInvalid);
+    CHECK(std::filesystem::exists(install / "old.txt"));
+    CHECK(!std::filesystem::exists(install / "new.txt"));
+
+    auto reread = relayup::read_journal(journal_path);
+    CHECK(reread.ok());
+    CHECK(reread.ok() && reread.value().state == "rolled_back");
+    remove_tree(root);
+}
+
 void test_resume_after_interruption()
 {
     const auto root = make_temp("http-resume-interrupt");
@@ -2117,6 +2215,8 @@ int main()
         test_multi_cdn();
         test_channel_rollout();
         test_delta_update();
+        test_platform_signature();
+        test_apply_platform_signature_rollback();
         test_resume_after_interruption();
         test_self_signed_certificate_rejected();
     } catch (const std::exception &error) {

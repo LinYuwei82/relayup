@@ -33,6 +33,10 @@ struct Journal {
     std::vector<std::string> relaunch_args;
     std::string health_file; // 新程序启动成功后写入的标记文件
 
+    // 平台签名策略：更新器在换目录后、重启前校验 relaunch_exe。
+    bool require_platform_signature = false;
+    bool require_notarization = false;
+
     std::string state = "prepared"; // prepared/applying/applied/committed/rolled_back
 };
 

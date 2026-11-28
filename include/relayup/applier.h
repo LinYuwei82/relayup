@@ -16,6 +16,9 @@ struct ApplyOptions {
     std::filesystem::path expected_install_root;
     // 保留的旧版本备份数量：默认 1；<0 全部保留；0 全部删除。
     int keep_backups = 1;
+    // 强制平台签名校验（与 journal 中的声明取或），在换目录后、重启前执行。
+    bool require_platform_signature = false;
+    bool require_notarization = false;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

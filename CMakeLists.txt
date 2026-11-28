@@ -24,6 +24,7 @@ add_library(relayup_core STATIC
   src/http_provider.cpp
   src/archive.cpp
   src/applier.cpp
+  src/platform_signature.cpp
   src/update_manager.cpp
   src/self_update.cpp
 )
@@ -44,7 +45,7 @@ elseif(WIN32)
     src/process_win.cpp
     src/http_transport_win.cpp
   )
-  target_link_libraries(relayup_core PUBLIC winhttp bcrypt)
+  target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust)
 else()
   message(FATAL_ERROR "relayup 目前只支持 macOS 与 Windows")
 endif()

@@ -549,6 +549,8 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     journal.relaunch_exe = options_.relaunch_exe;
     journal.relaunch_args = options_.relaunch_args;
     journal.health_file = options_.health_file;
+    journal.require_platform_signature = options_.require_platform_signature;
+    journal.require_notarization = options_.require_notarization;
     journal.state = "prepared";
 
     const std::filesystem::path journal_path =

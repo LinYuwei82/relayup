@@ -40,6 +40,13 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.archive_size = root.find("archive_size") ? root.find("archive_size")->as_u64(0) : 0;
     journal.relaunch_exe = root.find("relaunch_exe") ? root.find("relaunch_exe")->as_string() : "";
     journal.health_file = root.find("health_file") ? root.find("health_file")->as_string() : "";
+    journal.require_platform_signature =
+        root.find("require_platform_signature")
+            ? root.find("require_platform_signature")->as_bool(false)
+            : false;
+    journal.require_notarization = root.find("require_notarization")
+                                       ? root.find("require_notarization")->as_bool(false)
+                                       : false;
     journal.state = root.find("state") ? root.find("state")->as_string("prepared") : "prepared";
 
     if (const json::Value *from_build = root.find("from_build"))
@@ -83,6 +90,9 @@ std::string serialize_journal(const Journal &journal)
     root.set("archive_size", json::Value::make_number(static_cast<double>(journal.archive_size)));
     root.set("relaunch_exe", json::Value::make_string(journal.relaunch_exe));
     root.set("health_file", json::Value::make_string(journal.health_file));
+    root.set("require_platform_signature",
+             json::Value::make_bool(journal.require_platform_signature));
+    root.set("require_notarization", json::Value::make_bool(journal.require_notarization));
     root.set("state", json::Value::make_string(journal.state));
 
     json::Value args = json::Value::make_array();

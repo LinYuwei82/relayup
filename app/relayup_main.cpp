@@ -30,6 +30,8 @@ struct Args {
     int current_updater_build = 0;
     std::optional<std::uint64_t> wait_pid;
     bool no_self_update = false;
+    bool require_platform_signature = false;
+    bool require_notarization = false;
 };
 
 void append_log(const std::filesystem::path &work, const std::string &message)
@@ -101,6 +103,10 @@ Args parse_args(int argc, char **argv, bool &ok)
             args.wait_pid = static_cast<std::uint64_t>(std::stoull(value));
         } else if (flag == "--no-self-update") {
             args.no_self_update = true;
+        } else if (flag == "--require-platform-signature") {
+            args.require_platform_signature = true;
+        } else if (flag == "--require-notarization") {
+            args.require_notarization = true;
         } else {
             ok = false;
             return args;
@@ -127,7 +133,8 @@ int main(int argc, char **argv)
                      "[--updater-manifest <file>] [--public-key <base64>] "
                      "[--install-root <dir>] "
                      "[--current-updater-version <ver>] "
-                     "[--current-updater-build <n>] [--no-self-update]\n";
+                     "[--current-updater-build <n>] [--no-self-update] "
+                     "[--require-platform-signature] [--require-notarization]\n";
         return 2;
     }
 
@@ -222,6 +229,8 @@ int main(int argc, char **argv)
 
     relayup::ApplyOptions options;
     options.expected_install_root = args.install_root;
+    options.require_platform_signature = args.require_platform_signature;
+    options.require_notarization = args.require_notarization;
     auto applied = relayup::apply_journal(journal.take(), args.journal, options);
     if (!applied) {
         append_log(args.work, "apply failed at " + applied.error().stage + ": " +

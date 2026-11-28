@@ -1,5 +1,6 @@
 #include "relayup/applier.h"
 
+#include "relayup/platform_signature.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
 
@@ -141,12 +142,25 @@ void cleanup_backups(const Journal &journal, int keep)
 // reset_health=true 用于崩溃恢复，先删掉可能残留的旧健康文件，避免误判。
 Result<void> finish_install(Journal &journal, const std::filesystem::path &journal_path,
                             const std::filesystem::path &backup, const ApplyOptions &options,
+                            const PlatformSignatureOptions &signature_options,
                             bool reset_health)
 {
     const std::filesystem::path ready = health_path(journal);
     if (reset_health && !ready.empty()) {
         std::error_code ec;
         std::filesystem::remove(ready, ec);
+    }
+
+    // 新目录已就位：先校验平台签名，再启动；失败则回滚旧版本。
+    if (signature_options.enabled) {
+        auto verified =
+            verify_platform_signature(resolve_relaunch(journal), signature_options);
+        if (!verified) {
+            auto rolled = rollback(journal, journal_path, backup);
+            if (journal.state == "rollback_blocked")
+                return rolled.error();
+            return verified.error();
+        }
     }
 
     auto started = relaunch(journal);
@@ -203,6 +217,10 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
     std::filesystem::path backup = backup_candidate(journal);
     std::error_code ec;
 
+    const PlatformSignatureOptions signature_options{
+        options.require_platform_signature || journal.require_platform_signature,
+        options.require_notarization || journal.require_notarization};
+
     // 崩溃恢复：journal 停在 applying/applied，说明上次更新在换目录或健康检查时中断。
     const bool recovering = journal.state == "applying" || journal.state == "applied";
     if (recovering) {
@@ -229,7 +247,8 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
         // 备份仍在（或状态已是 applied）：安装目录里是新版本，补做启动与健康检查。
         if (std::filesystem::is_directory(backup) || journal.state == "applied") {
-            auto finished = finish_install(journal, journal_path, backup, options, true);
+            auto finished =
+                finish_install(journal, journal_path, backup, options, signature_options, true);
             if (!finished)
                 return finished;
             cleanup_backups(journal, options.keep_backups);
@@ -278,7 +297,8 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
     (void)save_state(journal, journal_path, "applied");
 
-    auto finished = finish_install(journal, journal_path, backup, options, false);
+    auto finished = finish_install(journal, journal_path, backup, options, signature_options,
+                                   false);
     if (!finished)
         return finished;
 
