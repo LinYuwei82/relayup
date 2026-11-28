@@ -153,7 +153,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - 归档产物：清单里 `"archive": true`（或 `"kind": "archive"`）时，下载完成后解包到 `staging_root/payload`；解包前校验条目，拒绝绝对路径、盘符、`..`，解包后拒绝符号链接。
 - 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希，`archive_sha256` 保留归档哈希。
 - TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
-- 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)。
+- 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)；与 Sparkle 的完整设计对齐见 [docs/sparkle-alignment.md](docs/sparkle-alignment.md)。
 
 ---
 

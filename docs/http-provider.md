@@ -171,6 +171,7 @@ If-Range: <ETag 或 Last-Modified>
 | 增量 | 支持 delta | 暂不支持，先做全量 |
 
 Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径，安装层重新校验，TLS 之外还要签名**。
+逐项对齐与差异见 [sparkle-alignment.md](sparkle-alignment.md)。
 
 ## 8. 当前边界与后续
 
