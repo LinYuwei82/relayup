@@ -376,3 +376,9 @@ feed/
 - **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
 - **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
 - **备份未自动清理**：提交后保留 backup，需要单独的清理策略。
+
+---
+
+## 12. 许可证
+
+本项目使用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。
