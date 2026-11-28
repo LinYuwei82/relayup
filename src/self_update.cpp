@@ -190,6 +190,7 @@ Result<std::filesystem::path> SelfUpdater::stage(const UpdaterRelease &release,
 
 Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
                                   const std::filesystem::path &journal_path,
+                                  const std::filesystem::path &install_root,
                                   const std::filesystem::path &lock_dir,
                                   std::uint64_t parent_pid,
                                   std::chrono::milliseconds ack_timeout)
@@ -214,6 +215,11 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
         "--abort", abort.string(),
         "--no-self-update",
     };
+    // 新更新器同样必须带受信安装目录，防止旧 journal 被替换后写到别处。
+    if (!install_root.empty()) {
+        args.push_back("--install-root");
+        args.push_back(install_root.string());
+    }
 
     auto spawned = spawn_detached(staged_exe, args, work_root_);
     if (!spawned)

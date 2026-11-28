@@ -83,6 +83,13 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
         return make_error(ErrorCode::InvalidJournal, "install_root 必须是绝对路径", "apply");
     if (install_root == install_root.root_path())
         return make_error(ErrorCode::InvalidJournal, "拒绝把根目录作为安装目录", "apply");
+    if (!options.expected_install_root.empty() &&
+        install_root.lexically_normal() !=
+            options.expected_install_root.lexically_normal())
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal install_root 与预期安装目录不一致：" +
+                              install_root.string(),
+                          "apply");
     if (!std::filesystem::is_directory(payload))
         return make_error(ErrorCode::NotFound, "payload 不存在：" + payload.string(), "apply");
 

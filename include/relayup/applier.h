@@ -11,6 +11,9 @@ namespace relayup {
 struct ApplyOptions {
     std::chrono::milliseconds health_timeout{30000};
     std::chrono::milliseconds poll_interval{100};
+    // 非空时要求 journal.install_root 必须与之一致，防止被篡改的 journal
+    // 把更新写到任意目录。调用方从可信配置传入。
+    std::filesystem::path expected_install_root;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

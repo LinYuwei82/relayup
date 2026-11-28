@@ -25,6 +25,7 @@ struct Args {
     std::filesystem::path abort;
     std::filesystem::path updater_manifest;
     std::string public_key;
+    std::filesystem::path install_root;
     std::string current_updater_version;
     int current_updater_build = 0;
     std::optional<std::uint64_t> wait_pid;
@@ -83,6 +84,10 @@ Args parse_args(int argc, char **argv, bool &ok)
         } else if (flag == "--public-key") {
             if (!next(args.public_key))
                 return args;
+        } else if (flag == "--install-root") {
+            if (!next(value))
+                return args;
+            args.install_root = value;
         } else if (flag == "--current-updater-version") {
             if (!next(args.current_updater_version))
                 return args;
@@ -120,6 +125,7 @@ int main(int argc, char **argv)
         std::cerr << "usage: relayup_updater --apply <journal> [--wait-pid <pid>] "
                      "[--work <dir>] [--lock <dir>] [--ack <file>] [--abort <file>] "
                      "[--updater-manifest <file>] [--public-key <base64>] "
+                     "[--install-root <dir>] "
                      "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update]\n";
         return 2;
@@ -199,8 +205,9 @@ int main(int argc, char **argv)
                     } else {
                         const std::uint64_t parent =
                             args.wait_pid.value_or(relayup::current_pid());
-                        auto handed = self.handoff(staged.value(), args.journal, args.lock,
-                                                   parent, std::chrono::seconds{10});
+                        auto handed = self.handoff(staged.value(), args.journal,
+                                                   args.install_root, args.lock, parent,
+                                                   std::chrono::seconds{10});
                         if (handed && handed.value()) {
                             append_log(args.work, "new updater ready; old updater exits");
                             return 0;
@@ -213,7 +220,9 @@ int main(int argc, char **argv)
         }
     }
 
-    auto applied = relayup::apply_journal(journal.take(), args.journal);
+    relayup::ApplyOptions options;
+    options.expected_install_root = args.install_root;
+    auto applied = relayup::apply_journal(journal.take(), args.journal, options);
     if (!applied) {
         append_log(args.work, "apply failed at " + applied.error().stage + ": " +
                                   applied.error().message);

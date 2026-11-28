@@ -64,6 +64,11 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         "--work", options.work_root.string(),
         "--lock", (options.work_root / "apply.lock").string(),
     };
+    // 把可信安装目录传给更新器，更新器据此拒绝被篡改的 journal。
+    if (!options.install_root.empty()) {
+        args.push_back("--install-root");
+        args.push_back(options.install_root.string());
+    }
     if (!options.updater_manifest.empty()) {
         args.push_back("--updater-manifest");
         args.push_back(options.updater_manifest.string());

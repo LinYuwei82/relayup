@@ -44,6 +44,7 @@ public:
     // 返回 false 表示交接失败，调用方继续用当前更新器执行。
     Result<bool> handoff(const std::filesystem::path &staged_exe,
                          const std::filesystem::path &journal_path,
+                         const std::filesystem::path &install_root,
                          const std::filesystem::path &lock_dir, std::uint64_t parent_pid,
                          std::chrono::milliseconds ack_timeout);
 

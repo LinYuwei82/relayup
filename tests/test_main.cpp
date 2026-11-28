@@ -541,6 +541,7 @@ void test_apply_commit()
     relayup::ApplyOptions options;
     options.health_timeout = std::chrono::milliseconds(500);
     options.poll_interval = std::chrono::milliseconds(10);
+    options.expected_install_root = install;
     auto applied = relayup::apply_journal(journal, journal_path, options);
     if (!applied.ok())
         std::cerr << "apply error: " << applied.error().message << " stage="
@@ -1328,6 +1329,62 @@ void test_self_update_ed25519()
     remove_tree(root);
 }
 
+void test_apply_install_root_guard()
+{
+    const auto root = make_temp("apply-guard");
+    const auto install = root / "install";
+    const auto staging = root / "staging";
+    const auto payload = staging / "payload";
+    write_text(install / "old.txt", "old");
+    write_text(payload / "new.txt", "new");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    if (!tree_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    relayup::Journal journal;
+    journal.product = "demo";
+    journal.install_root = install.string();
+    journal.staging_root = staging.string();
+    journal.backup_root = (root / "backup").string();
+    journal.to_version = "1.1.0";
+    journal.to_build = 31;
+    journal.artifact_sha256 = tree_hash.value();
+    journal.relaunch_exe = noop_executable().string();
+    journal.relaunch_args = noop_args();
+    journal.health_file = (root / "health").string();
+    journal.state = "prepared";
+
+    const auto journal_path = root / "journal.json";
+    CHECK(relayup::write_journal(journal, journal_path).ok());
+
+    // 预期安装目录不匹配：必须在动任何文件之前拒绝。
+    relayup::ApplyOptions options;
+    options.expected_install_root = root / "somewhere-else";
+    options.health_timeout = std::chrono::milliseconds(200);
+    options.poll_interval = std::chrono::milliseconds(10);
+    auto rejected = relayup::apply_journal(journal, journal_path, options);
+    CHECK(!rejected.ok());
+    CHECK(!rejected.ok() && rejected.error().code == relayup::ErrorCode::InvalidJournal);
+    CHECK(std::filesystem::exists(install / "old.txt"));
+    CHECK(!std::filesystem::exists(install / "new.txt"));
+    CHECK(std::filesystem::exists(payload / "new.txt"));
+    auto reread = relayup::read_journal(journal_path);
+    CHECK(reread.ok() && reread.value().state == "prepared");
+
+    // 一致时正常提交。
+    options.expected_install_root = install;
+    write_text(root / "health", "ok");
+    auto applied = relayup::apply_journal(journal, journal_path, options);
+    CHECK(applied.ok());
+    CHECK(applied.ok() && std::filesystem::exists(install / "new.txt"));
+
+    remove_tree(root);
+}
+
 } // namespace
 
 int main()
@@ -1341,6 +1398,7 @@ int main()
         test_ed25519_signing();
         test_manifest_detached_signature();
         test_self_update_ed25519();
+        test_apply_install_root_guard();
         test_lock();
         test_apply_commit();
         test_apply_rollback();
