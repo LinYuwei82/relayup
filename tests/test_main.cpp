@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +20,27 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <windows.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <csignal>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -40,6 +62,13 @@ std::filesystem::path make_temp(const std::string &name)
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path, ec);
     return path;
+}
+
+void remove_tree(const std::filesystem::path &path)
+{
+    // 测试里可能有刚派生的进程仍占用目录；清理失败不应让整个测试进程崩溃。
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
 }
 
 void write_text(const std::filesystem::path &path, const std::string &text)
@@ -118,6 +147,159 @@ std::uint64_t range_start(std::string_view value)
     return parsed.ec == std::errc{} ? start : 0;
 }
 
+#ifdef _WIN32
+using SocketHandle = SOCKET;
+
+bool ensure_sockets()
+{
+    static const bool ready = [] {
+        WSADATA data{};
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    return ready;
+}
+
+bool socket_valid(SocketHandle handle)
+{
+    return handle != INVALID_SOCKET;
+}
+
+void close_socket(SocketHandle handle)
+{
+    ::closesocket(handle);
+}
+#else
+using SocketHandle = int;
+
+bool ensure_sockets()
+{
+    return true;
+}
+
+bool socket_valid(SocketHandle handle)
+{
+    return handle >= 0;
+}
+
+void close_socket(SocketHandle handle)
+{
+    ::close(handle);
+}
+#endif
+
+bool port_is_open(int port)
+{
+    if (!ensure_sockets())
+        return false;
+    const SocketHandle handle = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (!socket_valid(handle))
+        return false;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<unsigned short>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const bool connected =
+        ::connect(handle, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    close_socket(handle);
+    return connected;
+}
+
+int pick_free_port()
+{
+    if (!ensure_sockets())
+        return 0;
+    const SocketHandle handle = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (!socket_valid(handle))
+        return 0;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    if (::bind(handle, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+        close_socket(handle);
+        return 0;
+    }
+#ifdef _WIN32
+    int length = sizeof(address);
+#else
+    socklen_t length = sizeof(address);
+#endif
+    if (::getsockname(handle, reinterpret_cast<sockaddr *>(&address), &length) != 0) {
+        close_socket(handle);
+        return 0;
+    }
+    const int port = ntohs(address.sin_port);
+    close_socket(handle);
+    return port;
+}
+
+std::filesystem::path find_on_path(const std::string &name)
+{
+    const char *path_env = std::getenv("PATH");
+    if (!path_env)
+        return {};
+#ifdef _WIN32
+    constexpr char separator = ';';
+    const std::vector<std::string> candidates = {name + ".exe"};
+#else
+    constexpr char separator = ':';
+    const std::vector<std::string> candidates = {name};
+#endif
+    const std::string value(path_env);
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const std::size_t end = value.find(separator, start);
+        std::string directory =
+            value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (directory.size() >= 2 && directory.front() == '"' && directory.back() == '"')
+            directory = directory.substr(1, directory.size() - 2);
+        for (const auto &candidate : candidates) {
+            std::error_code ec;
+            const auto path = std::filesystem::path(directory) / candidate;
+            if (std::filesystem::is_regular_file(path, ec))
+                return path;
+        }
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+    return {};
+}
+
+void terminate_process(std::uint64_t pid)
+{
+#ifdef _WIN32
+    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (process) {
+        TerminateProcess(process, 1);
+        CloseHandle(process);
+    }
+#else
+    ::kill(static_cast<pid_t>(pid), SIGTERM);
+#endif
+}
+
+bool generate_self_signed_certificate(const std::filesystem::path &openssl,
+                                      const std::filesystem::path &certificate,
+                                      const std::filesystem::path &key)
+{
+    const std::vector<std::string> args = {
+        "req",  "-x509",  "-newkey", "rsa:2048", "-sha256", "-nodes",
+        "-keyout", key.string(), "-out", certificate.string(), "-days", "1",
+        "-subj", "/CN=localhost"};
+    auto spawned = relayup::spawn_detached(openssl, args);
+    if (!spawned)
+        return false;
+#ifdef _WIN32
+    return relayup::wait_for_exit(spawned.value(), std::chrono::seconds(30)).ok();
+#else
+    int status = 0;
+    const pid_t reaped = ::waitpid(static_cast<pid_t>(spawned.value()), &status, 0);
+    return reaped == static_cast<pid_t>(spawned.value()) && WIFEXITED(status) &&
+           WEXITSTATUS(status) == 0;
+#endif
+}
+
 class FakeHttpTransport final : public relayup::HttpTransport {
 public:
     struct Resource {
@@ -132,6 +314,8 @@ public:
     std::uint64_t chunk_size = 0;
     bool force_416_once = false;
     bool fail_first = false;
+    // >0：再成功返回 N 次后失败；0：下一次直接失败。用于模拟下载中途断网。
+    int fail_after_chunks = -1;
 
     relayup::Result<relayup::HttpResponse> perform(
         const relayup::HttpRequest &request, std::stop_token token) override
@@ -139,6 +323,11 @@ public:
         requests.push_back(request);
         if (token.stop_requested())
             return relayup::make_error(relayup::ErrorCode::Cancelled, "已取消", "http");
+        if (fail_after_chunks == 0)
+            return relayup::make_error(relayup::ErrorCode::Network, "模拟下载中断", "http",
+                                       true);
+        if (fail_after_chunks > 0)
+            --fail_after_chunks;
         if (fail_first) {
             fail_first = false;
             return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",
@@ -223,7 +412,7 @@ void test_sha256()
     auto third = relayup::sha256_tree(root);
     CHECK(third.ok());
     CHECK(third.value() != first.value());
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_json()
@@ -349,7 +538,7 @@ void test_apply_commit()
     auto reread = relayup::read_journal(journal_path);
     CHECK(reread.ok());
     CHECK(reread.ok() && reread.value().state == "committed");
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_apply_rollback()
@@ -392,7 +581,7 @@ void test_apply_rollback()
     auto reread = relayup::read_journal(journal_path);
     CHECK(reread.ok());
     CHECK(reread.ok() && reread.value().state == "rolled_back");
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_manager_state_machine()
@@ -481,7 +670,7 @@ void test_manager_state_machine()
     CHECK(!relayup::is_sha256_hex(std::string(63, 'a')));
     CHECK(!relayup::is_sha256_hex(std::string(64, 'A')));
 
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_ed25519()
@@ -520,7 +709,7 @@ void test_archive_extraction()
     CHECK(extracted.ok());
     CHECK(extracted.ok() && read_text(dest / "app.bin") == content);
 
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_manager_archive_journal()
@@ -574,7 +763,7 @@ void test_manager_archive_journal()
         }
     }
 
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 
 void test_http_provider()
@@ -783,7 +972,144 @@ void test_http_provider()
         CHECK(raw->requests.size() == 2);
     }
 
-    std::filesystem::remove_all(root);
+    remove_tree(root);
+}
+
+void test_resume_after_interruption()
+{
+    const auto root = make_temp("http-resume-interrupt");
+    const std::string body = "0123456789";
+    const std::string artifact_url = "https://example.com/pkg.bin";
+
+    relayup::Artifact artifact;
+    artifact.url = "pkg.bin";
+    artifact.size = body.size();
+    artifact.sha256 = relayup::sha256_hex(body);
+    artifact.signature = "test-signature";
+
+    // 第一次：收到 4 字节后连接中断，返回失败但保留 .part/.meta。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        fake->chunk_size = 4;
+        fake->fail_after_chunks = 1;
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "https://example.com/manifest.json";
+        options.cache_root = root / "cache";
+        options.max_attempts = 1;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto staged = provider.stage_artifact(artifact, root / "stage", {}, {});
+        CHECK(!staged.ok());
+        CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Network);
+    }
+
+    std::filesystem::path part;
+    for (const auto &entry : std::filesystem::directory_iterator(root / "cache")) {
+        if (entry.path().extension() == ".part")
+            part = entry.path();
+    }
+    CHECK(!part.empty());
+    if (!part.empty())
+        CHECK(std::filesystem::file_size(part) == 4);
+
+    // 第二次：模拟进程重启，用新的 provider 从 .part 继续，必须带 Range: bytes=4-。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        fake->chunk_size = 4;
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "https://example.com/manifest.json";
+        options.cache_root = root / "cache";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto staged = provider.stage_artifact(artifact, root / "stage-resume", {}, {});
+        CHECK(staged.ok());
+        CHECK(staged.ok() && read_text(staged.value()) == body);
+
+        bool saw_resume = false;
+        for (const auto &request : raw->requests) {
+            if (request_header(request, "Range") == "bytes=4-")
+                saw_resume = true;
+        }
+        CHECK(saw_resume);
+    }
+
+    remove_tree(root);
+}
+
+void test_self_signed_certificate_rejected()
+{
+    const auto openssl = find_on_path("openssl");
+    if (openssl.empty()) {
+        std::cout << "skip self-signed test: openssl not found\n";
+        return;
+    }
+
+    const auto root = make_temp("tls-self-signed");
+    const auto certificate = root / "cert.pem";
+    const auto key = root / "key.pem";
+    if (!generate_self_signed_certificate(openssl, certificate, key)) {
+        std::cout << "skip self-signed test: certificate generation failed\n";
+        remove_tree(root);
+        return;
+    }
+
+    const int port = pick_free_port();
+    CHECK(port > 0);
+    if (port <= 0) {
+        remove_tree(root);
+        return;
+    }
+
+    auto server = relayup::spawn_detached(
+        openssl,
+        {"s_server", "-accept", "127.0.0.1:" + std::to_string(port), "-cert",
+         certificate.string(), "-key", key.string(), "-www", "-quiet"},
+        root);
+    CHECK(server.ok());
+    if (!server.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    bool ready = false;
+    for (int attempt = 0; attempt < 100 && !ready; ++attempt) {
+        ready = port_is_open(port);
+        if (!ready)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(ready);
+
+    if (ready) {
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "https://127.0.0.1:" + std::to_string(port) + "/manifest.json";
+        options.cache_root = root / "cache";
+        options.max_attempts = 1;
+        options.connect_timeout = std::chrono::seconds(2);
+        options.request_timeout = std::chrono::seconds(2);
+        relayup::HttpProvider provider(options, nullptr);
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok());
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+    }
+
+    terminate_process(server.value());
+#ifdef _WIN32
+    (void)relayup::wait_for_exit(server.value(), std::chrono::milliseconds(3000));
+#else
+    ::waitpid(static_cast<pid_t>(server.value()), nullptr, 0);
+#endif
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
 }
 
 } // namespace
@@ -803,6 +1129,8 @@ int main()
         test_archive_extraction();
         test_manager_archive_journal();
         test_http_provider();
+        test_resume_after_interruption();
+        test_self_signed_certificate_rejected();
     } catch (const std::exception &error) {
         std::cerr << "unhandled exception: " << error.what() << "\n";
         return 99;

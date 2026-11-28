@@ -123,6 +123,7 @@ If-Range: <ETag 或 Last-Modified>
 - 哈希不匹配时删除 `.part`/`.meta`，避免反复下载坏包。
 - 服务器不支持 Range 时回到 `200` 全量覆盖，行为仍然正确。
 - 当前缓存按“URL + SHA”做 key；如果 CDN 换了内容但 SHA 没变，会被哈希校验拦住。
+- 测试覆盖：先下载 4 字节后模拟断网，保留 `.part`/`.meta`；新 `HttpProvider`（模拟进程重启）从 `.part` 继续，必须发出 `Range: bytes=4-` 并最终通过 SHA-256。
 
 ## 5. TLS 校验
 
@@ -142,6 +143,7 @@ If-Range: <ETag 或 Last-Modified>
 - 真正的信任根是清单签名与 payload 哈希：即使 TLS 被绕过，没有私钥也签不出合法清单。
 - Sparkle 默认同样只依赖系统证书校验，不内置 pin。
 - 重新评估的条件：更新通道成为定向攻击目标，且已具备双 pin / 备用 pin 的轮换运维能力。届时在 `HttpTransport` 的证书回调里比较 SPKI SHA-256，不在 `HttpProvider` 做。
+- 测试覆盖：本地 `openssl s_server` 加自签证书，`fetch_manifest` 必须返回 `Network` 错误（证书校验失败），不能被当作正常响应；环境没有 `openssl` 时该用例跳过。
 
 ## 6. 平台实现
 
@@ -181,4 +183,4 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
 - journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
 - 未实现：HTTP 认证头、代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优、多 CDN 故障转移。
-- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
+- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。

@@ -57,4 +57,8 @@ target_link_libraries(relayup_demo PRIVATE relayup_core)
 enable_testing()
 add_executable(relayup_tests tests/test_main.cpp)
 target_link_libraries(relayup_tests PRIVATE relayup_core)
+if(WIN32)
+  # 自签证书测试用 Winsock 探测本地端口。
+  target_link_libraries(relayup_tests PRIVATE ws2_32)
+endif()
 add_test(NAME relayup_tests COMMAND relayup_tests)
