@@ -171,4 +171,4 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   2. 对解包后的目录做 `sha256_tree`；
   3. 在 journal 中记录“归档哈希”和“目录树哈希”两个值。
 - 未实现：HTTP 认证头、代理配置、SPKI pinning、HTTP/2 调优、多 CDN 故障转移。
-- 未在 Windows MSVC 下编译验证。
+- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
