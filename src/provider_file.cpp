@@ -54,6 +54,18 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
             ? value.find("archive")->as_bool(false)
             : (value.find("kind") && value.find("kind")->as_string() == "archive");
 
+    // mirrors / urls 都是“主 URL 之外的备用地址”数组，保持声明顺序。
+    for (const char *key : {"mirrors", "urls"}) {
+        const json::Value *list = value.find(key);
+        if (!list || !list->is_array())
+            continue;
+        for (const auto &entry : list->children) {
+            if (!entry.is_string() || entry.string.empty())
+                continue;
+            artifact.mirrors.push_back(entry.string);
+        }
+    }
+
     if (artifact.url.empty() || !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));

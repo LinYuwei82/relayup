@@ -26,6 +26,9 @@ bool is_sha256_hex(std::string_view value);
 
 struct Artifact {
     std::string url; // 文件系统 Provider 下是相对路径；HTTP 下可为绝对 URL
+    // 备用地址：主 URL 失败（网络/HTTP/哈希）时按顺序尝试。
+    // 与 url 同样的解析规则；FileSystemProvider 忽略该字段。
+    std::vector<std::string> mirrors;
     std::uint64_t size = 0;
     std::string sha256;
     std::string signature;

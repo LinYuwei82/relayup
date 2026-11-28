@@ -66,6 +66,9 @@ std::string http_header_value(const HttpResponse &response, std::string_view nam
 
 struct HttpProviderOptions {
     std::string manifest_url;
+    // 清单备用地址：manifest_url 失败时按顺序尝试（多 CDN）。成功后以该地址
+    // 作为相对 URL 的解析基址。
+    std::vector<std::string> manifest_urls;
     std::filesystem::path cache_root; // 断点续传的 .part/.meta 存放目录
     TlsPolicy tls;
     // 附加到每个请求（清单、签名、产物）的头，例如 Authorization。
@@ -87,8 +90,16 @@ public:
         const ProgressCallback &progress, std::stop_token token) override;
 
 private:
+    // 从单个 URL 完成下载、哈希校验与解包。
+    Result<std::filesystem::path> stage_from_url(const std::string &url, const Artifact &artifact,
+                                                 const std::filesystem::path &staging_root,
+                                                 const ProgressCallback &progress,
+                                                 std::stop_token token);
+
     HttpProviderOptions options_;
     std::unique_ptr<HttpTransport> transport_;
+    // fetch_manifest 成功后记录实际使用的清单地址，供相对产物 URL 解析。
+    std::string manifest_base_url_;
 };
 
 } // namespace relayup

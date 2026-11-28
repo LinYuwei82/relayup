@@ -141,6 +141,30 @@ bool retryable_error(const Error &error)
            error.code == ErrorCode::Timeout;
 }
 
+// 哪些错误值得换一个 CDN 再试。本地错误（磁盘、权限）和取消不应故障转移；
+// 校验失败说明该源的内容不可信，换源是合理的。
+bool can_failover(const Error &error)
+{
+    switch (error.code) {
+    case ErrorCode::Network:
+    case ErrorCode::Timeout:
+    case ErrorCode::HttpStatus:
+    case ErrorCode::NotFound:
+    case ErrorCode::HashMismatch:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void append_unique(std::vector<std::string> &list, std::string_view value)
+{
+    if (value.empty())
+        return;
+    if (std::find(list.begin(), list.end(), value) == list.end())
+        list.push_back(std::string(value));
+}
+
 void sleep_before_retry(const HttpProviderOptions &options, int attempt)
 {
     const auto factor = std::uint64_t{1} << std::min(attempt, 4);
@@ -340,36 +364,68 @@ HttpProvider::HttpProvider(HttpProviderOptions options,
 
 Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
 {
-    auto url_ok = validate_http_url(options_.manifest_url, options_.tls, "check");
-    if (!url_ok)
-        return url_ok.error();
+    // 主地址优先，其次按配置顺序尝试备用 CDN；相对 URL 统一以成功地址为基址。
+    std::vector<std::string> candidates;
+    append_unique(candidates, options_.manifest_url);
+    for (const auto &url : options_.manifest_urls)
+        append_unique(candidates, url);
 
-    auto body = fetch_text(*transport_, options_, options_.manifest_url, "check", token);
-    if (!body)
-        return body.error();
+    if (candidates.empty())
+        return make_error(ErrorCode::InvalidManifest, "未配置清单地址", "check");
 
-    auto bundle = parse_manifest(body.value());
-    if (!bundle)
-        return bundle.error();
+    Error last_error = make_error(ErrorCode::InvalidManifest, "没有可用的清单地址", "check");
+    for (const auto &url : candidates) {
+        if (token.stop_requested())
+            return make_error(ErrorCode::Cancelled, "已取消", "check");
 
-    // detached 签名：签名覆盖 manifest 的原始字节，放在 signature_url 指向的资源里。
-    if (!bundle.value().signature_url.empty()) {
-        const std::string signature_url =
-            resolve_url(options_.manifest_url, bundle.value().signature_url);
-        auto signature_url_ok = validate_http_url(signature_url, options_.tls, "check");
-        if (!signature_url_ok)
-            return signature_url_ok.error();
+        auto url_ok = validate_http_url(url, options_.tls, "check");
+        if (!url_ok) {
+            last_error = url_ok.error();
+            continue;
+        }
 
-        auto signature = fetch_text(*transport_, options_, signature_url, "check", token);
-        if (!signature)
-            return signature.error();
-        const std::string trimmed = trim(signature.value());
-        if (trimmed.empty())
-            return make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
-        bundle.value().info.signature = trimmed;
+        auto body = fetch_text(*transport_, options_, url, "check", token);
+        if (!body) {
+            if (body.error().code == ErrorCode::Cancelled)
+                return body.error();
+            last_error = body.error();
+            continue;
+        }
+
+        auto bundle = parse_manifest(body.value());
+        if (!bundle)
+            return bundle.error();
+
+        // detached 签名：签名覆盖 manifest 的原始字节，放在 signature_url 指向的资源里。
+        if (!bundle.value().signature_url.empty()) {
+            const std::string signature_url =
+                resolve_url(url, bundle.value().signature_url);
+            auto signature_url_ok = validate_http_url(signature_url, options_.tls, "check");
+            if (!signature_url_ok) {
+                last_error = signature_url_ok.error();
+                continue;
+            }
+
+            auto signature = fetch_text(*transport_, options_, signature_url, "check", token);
+            if (!signature) {
+                if (signature.error().code == ErrorCode::Cancelled)
+                    return signature.error();
+                last_error = signature.error();
+                continue;
+            }
+            const std::string trimmed = trim(signature.value());
+            if (trimmed.empty()) {
+                last_error = make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
+                continue;
+            }
+            bundle.value().info.signature = trimmed;
+        }
+
+        manifest_base_url_ = url;
+        return bundle;
     }
 
-    return bundle;
+    return last_error;
 }
 
 Result<std::filesystem::path> HttpProvider::stage_artifact(
@@ -381,10 +437,44 @@ Result<std::filesystem::path> HttpProvider::stage_artifact(
     if (!is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact SHA-256 非法", "download");
 
-    const std::string url = resolve_url(options_.manifest_url, artifact.url);
-    auto url_ok = validate_http_url(url, options_.tls, "download");
-    if (!url_ok)
-        return url_ok.error();
+    const std::string base =
+        manifest_base_url_.empty() ? options_.manifest_url : manifest_base_url_;
+    std::vector<std::string> candidates;
+    append_unique(candidates, resolve_url(base, artifact.url));
+    for (const auto &mirror : artifact.mirrors)
+        append_unique(candidates, resolve_url(base, mirror));
+
+    if (candidates.empty())
+        return make_error(ErrorCode::InvalidManifest, "产物没有可用地址", "download");
+
+    Error last_error = make_error(ErrorCode::InvalidManifest, "没有可用的产物地址", "download");
+    for (const auto &url : candidates) {
+        if (token.stop_requested())
+            return make_error(ErrorCode::Cancelled, "已取消", "download");
+
+        auto url_ok = validate_http_url(url, options_.tls, "download");
+        if (!url_ok) {
+            last_error = url_ok.error();
+            continue;
+        }
+
+        auto staged = stage_from_url(url, artifact, staging_root, progress, token);
+        if (staged)
+            return staged;
+        if (staged.error().code == ErrorCode::Cancelled || !can_failover(staged.error()))
+            return staged.error();
+        last_error = staged.error();
+    }
+
+    return last_error;
+}
+
+Result<std::filesystem::path> HttpProvider::stage_from_url(
+    const std::string &url, const Artifact &artifact, const std::filesystem::path &staging_root,
+    const ProgressCallback &progress, std::stop_token token)
+{
+    if (token.stop_requested())
+        return make_error(ErrorCode::Cancelled, "已取消", "download");
 
     std::error_code ec;
     std::filesystem::create_directories(options_.cache_root, ec);
