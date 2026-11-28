@@ -436,6 +436,9 @@ void test_manager_state_machine()
     auto receipt = manager.apply_and_relaunch(staged.value());
     CHECK(receipt.ok());
     CHECK(manager.state() == relayup::UpdateState::Exited);
+    if (receipt.ok())
+        (void)relayup::wait_for_exit(receipt.value().updater_pid,
+                                     std::chrono::milliseconds(5000));
 
     manager.shutdown();
     CHECK(manager.state() == relayup::UpdateState::Closed);
