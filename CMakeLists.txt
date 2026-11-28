@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MSVC)
+  # 源码含中文注释/错误信息；没有 /utf-8 时 MSVC 会按 936 代码页解析导致 C2001。
+  add_compile_options(/utf-8)
+endif()
+
 add_library(relayup_core STATIC
   src/mini_json.cpp
   src/sha256.cpp
