@@ -30,9 +30,13 @@ Sparkle 的安装器不信任 driver 传来的路径和状态。relayup 的更�
    并校验 `ApplyOptions::expected_install_root`（来自更新器命令行 `--install-root`），不一致直接拒绝。
 2. 确认 `staging_root/payload` 是目录，并重新计算目录树 SHA-256，必须等于 journal 的 `artifact_sha256`。
 3. 归档解包在下载阶段完成，解包前拒绝绝对路径、盘符、`..`，解包后拒绝符号链接和特殊文件。
-4. 备份 `install_root` → 用 payload 替换 → 重启主程序 → 等健康文件。
-5. 任一步失败或健康检查超时：删除新目录、恢复备份、`state=rolled_back`。
-6. 重启后如果发现 journal 停在 `applying/applied`，自动补做换入/启动/健康检查/回滚；
+4. 组装完整目录树：增量清单 `delta.files` 逐文件校验 SHA-256，`deletes` 只允许安全相对路径；
+   合并后重新计算目录树 SHA-256，必须等于清单 `artifact.sha256`。
+5. 开启平台签名策略时，用 `codesign --verify --deep --strict` / WinVerifyTrust 校验 `relaunch_exe`；
+   可选 `spctl --assess` 公证评估。失败按回滚处理，不启动未签名程序。
+6. 备份 `install_root` → 用 payload 替换 → 重启主程序 → 等健康文件。
+7. 任一步失败或健康检查超时：删除新目录、恢复备份、`state=rolled_back`。
+8. 重启后如果发现 journal 停在 `applying/applied`，自动补做换入/启动/健康检查/回滚；
    `committed` 重复执行幂等，并顺带按 `keep_backups` 清理旧备份。
 
 这与 Sparkle “driver 只负责下载和校验，installer 重新确认后再替换”的分层一致：
@@ -54,27 +58,27 @@ relayup 把“等主程序退出”也放进契约：`--wait-pid` 保证更新�
 
 ## 4. 刻意不同的部分
 
-- **全量更新**：Sparkle 支持 delta，relayup 暂不做，先保证全量与回滚正确。
+- **增量粒度**：Sparkle 支持二进制 delta；relayup 目前做文件级增量（替换/新增/删除），
+  对“少量大文件变化”有效，但不做 bsdiff 之类的二进制 patch。
 - **无 XPC / 系统服务**：Sparkle 在 macOS 用 XPC 隔离；relayup 用普通独立进程 + 单实例目录锁，Windows 也能复用。
 - **清单格式**：Sparkle 用 XML appcast，relayup 用 JSON，便于跨平台和严格字节签名。
 - **归档格式**：relayup 依赖系统解包工具（`ditto`/`unzip`/`tar`、Windows `tar.exe`），Sparkle 用自有解包路径。
-- **渠道/最低系统版本**：尚未实现，当前只按 `build` 单调比较。
+- **最低系统版本**：尚未实现；渠道与灰度已通过清单 `channel` / `rollout` 支持。
 
 ## 5. 尚未对齐的缺口
 
-1. **安装后代码签名校验**：macOS 应 `codesign --verify --deep --strict`，Windows 应校验 Authenticode；
-   当前只校验哈希与 Ed25519 签名。
-2. **journal 未签名**：更新器会重算 payload 哈希，并用 `--install-root` 白名单约束写入位置；
+1. **journal 未签名**：更新器会重算 payload 哈希，并用 `--install-root` 白名单约束写入位置；
    若威胁模型要求防止本地篡改 journal 的其他字段，仍需给 journal 加签。
-3. **无 delta**：大版本更新流量高于 Sparkle。
-4. **无渠道/灰度/最低 OS**：清单里没有 channel、minimum system version 等策略字段。
-5. **无安装器 UI/授权提升**：需要管理员权限时如何提权尚未实现。
+2. **无安装器 UI/授权提升**：需要管理员权限时如何提权尚未实现。
+3. **最低系统版本**：清单尚未约束操作系统最低版本。
+4. **公证评估依赖发布环境**：`spctl` 路径已接线，但 CI/本地无法生成真实公证包，需在发布流水线验证。
 
 已在本次迭代闭合的缺口：更新器自更新改为 Ed25519 验签（缺失公钥即跳过）、
-install_root 白名单、崩溃恢复与提交幂等、备份自动清理。
+install_root 白名单、崩溃恢复与提交幂等、备份自动清理、多 CDN 故障转移、
+渠道/灰度、文件级增量、macOS codesign / Windows Authenticode 安装后校验。
 
 ## 6. 结论
 
 对齐 Sparkle 的部分是**原则**：内置公钥、字节级签名、安装层重算、失败可回滚、更新器与主程序隔离。
 不同的部分是**实现**：C++23、JSON 清单、独立进程 + journal、Windows 同等支持。
-后续优先级：先补代码签名校验与 journal 签名，再考虑 delta 与渠道策略。
+后续优先级：journal 加签与提权/UI，再评估二进制 delta 与最低 OS 策略。

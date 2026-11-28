@@ -7,6 +7,7 @@
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
 > 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。
+> 已支持多 CDN 故障转移、渠道/灰度、文件级增量、macOS codesign 与 Windows Authenticode 校验。
 
 ---
 
@@ -22,8 +23,8 @@
 
 **非目标（留给后续版本）**
 
-- 增量更新、多 CDN、灰度。
-- macOS 包签名/公证、Windows Authenticode。
+- Linux、安装器 UI / 提权、密钥轮换与多公钥兼容。
+- 二进制级差分（当前增量是文件级替换/删除/新增，不做 bsdiff 之类的二进制 patch）。
 
 ---
 
@@ -45,15 +46,17 @@ include/relayup/
   result.h            Result<T> / ErrorCode / Error
   mini_json.h         极简 JSON（清单与 journal）
   sha256.h            SHA-256、文件哈希、目录树哈希
+  random.h            系统 CSPRNG 随机串（device-id）
   journal.h           主程序 ↔ 更新器的交接文件
   verifier.h          Ed25519 / 拒绝验签实现
   signer.h            Ed25519 密钥生成与签名
-  provider.h          UpdateProvider / FileSystemProvider
+  provider.h          UpdateProvider / FileSystemProvider / 增量清单
   http.h              HttpTransport / HttpProvider / TlsPolicy
   archive.h           zip/tar 解包与路径校验
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚/崩溃恢复
+  platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
 src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
@@ -111,6 +114,10 @@ options.install_root = "/Applications/MyApp.app";
 options.updater_exe = "/path/to/relayup_app";
 options.relaunch_exe = "Contents/MacOS/MyApp";
 options.health_file = "update-health";
+options.channel = "stable";              // 空表示接受所有渠道
+options.device_id = "";                  // 留空时自动生成并持久化到 work_root/device-id
+options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode
+options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
 
 // 公钥编译进客户端，绝不从清单动态获取
 auto key = relayup::Ed25519Verifier::from_base64(kPublicKeyBase64);
@@ -142,6 +149,11 @@ if (checked && checked.value().available) {
 - `manager.state()` 返回 `UpdateState`；非法调用顺序返回 `InvalidState`，`shutdown()` 后返回 `Cancelled`。
 - `check()` 内置防降级：状态文件默认 `work_root/update-state.json`，可用 `UpdateOptions::state_file` 覆盖；
   清单 build 低于“已见最高 build”（取状态与当前 build 的较大值）时返回 `DowngradeRejected`。
+- 渠道/灰度：清单 `channel` 与 `UpdateOptions::channel` 不匹配时视为 `UpToDate`；
+  `rollout`（0-100，或 `{"percentage": n}`）按 `sha256(device_id|version|build)` 稳定分桶，未命中同样返回 `UpToDate`。
+- 增量：清单 `artifact.delta` 声明 `base_build`、`files`、`deletes`，仅当 `base_build` 等于本次 `check()` 的当前 build 时走增量；
+  否则回退全量 `artifact.url`。增量结果仍要匹配 `artifact.sha256`（目标目录树哈希）。
+- 平台签名：`require_platform_signature` 写入 journal，更新器在 payload → install_root 之后、重启之前校验；失败自动回滚。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
 ### 5.1 HttpProvider
@@ -149,6 +161,7 @@ if (checked && checked.value().available) {
 ```cpp
 relayup::HttpProviderOptions http;
 http.manifest_url = "https://example.com/app/manifest.json";
+http.manifest_urls = {"https://cdn2.example.com/app/manifest.json"}; // 主地址失败时按序回退
 http.cache_root = "/path/to/cache/http"; // .part / .meta 放这里
 http.tls.require_https = true;
 // 清单、签名、产物请求都会带上这些头（例如私有源鉴权）
@@ -159,6 +172,8 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 ```
 
 - 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
+- 多 CDN：`manifest_urls` 依次回退清单；产物清单可写 `mirrors` / `urls` 数组，网络、HTTP、404 或哈希失败时按序切换，
+  本地磁盘/权限错误与取消不会触发切换。
 - 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
 - 归档产物：清单里 `"archive": true`（或 `"kind": "archive"`）时，下载完成后解包到 `staging_root/payload`；解包前校验条目，拒绝绝对路径、盘符、`..`，解包后拒绝符号链接。
@@ -258,15 +273,19 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 - 崩溃恢复：`applying/applied` 会自动补做替换/启动/健康检查/回滚；`committed` 重复执行幂等。
 - 备份清理：`ApplyOptions::keep_backups` 默认保留 1 份，按修改时间清理旧备份。
 - 防降级：`work_root/update-state.json` 记录已见最高 build，拒绝“比当前新、但比已见最高旧”的重放清单（状态文件损坏时 fail closed）。
+- 渠道/灰度：清单 `channel` 不匹配或稳定分桶未命中 `rollout` 时不下发；分桶只依赖 `device_id/version/build`，同一设备结果稳定。
+- 多 CDN：清单地址与产物地址都可配置备用源；换源后仍然必须通过清单签名、产物哈希与目录树哈希，降级为一个更弱的信任是不允许的。
+- 文件级增量：`delta.files` 中的每个文件都要通过 SHA-256 校验，删除路径必须是安全相对路径；合并后的目录树哈希必须等于清单 `artifact.sha256`。
+- 平台签名：开启后更新器在替换安装目录后、重启前执行 `codesign --verify --deep --strict`（可选 `spctl --assess`）
+  或 WinVerifyTrust；失败会回滚旧版本，而不是启动未签名程序。
 
 生产仍须补：
 
 1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
 2. journal 本身仍未签名；已用 `expected_install_root` 白名单限制影响范围，进一步可给 journal 加签。
 3. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
-4. 更新器自身验签（Windows Authenticode / macOS codesign）。
-5. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
-6. 日志不打印令牌、URL 中的签名参数等敏感信息。
+4. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
+5. 日志不打印令牌、URL 中的签名参数等敏感信息。
 
 ---
 
@@ -279,10 +298,10 @@ ctest --test-dir build --output-on-failure
 ```
 
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
-版本比较、防降级保护、单实例锁、目录替换提交、健康检查失败回滚、
-崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
-detached 清单签名、更新器自更新验签、HTTP 清单解析、附加请求头、206 分块续传、
-416 重置、哈希不匹配、TLS 策略与网络重试。
+版本比较、防降级保护、渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换提交、
+健康检查失败回滚、崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
+detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN 故障转移、附加请求头、
+206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级增量与回退、平台签名与签名失败回滚。
 
 ### 发布端签名流程
 
@@ -309,14 +328,41 @@ detached 清单签名、更新器自更新验签、HTTP 清单解析、附加请
 {
   "version": "1.1.0",
   "build": 31,
+  "channel": "stable",
+  "rollout": 100,
   "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
     "size": 0,
-    "sha256": "<payload 目录树哈希>"
+    "sha256": "<payload 目录树哈希>",
+    "mirrors": ["https://cdn2.example.com/app/payload"]
   }
 }
 ```
+
+增量清单示例（`artifact.sha256` 仍是**目标**目录树哈希；`url` 可省略表示没有全量回退）：
+
+```json
+{
+  "version": "1.2.0",
+  "build": 32,
+  "signature_url": "manifest.sig",
+  "artifact": {
+    "url": "payload",
+    "size": 0,
+    "sha256": "<目标目录树哈希>",
+    "delta": {
+      "base_build": 31,
+      "files": [
+        {"path": "Contents/MacOS/MyApp", "url": "delta/MyApp", "size": 123456, "sha256": "<文件哈希>"}
+      ],
+      "deletes": ["Contents/Resources/old.txt"]
+    }
+  }
+}
+```
+
+`base_build` 与本次 `check()` 的当前 build 不一致、或旧安装目录不存在时，会回退到全量 `url`。
 
 ### 本地文件源 demo
 
@@ -383,6 +429,7 @@ feed/
 **Windows**
 
 - 使用 `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` 等主程序退出。
+- 开启 `require_platform_signature` 后，更新器在替换后、重启前调用 WinVerifyTrust 校验 `relaunch_exe` 的 Authenticode 签名；未签名或签名损坏会回滚。
 - 运行中的 exe 不能覆盖，但可以改名；生产替换算法建议：
   `MoveFileEx(old → backup)` → `MoveFileEx(new → old, MOVEFILE_REPLACE_EXISTING)`，
   失败时退避重试，最后手段才是 `MOVEFILE_DELAY_UNTIL_REBOOT`。
@@ -399,7 +446,9 @@ feed/
 **macOS**
 
 - 替换整个 `.app`，不要逐文件覆盖；生产建议 APFS `renamex_np(..., RENAME_SWAP)` 原子交换。
-- 替换前后都要 `codesign --verify --deep --strict`，并处理 quarantine / App Translocation。
+- 开启 `require_platform_signature` 后，更新器在替换后自动执行 `codesign --verify --deep --strict`；
+  再做公证评估需开启 `require_notarization`（`spctl --assess --type execute`）。ad-hoc 签名只适合本地验证。
+- 替换前后都要处理 quarantine / App Translocation。
 - 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
 
 **Linux（暂不支持）**
@@ -421,7 +470,7 @@ feed/
 2. 新增独立的更新器可执行目标（例如 `MyAppUpdater.exe` 或 macOS 独立 helper），放在安装目录之外。
 3. 主程序侧只新增 `UpdateManager` 门面，封装 `check → stage → handoff`。
 4. 把现有清单里的 `build` 语义映射到 journal 的 `from_build/to_build`。
-5. 先在一台真机上跑通“替换失败回滚”和“kill -9 恢复”，再考虑增量和灰度。
+5. 先在一台真机上跑通“替换失败回滚”和“kill -9 恢复”，再开启增量、灰度与平台签名。
 
 ---
 
@@ -432,7 +481,7 @@ feed/
 - **journal 未签名**：更新器会重新校验 payload 的目录树哈希，并校验 `--install-root` 白名单，但 journal 本身仍由本地主程序写入；生产建议再加签。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
-- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；尚未覆盖安装目录权限、杀毒软件锁文件、自更新跨进程真实交接和 Authenticode。
+- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚，真实签名的发布 exe 仍需在签名流水线中验证。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
 - **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。

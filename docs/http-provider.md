@@ -54,13 +54,13 @@ struct HttpResponse {
 
 ## 3. 清单获取
 
-1. 校验 `manifest_url`：默认只允许 `https://`。
+1. 按顺序尝试 `manifest_url` 与 `manifest_urls`（去重）；每次尝试都重新校验 URL scheme。
 2. `GET` 到内存（`output_path` 为空）。
 3. 复检 `final_url` 的 scheme。
 4. 非 `200`：可重试状态码（408/425/429/5xx）按 `max_attempts` 退避重试。
-5. `200`：把原始字节交给 `parse_manifest()`。
-6. 若清单含 `signature_url`：按相对 URL 解析并再次校验 scheme，拉取签名资源，
-   去掉首尾空白后写入 `ManifestBundle::info.signature`；签名文件缺失或为空直接报错。
+5. `200`：把原始字节交给 `parse_manifest()`；解析失败直接返回，不换源（避免掩盖发布错误）。
+6. 若清单含 `signature_url`：按**成功清单地址**解析并再次校验 scheme，拉取签名资源，
+   去掉首尾空白后写入 `ManifestBundle::info.signature`；签名缺失/为空时换下一个清单地址。
 7. 验签由 `UpdateManager` 完成，签名覆盖的是清单的原始字节。
 
 `HttpProviderOptions::extra_headers` 会附加到上述所有请求（清单、签名、产物）。
@@ -69,6 +69,15 @@ struct HttpResponse {
 ```cpp
 http.extra_headers = {{"Authorization", "Bearer <token>"}};
 ```
+
+### 3.1 多 CDN
+
+- 清单地址：`manifest_url` 之后依次尝试 `manifest_urls`。成功地址会记住，作为后续相对 URL 的基址。
+- 产物地址：清单 `artifact.mirrors`（或 `artifact.urls`）声明备用地址；主地址失败后按序切换。
+- 触发切换的错误：`Network` / `Timeout` / `HttpStatus` / `NotFound` / `HashMismatch`。
+  本地磁盘、权限、清单格式错误与取消**不会**切换。
+- 无论从哪个源下载，都必须通过同一份清单里的 SHA-256 与签名；换源不降低信任要求。
+- 续传缓存按“URL + SHA 前缀”区分，换源不会错误复用另一个源的 `.part`。
 
 发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
 → 生成 `manifest.sig`，清单内写 `"signature_url": "manifest.sig"`。
@@ -181,9 +190,10 @@ If-Range: <ETag 或 Last-Modified>
 | 清单 | appcast（XML） | `manifest.json`（JSON） |
 | 签名 | EdDSA（Ed25519） | `Ed25519Verifier`（TweetNaCl），签名覆盖原始字节 |
 | 传输 | URLSession | `HttpTransport`（NSURLSession / WinHTTP） |
+| 多 CDN | 支持 | 清单 `manifest_urls` + 产物 `mirrors/urls`，按序故障转移 |
 | 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
 | 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |
-| 增量 | 支持 delta | 暂不支持，先做全量 |
+| 增量 | 支持 delta | 文件级增量（替换/新增/删除），不做二进制 patch |
 
 Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径，安装层重新校验，TLS 之外还要签名**。
 逐项对齐与差异见 [sparkle-alignment.md](sparkle-alignment.md)。
@@ -195,5 +205,7 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   - 解包后拒绝符号链接和特殊文件；
   - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
 - journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
-- 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优、多 CDN 故障转移；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
+- 文件级增量在 `UpdateManager::download_and_stage` 中完成：复制旧安装目录 → 逐文件下载替换 →
+  执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件的下载与哈希校验。
+- 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。

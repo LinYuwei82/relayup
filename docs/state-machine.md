@@ -80,16 +80,21 @@
 ### 1.3 转换守卫
 
 - `check()`：
-  - `Checking` 内完成“拉清单 + 对清单原始字节验签 + 版本比较 + 防降级”。
+  - `Checking` 内完成“拉清单 + 对清单原始字节验签 + 版本比较 + 防降级 + 渠道/灰度”。
   - 清单签名失败直接 `Failed(SignatureInvalid)`，不会进入 `Available`。
   - 远端版本不高于本地时 `UpToDate`，不自动下载。
   - 防降级：`work_root/update-state.json`（可由 `UpdateOptions::state_file` 覆盖）记录已见最高 build；
     清单 build 比当前新、却低于“已见最高 build”时返回 `Failed(DowngradeRejected)`。
     状态文件损坏时 fail closed；状态丢失时用当前 build 建立基线。
+  - 渠道：`UpdateOptions::channel` 非空且清单声明了不同 `channel` 时，结果按 `UpToDate` 返回。
+  - 灰度：`rollout < 100` 时按 `sha256(device_id|version|build)` 分桶；未命中返回 `UpToDate`。
+    未显式配置 `device_id` 时会生成并持久化到 `work_root/device-id`。
 - `download_and_stage()`：
   - 只接受 `Available` 对应的 `UpdateInfo`；重复调用会先删除旧的 `stage-<ver>`。
   - `Failed` 之后必须先重新 `check()` 才能再次下载。
   - 产物签名（如果提供）在复制前校验；目录树/文件哈希在复制后校验。
+  - 增量：`artifact.delta.base_build` 等于本次 `check()` 的当前 build 且安装目录存在时，复制旧目录 →
+    逐文件下载校验 → 执行 `deletes` → 重算目录树哈希；否则回退全量 `artifact.url`。
   - 任一校验失败进入 `Failed(HashMismatch/SignatureInvalid)`，不会生成 `Staged`。
   - 取消时可能留下 `stage-<ver>`，由下一次调用清理。
 - `apply_and_relaunch()`：
@@ -106,10 +111,13 @@
 
 | `stage` | 来源 | 典型错误 |
 |---|---|---|
-| `check` | 拉清单、清单验签、版本比较、防降级 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest`、`DowngradeRejected` |
+| `check` | 拉清单、清单验签、版本比较、防降级、渠道/灰度 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest`、`DowngradeRejected` |
 | `download` | 创建 staging、启动复制/下载 | `PermissionDenied`、`DiskFull`、`Network` |
 | `stage` | 产物复制、哈希、大小、产物签名 | `HashMismatch`、`SignatureInvalid`、`InvalidManifest` |
+| `delta` | 复制旧目录、下载增量文件、删除、目标树哈希 | `HashMismatch`、`InvalidManifest`、`PermissionDenied` |
 | `apply` | journal/更新器检查、`spawn` | `NotFound`、`PermissionDenied`、`Internal` |
+| `platform-signature` | macOS codesign / Windows WinVerifyTrust | `SignatureInvalid`、`NotFound` |
+| `platform-notarization` | macOS `spctl --assess` | `SignatureInvalid` |
 | `journal` | 读写/解析 journal | `InvalidJournal`、`PermissionDenied` |
 
 ### 1.5 取消与关闭
@@ -165,6 +173,9 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 - `rollback_blocked` 只记录状态，不提供自动解锁；需要用户退出占用进程后手工恢复。
 - 提交后按 `ApplyOptions::keep_backups` 清理备份（默认 1；`<0` 全留；`0` 全删），按修改时间保留最近 N 份。
 - 恢复路径同样受 `ApplyOptions::expected_install_root` 约束，不匹配直接拒绝。
+- 平台签名：journal 记录 `require_platform_signature` / `require_notarization`，或由 `--require-platform-signature`
+  / `--require-notarization` 强制开启。校验点在 `applied` 阶段：新目录已就位、重启之前；
+  失败会删除新目录、恢复 backup、写入 `rolled_back`，不会启动未签名程序。
 
 ---
 
@@ -236,6 +247,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 6. `staging_root` 与 `install_root` 必须在同一文件系统，否则 `rename` 失败。
 7. 更新器自身不得位于 `install_root` 内。
 8. 替换失败必须能恢复 backup；健康检查失败必须回滚并重启旧版。
+9. 开启平台签名策略时，未通过校验的新程序不得被启动；签名失败按回滚处理。
 
 ---
 
