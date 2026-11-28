@@ -39,6 +39,60 @@ bool is_sha256_hex(std::string_view value)
 
 namespace {
 
+Result<DeltaInfo> parse_delta(const json::Value &value, std::string_view stage)
+{
+    if (!value.is_object())
+        return make_error(ErrorCode::InvalidManifest, "delta 必须是对象", std::string(stage));
+
+    DeltaInfo delta;
+    delta.base_build = value.find("base_build")
+                           ? static_cast<int>(value.find("base_build")->as_u64(0))
+                           : 0;
+    if (delta.base_build <= 0)
+        return make_error(ErrorCode::InvalidManifest, "delta.base_build 必须为正整数",
+                          std::string(stage));
+
+    if (const json::Value *files = value.find("files"); files) {
+        if (!files->is_array())
+            return make_error(ErrorCode::InvalidManifest, "delta.files 必须是数组",
+                              std::string(stage));
+        for (const auto &entry : files->children) {
+            if (!entry.is_object())
+                return make_error(ErrorCode::InvalidManifest, "delta.files 元素必须是对象",
+                                  std::string(stage));
+            DeltaFile file;
+            file.path = entry.find("path") ? entry.find("path")->as_string() : "";
+            file.url = entry.find("url") ? entry.find("url")->as_string() : "";
+            file.size = entry.find("size") ? entry.find("size")->as_u64(0) : 0;
+            file.sha256 = entry.find("sha256") ? entry.find("sha256")->as_string() : "";
+            if (!is_safe_artifact_url(file.path) || file.url.empty() ||
+                !is_sha256_hex(file.sha256))
+                return make_error(ErrorCode::InvalidManifest,
+                                  "delta 文件缺少安全的 path/url 或 SHA-256 非法",
+                                  std::string(stage));
+            delta.files.push_back(std::move(file));
+        }
+    }
+
+    if (const json::Value *deletes = value.find("deletes"); deletes) {
+        if (!deletes->is_array())
+            return make_error(ErrorCode::InvalidManifest, "delta.deletes 必须是数组",
+                              std::string(stage));
+        for (const auto &entry : deletes->children) {
+            if (!entry.is_string() || !is_safe_artifact_url(entry.string))
+                return make_error(ErrorCode::InvalidManifest,
+                                  "delta.deletes 必须是安全的相对路径数组",
+                                  std::string(stage));
+            delta.deletes.push_back(entry.string);
+        }
+    }
+
+    if (delta.files.empty() && delta.deletes.empty())
+        return make_error(ErrorCode::InvalidManifest, "delta 既没有 files 也没有 deletes",
+                          std::string(stage));
+    return delta;
+}
+
 Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage)
 {
     if (!value.is_object())
@@ -66,7 +120,15 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
         }
     }
 
-    if (artifact.url.empty() || !is_sha256_hex(artifact.sha256))
+    // 可选增量：存在时 url 可以省略（没有全量回退包）。
+    if (const json::Value *delta = value.find("delta"); delta) {
+        auto parsed_delta = parse_delta(*delta, stage);
+        if (!parsed_delta)
+            return parsed_delta.error();
+        artifact.delta = parsed_delta.take();
+    }
+
+    if ((artifact.url.empty() && !artifact.delta) || !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));
     return artifact;

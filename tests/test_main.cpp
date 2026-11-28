@@ -1495,6 +1495,121 @@ void test_channel_rollout()
     remove_tree(root);
 }
 
+void test_delta_update()
+{
+    const auto root = make_temp("delta");
+    const auto feed = root / "feed";
+    const auto install = root / "install";
+
+    // 旧安装目录：app 旧内容、保留 keep、待删除 gone。
+    write_text(install / "app.txt", "old");
+    write_text(install / "keep.txt", "keep");
+    write_text(install / "gone.txt", "gone");
+
+    // 目标目录树 = 完整产物；增量执行后必须与它的哈希一致。
+    const auto full = feed / "payload";
+    write_text(full / "app.txt", "new");
+    write_text(full / "keep.txt", "keep");
+    write_text(full / "added.txt", "added");
+    auto target_hash = relayup::sha256_tree(full);
+    CHECK(target_hash.ok());
+
+    // 增量文件。
+    write_text(feed / "delta" / "app.txt", "new");
+    write_text(feed / "delta" / "added.txt", "added");
+    const std::string app_hash = relayup::sha256_hex("new");
+    const std::string added_hash = relayup::sha256_hex("added");
+
+    auto artifact_json = [&](const std::string &url, int base_build) {
+        return R"("artifact":{)" R"("url":")" + url +
+               R"(","size":0,"sha256":")" + target_hash.value() +
+               R"(","signature":"test-signature","delta":{)"
+               R"("base_build":)" + std::to_string(base_build) + R"(,"files":[)"
+               R"({"path":"app.txt","url":"delta/app.txt","size":3,"sha256":")" +
+               app_hash + R"("},)"
+               R"({"path":"added.txt","url":"delta/added.txt","size":5,"sha256":")" +
+               added_hash + R"("}],"deletes":["gone.txt"]}})";
+    };
+
+    auto make_options = [&](const std::string &name) {
+        relayup::UpdateOptions options;
+        options.product = "test";
+        options.work_root = root / name;
+        options.install_root = install;
+        options.updater_exe = noop_executable();
+        options.relaunch_exe = options.updater_exe.string();
+        options.health_file = "health";
+        return options;
+    };
+
+    // 1. base_build 匹配：只下载增量文件，结果为完整目标树。
+    {
+        write_text(feed / "manifest.json",
+                   R"({"version":"1.3.0","build":3,"signature":"test-signature",)" +
+                       artifact_json("payload", 2) + "}");
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-delta"),
+            std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.2.0", 2);
+        if (!checked.ok())
+            std::cerr << "delta check error: " << checked.error().message << "\n";
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value().payload / "app.txt") == "new");
+            CHECK(staged.ok() && read_text(staged.value().payload / "added.txt") == "added");
+            CHECK(staged.ok() && read_text(staged.value().payload / "keep.txt") == "keep");
+            CHECK(staged.ok() &&
+                  !std::filesystem::exists(staged.value().payload / "gone.txt"));
+            CHECK(staged.ok() &&
+                  staged.value().journal.artifact_sha256 == target_hash.value());
+        }
+    }
+
+    // 2. base_build 不匹配：回退全量产物。
+    {
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-fallback"),
+            std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.2.0", 1);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value().payload / "app.txt") == "new");
+            CHECK(staged.ok() && read_text(staged.value().payload / "added.txt") == "added");
+            CHECK(staged.ok() &&
+                  !std::filesystem::exists(staged.value().payload / "gone.txt"));
+        }
+    }
+
+    // 3. 只有增量、没有全量回退且基线不匹配：必须失败。
+    {
+        const auto feed2 = root / "feed-delta-only";
+        write_text(feed2 / "manifest.json",
+                   R"({"version":"1.4.0","build":4,"signature":"test-signature",)" +
+                       artifact_json("", 2) + "}");
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-no-fallback"),
+            std::make_unique<relayup::FileSystemProvider>(feed2),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.2.0", 1);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() &&
+                  staged.error().code == relayup::ErrorCode::InvalidManifest);
+        }
+    }
+
+    remove_tree(root);
+}
+
 void test_resume_after_interruption()
 {
     const auto root = make_temp("http-resume-interrupt");
@@ -2001,6 +2116,7 @@ int main()
         test_http_provider();
         test_multi_cdn();
         test_channel_rollout();
+        test_delta_update();
         test_resume_after_interruption();
         test_self_signed_certificate_rejected();
     } catch (const std::exception &error) {

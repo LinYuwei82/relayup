@@ -24,6 +24,21 @@ namespace relayup {
 bool is_safe_artifact_url(std::string_view url);
 bool is_sha256_hex(std::string_view value);
 
+struct DeltaFile {
+    std::string path; // 相对 install_root 的目标路径
+    std::string url;  // 下载地址，解析规则与 Artifact::url 一致
+    std::uint64_t size = 0;
+    std::string sha256;
+};
+
+// 文件级增量：以 base_build 对应的安装目录为基础，替换/新增 files 并删除 deletes，
+// 结果目录树哈希必须等于 Artifact::sha256。base_build 不匹配时回退全量 Artifact。
+struct DeltaInfo {
+    int base_build = 0;
+    std::vector<DeltaFile> files;
+    std::vector<std::string> deletes;
+};
+
 struct Artifact {
     std::string url; // 文件系统 Provider 下是相对路径；HTTP 下可为绝对 URL
     // 备用地址：主 URL 失败（网络/HTTP/哈希）时按顺序尝试。
@@ -33,6 +48,8 @@ struct Artifact {
     std::string sha256;
     std::string signature;
     bool archive = false; // true: 下载/复制后解包，staging 结果为目录
+    // 可选的文件级增量描述；sha256 始终是目标目录树哈希。
+    std::optional<DeltaInfo> delta;
 };
 
 struct UpdaterInfo {

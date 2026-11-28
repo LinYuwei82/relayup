@@ -108,12 +108,20 @@ private:
                        std::string_view stage);
     void finish(UpdateState next) noexcept;
 
+    // 文件级增量：复制旧安装目录、替换/删除文件并校验目标目录树哈希。
+    Result<std::filesystem::path> stage_delta(const UpdateInfo &info,
+                                              const std::filesystem::path &staging_root,
+                                              const ProgressCallback &progress,
+                                              std::stop_token token);
+
     UpdateOptions options_;
     std::unique_ptr<UpdateProvider> provider_;
     std::shared_ptr<const SignatureVerifier> verifier_;
     std::atomic_bool shutting_down_{false};
     mutable std::mutex state_mutex_;
     UpdateState state_ = UpdateState::Idle;
+    // check() 传入的当前 build，增量更新用它判断 base_build 是否匹配。
+    int current_build_ = 0;
 };
 
 } // namespace relayup
