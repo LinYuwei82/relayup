@@ -49,6 +49,9 @@ struct UpdateInfo {
 struct ManifestBundle {
     std::string raw;
     UpdateInfo info;
+    // 清单里的 signature_url：签名放在独立文件，签名覆盖 manifest 原始字节。
+    // 为空表示沿用清单内嵌的 signature 字段。
+    std::string signature_url;
 };
 
 // 解析签过名的清单原始字节；FileSystemProvider 与 HttpProvider 共用。

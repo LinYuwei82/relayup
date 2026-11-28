@@ -23,6 +23,14 @@ std::string read_all(const std::filesystem::path &path)
     return buffer.str();
 }
 
+std::string trim_trailing(std::string text)
+{
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' ||
+                             text.back() == ' ' || text.back() == '\t'))
+        text.pop_back();
+    return text;
+}
+
 std::filesystem::path executable_name(const std::string &version)
 {
 #ifdef _WIN32
@@ -68,6 +76,28 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
     release.manifest_signature =
         root.find("signature") ? root.find("signature")->as_string() : "";
     release.source_dir = manifest_path.parent_path();
+
+    // detached 签名：签名文件覆盖更新器清单的原始字节。
+    const std::string signature_url =
+        root.find("signature_url") ? root.find("signature_url")->as_string() : "";
+    if (!signature_url.empty()) {
+        if (!is_safe_artifact_url(signature_url))
+            return make_error(ErrorCode::InvalidManifest,
+                              "更新器清单 signature_url 不是安全的相对路径",
+                              "self-update-check");
+        const std::filesystem::path signature_path = release.source_dir / signature_url;
+        std::ifstream signature_input(signature_path, std::ios::binary);
+        if (!signature_input)
+            return make_error(ErrorCode::NotFound,
+                              "找不到更新器清单签名：" + signature_path.string(),
+                              "self-update-check");
+        std::ostringstream signature_buffer;
+        signature_buffer << signature_input.rdbuf();
+        release.manifest_signature = trim_trailing(signature_buffer.str());
+        if (release.manifest_signature.empty())
+            return make_error(ErrorCode::InvalidManifest, "更新器清单签名为空",
+                              "self-update-check");
+    }
 
     if (release.version.empty() || release.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "更新器清单缺少 version/build",

@@ -147,6 +147,53 @@ void sleep_before_retry(const HttpProviderOptions &options, int attempt)
     std::this_thread::sleep_for(options.retry_delay * factor);
 }
 
+Result<std::string> fetch_text(HttpTransport &transport, const HttpProviderOptions &options,
+                               const std::string &url, std::string_view stage,
+                               std::stop_token token)
+{
+    HttpRequest request;
+    request.url = url;
+    request.connect_timeout = options.connect_timeout;
+    request.request_timeout = options.request_timeout;
+
+    for (int attempt = 0; attempt < std::max(1, options.max_attempts); ++attempt) {
+        if (token.stop_requested())
+            return make_error(ErrorCode::Cancelled, "已取消", std::string(stage));
+
+        auto response = transport.perform(request, token);
+        if (!response) {
+            if (response.error().code == ErrorCode::Cancelled)
+                return response.error();
+            if (attempt + 1 < options.max_attempts && retryable_error(response.error())) {
+                sleep_before_retry(options, attempt);
+                continue;
+            }
+            return response.error();
+        }
+
+        const HttpResponse &http = response.value();
+        auto final_ok = validate_http_url(
+            http.final_url.empty() ? url : http.final_url, options.tls, stage);
+        if (!final_ok)
+            return final_ok.error();
+
+        if (http.status_code != 200) {
+            if (attempt + 1 < options.max_attempts && retryable_status(http.status_code)) {
+                sleep_before_retry(options, attempt);
+                continue;
+            }
+            return make_error(ErrorCode::HttpStatus,
+                              "下载 " + std::string(stage) + " 失败：HTTP " +
+                                  std::to_string(http.status_code),
+                              std::string(stage), retryable_status(http.status_code));
+        }
+        return http.body;
+    }
+
+    return make_error(ErrorCode::Network, "下载重试次数已用尽：" + std::string(stage),
+                      std::string(stage), true);
+}
+
 Result<void> append_file(const std::filesystem::path &source,
                          const std::filesystem::path &destination)
 {
@@ -296,46 +343,32 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
     if (!url_ok)
         return url_ok.error();
 
-    HttpRequest request;
-    request.url = options_.manifest_url;
-    request.connect_timeout = options_.connect_timeout;
-    request.request_timeout = options_.request_timeout;
+    auto body = fetch_text(*transport_, options_, options_.manifest_url, "check", token);
+    if (!body)
+        return body.error();
 
-    for (int attempt = 0; attempt < std::max(1, options_.max_attempts); ++attempt) {
-        if (token.stop_requested())
-            return make_error(ErrorCode::Cancelled, "已取消", "check");
+    auto bundle = parse_manifest(body.value());
+    if (!bundle)
+        return bundle.error();
 
-        auto response = transport_->perform(request, token);
-        if (!response) {
-            if (response.error().code == ErrorCode::Cancelled)
-                return response.error();
-            if (attempt + 1 < options_.max_attempts && retryable_error(response.error())) {
-                sleep_before_retry(options_, attempt);
-                continue;
-            }
-            return response.error();
-        }
+    // detached 签名：签名覆盖 manifest 的原始字节，放在 signature_url 指向的资源里。
+    if (!bundle.value().signature_url.empty()) {
+        const std::string signature_url =
+            resolve_url(options_.manifest_url, bundle.value().signature_url);
+        auto signature_url_ok = validate_http_url(signature_url, options_.tls, "check");
+        if (!signature_url_ok)
+            return signature_url_ok.error();
 
-        const HttpResponse &http = response.value();
-        auto final_ok = validate_http_url(
-            http.final_url.empty() ? request.url : http.final_url, options_.tls, "check");
-        if (!final_ok)
-            return final_ok.error();
-
-        if (http.status_code != 200) {
-            if (attempt + 1 < options_.max_attempts && retryable_status(http.status_code)) {
-                sleep_before_retry(options_, attempt);
-                continue;
-            }
-            return make_error(ErrorCode::HttpStatus,
-                              "下载清单失败：HTTP " + std::to_string(http.status_code),
-                              "check", retryable_status(http.status_code));
-        }
-
-        return parse_manifest(http.body);
+        auto signature = fetch_text(*transport_, options_, signature_url, "check", token);
+        if (!signature)
+            return signature.error();
+        const std::string trimmed = trim(signature.value());
+        if (trimmed.empty())
+            return make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
+        bundle.value().info.signature = trimmed;
     }
 
-    return make_error(ErrorCode::Network, "下载清单重试次数已用尽", "check", true);
+    return bundle;
 }
 
 Result<std::filesystem::path> HttpProvider::stage_artifact(

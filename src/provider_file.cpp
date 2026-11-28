@@ -4,6 +4,7 @@
 #include "relayup/mini_json.h"
 #include "relayup/sha256.h"
 
+#include <cctype>
 #include <fstream>
 #include <sstream>
 
@@ -125,6 +126,8 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
+    bundle.signature_url =
+        root.find("signature_url") ? root.find("signature_url")->as_string() : "";
 
     if (bundle.info.version.empty() || bundle.info.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "清单缺少 version/build", "check");
@@ -171,7 +174,32 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
 
     std::ostringstream buffer;
     buffer << input.rdbuf();
-    return parse_manifest(buffer.str());
+    auto bundle = parse_manifest(buffer.str());
+    if (!bundle)
+        return bundle.error();
+
+    // 优先使用 detached 签名文件：签名覆盖 manifest.json 的完整原始字节。
+    if (!bundle.value().signature_url.empty()) {
+        const std::string &signature_url = bundle.value().signature_url;
+        if (!is_safe_artifact_url(signature_url))
+            return make_error(ErrorCode::InvalidManifest,
+                              "signature_url 不是安全的相对路径", "check");
+        const std::filesystem::path signature_path = root_ / signature_url;
+        std::ifstream signature_input(signature_path, std::ios::binary);
+        if (!signature_input)
+            return make_error(ErrorCode::NotFound,
+                              "找不到清单签名：" + signature_path.string(), "check");
+        std::ostringstream signature_buffer;
+        signature_buffer << signature_input.rdbuf();
+        std::string signature = signature_buffer.str();
+        while (!signature.empty() &&
+               std::isspace(static_cast<unsigned char>(signature.back())))
+            signature.pop_back();
+        if (signature.empty())
+            return make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
+        bundle.value().info.signature = std::move(signature);
+    }
+    return bundle;
 }
 
 Result<std::filesystem::path> FileSystemProvider::stage_artifact(

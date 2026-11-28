@@ -739,6 +739,70 @@ void test_ed25519_signing()
     }
 }
 
+void test_manifest_detached_signature()
+{
+    const auto root = make_temp("manifest-detached");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    write_text(payload / "new.txt", "new");
+    write_text(install / "old.txt", "old");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (!tree_hash.ok() || !key.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" + tree_hash.value() + R"("}})";
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value() + "\n");
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = root / "work";
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+    options.health_file = "health";
+
+    auto verifier =
+        std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   verifier);
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    CHECK(checked.ok() && checked.value().available);
+
+    // 改动清单但保留旧签名：必须验签失败。
+    write_text(feed / "manifest.json", manifest + " ");
+    auto tampered = manager.check("1.0.0", 1);
+    CHECK(!tampered.ok());
+    CHECK(!tampered.ok() &&
+          tampered.error().code == relayup::ErrorCode::SignatureInvalid);
+
+    // 签名文件缺失：必须拒绝，而不是回退到空签名。
+    write_text(feed / "manifest.json", manifest);
+    std::filesystem::remove(feed / "manifest.sig");
+    auto missing = manager.check("1.0.0", 1);
+    CHECK(!missing.ok());
+    CHECK(!missing.ok() && missing.error().code == relayup::ErrorCode::NotFound);
+
+    remove_tree(root);
+}
+
 void test_archive_extraction()
 {
     const auto root = make_temp("archive");
@@ -891,6 +955,35 @@ void test_http_provider()
             CHECK(staged.ok() && staged.value().filename() == "payload");
             CHECK(staged.ok() && read_text(staged.value() / "http-app.bin") == archived);
         }
+    }
+
+    // detached 签名：签名资源由 signature_url 指向，内容覆盖 manifest 原始字节
+    {
+        const std::string detached_manifest =
+            R"({"version":"1.2.0","build":3,"signature_url":"manifest.sig","artifact":{)"
+            R"("url":"pkg.bin","size":10,"sha256":")" + artifact_hash +
+            R"(","signature":"ignored"}})";
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{detached_manifest, "\"m\"", "date", false};
+        fake->resources["https://example.com/manifest.sig"] =
+            FakeHttpTransport::Resource{"c2lnbmF0dXJl\n"};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-detached";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(bundle.ok() && bundle.value().info.signature == "c2lnbmF0dXJl");
+        bool saw_signature_request = false;
+        for (const auto &request : raw->requests) {
+            if (request.url == "https://example.com/manifest.sig")
+                saw_signature_request = true;
+        }
+        CHECK(saw_signature_request);
     }
 
     // 206 分块续传：manifest + 3 段 range
@@ -1166,6 +1259,7 @@ int main()
         test_version_compare();
         test_ed25519();
         test_ed25519_signing();
+        test_manifest_detached_signature();
         test_lock();
         test_apply_commit();
         test_apply_rollback();
