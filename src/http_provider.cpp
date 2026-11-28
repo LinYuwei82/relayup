@@ -153,6 +153,7 @@ Result<std::string> fetch_text(HttpTransport &transport, const HttpProviderOptio
 {
     HttpRequest request;
     request.url = url;
+    request.headers = options.extra_headers;
     request.connect_timeout = options.connect_timeout;
     request.request_timeout = options.request_timeout;
 
@@ -441,6 +442,7 @@ Result<std::filesystem::path> HttpProvider::stage_artifact(
 
         HttpRequest request;
         request.url = url;
+        request.headers = options_.extra_headers;
         request.output_path = chunk;
         request.connect_timeout = options_.connect_timeout;
         request.request_timeout = options_.request_timeout;

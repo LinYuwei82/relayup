@@ -983,21 +983,38 @@ void test_http_provider()
             FakeHttpTransport::Resource{detached_manifest, "\"m\"", "date", false};
         fake->resources["https://example.com/manifest.sig"] =
             FakeHttpTransport::Resource{"c2lnbmF0dXJl\n"};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
 
         relayup::HttpProviderOptions options;
         options.manifest_url = manifest_url;
         options.cache_root = root / "cache-detached";
+        options.extra_headers = {{"Authorization", "Bearer test-token"},
+                                 {"X-Client", "relayup"}};
         relayup::HttpProvider provider(options, std::move(fake));
 
         auto bundle = provider.fetch_manifest({});
         CHECK(bundle.ok());
         CHECK(bundle.ok() && bundle.value().info.signature == "c2lnbmF0dXJl");
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-detached", {}, {});
+            CHECK(staged.ok());
+        }
+
         bool saw_signature_request = false;
+        bool saw_artifact_request = false;
         for (const auto &request : raw->requests) {
+            // 附加头必须出现在清单、签名、产物三类请求里。
+            CHECK(request_header(request, "Authorization") == "Bearer test-token");
+            CHECK(request_header(request, "X-Client") == "relayup");
             if (request.url == "https://example.com/manifest.sig")
                 saw_signature_request = true;
+            if (request.url == artifact_url)
+                saw_artifact_request = true;
         }
         CHECK(saw_signature_request);
+        CHECK(saw_artifact_request);
+        CHECK(raw->requests.size() >= 3);
     }
 
     // 206 分块续传：manifest + 3 段 range

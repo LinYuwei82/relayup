@@ -68,6 +68,8 @@ struct HttpProviderOptions {
     std::string manifest_url;
     std::filesystem::path cache_root; // 断点续传的 .part/.meta 存放目录
     TlsPolicy tls;
+    // 附加到每个请求（清单、签名、产物）的头，例如 Authorization。
+    std::vector<HttpHeader> extra_headers;
     int max_attempts = 4;
     std::chrono::milliseconds retry_delay{500};
     std::chrono::milliseconds connect_timeout{15000};
