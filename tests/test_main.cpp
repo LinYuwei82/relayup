@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -57,6 +58,24 @@ std::string lower_ascii(std::string value)
     for (char &c : value)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return value;
+}
+
+std::filesystem::path noop_executable()
+{
+#ifdef _WIN32
+    return "C:\\Windows\\System32\\cmd.exe";
+#else
+    return "/usr/bin/true";
+#endif
+}
+
+std::vector<std::string> noop_args()
+{
+#ifdef _WIN32
+    return {"/c", "exit"};
+#else
+    return {};
+#endif
 }
 
 std::string request_header(const relayup::HttpRequest &request, std::string_view name)
@@ -289,7 +308,8 @@ void test_apply_commit()
     journal.to_version = "1.1.0";
     journal.to_build = 31;
     journal.artifact_sha256 = tree_hash.value();
-    journal.relaunch_exe = "/usr/bin/true";
+    journal.relaunch_exe = noop_executable().string();
+    journal.relaunch_args = noop_args();
     journal.health_file = (root / "health").string();
     journal.state = "prepared";
 
@@ -336,7 +356,8 @@ void test_apply_rollback()
     journal.to_version = "1.1.0";
     journal.to_build = 31;
     journal.artifact_sha256 = tree_hash.value();
-    journal.relaunch_exe = "/usr/bin/true";
+    journal.relaunch_exe = noop_executable().string();
+    journal.relaunch_args = noop_args();
     journal.health_file = (root / "never-health").string();
     journal.state = "prepared";
 
@@ -381,11 +402,7 @@ void test_manager_state_machine()
     options.product = "test";
     options.work_root = work;
     options.install_root = install;
-#ifdef _WIN32
-    options.updater_exe = "C:\\Windows\\System32\\cmd.exe";
-#else
-    options.updater_exe = "/usr/bin/true";
-#endif
+    options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
     options.health_file = "update-health";
 
