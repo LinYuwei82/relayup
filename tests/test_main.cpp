@@ -230,6 +230,93 @@ void test_apply_rollback()
     std::filesystem::remove_all(root);
 }
 
+void test_manager_state_machine()
+{
+    const auto root = make_temp("manager-state");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    const auto work = root / "work";
+    write_text(payload / "new.txt", "new");
+    std::filesystem::create_directories(install);
+    write_text(install / "old.txt", "old");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" +
+        tree_hash.value() +
+        R"(","signature":"test-signature"}})";
+    write_text(feed / "manifest.json", manifest);
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+#ifdef _WIN32
+    options.updater_exe = "C:\\Windows\\System32\\cmd.exe";
+#else
+    options.updater_exe = "/usr/bin/true";
+#endif
+    options.relaunch_exe = options.updater_exe.string();
+    options.health_file = "update-health";
+
+    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   verifier);
+    CHECK(manager.state() == relayup::UpdateState::Idle);
+
+    relayup::UpdateInfo dummy;
+    auto early_download = manager.download_and_stage(dummy);
+    CHECK(!early_download.ok());
+    CHECK(!early_download.ok() &&
+          early_download.error().code == relayup::ErrorCode::InvalidState);
+    CHECK(manager.state() == relayup::UpdateState::Idle);
+
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    CHECK(checked.ok() && checked.value().available);
+    CHECK(manager.state() == relayup::UpdateState::Available);
+
+    auto staged = manager.download_and_stage(checked.value().info);
+    CHECK(staged.ok());
+    CHECK(manager.state() == relayup::UpdateState::Staged);
+
+    auto recheck = manager.check("1.0.0", 1);
+    CHECK(!recheck.ok());
+    CHECK(!recheck.ok() && recheck.error().code == relayup::ErrorCode::InvalidState);
+
+    auto receipt = manager.apply_and_relaunch(staged.value());
+    CHECK(receipt.ok());
+    CHECK(manager.state() == relayup::UpdateState::Exited);
+
+    manager.shutdown();
+    CHECK(manager.state() == relayup::UpdateState::Closed);
+    auto after_close = manager.check("1.0.0", 1);
+    CHECK(!after_close.ok());
+    CHECK(!after_close.ok() && after_close.error().code == relayup::ErrorCode::Cancelled);
+
+    relayup::UpdateManager manager2(options,
+                                    std::make_unique<relayup::FileSystemProvider>(feed),
+                                    verifier);
+    relayup::StagedUpdate empty;
+    auto early_apply = manager2.apply_and_relaunch(empty);
+    CHECK(!early_apply.ok());
+    CHECK(!early_apply.ok() && early_apply.error().code == relayup::ErrorCode::InvalidState);
+
+    CHECK(relayup::is_safe_artifact_url("payload/sub"));
+    CHECK(!relayup::is_safe_artifact_url("../payload"));
+    CHECK(!relayup::is_safe_artifact_url("/payload"));
+    CHECK(!relayup::is_safe_artifact_url(""));
+    CHECK(relayup::is_sha256_hex(std::string(64, 'a')));
+    CHECK(!relayup::is_sha256_hex(std::string(63, 'a')));
+    CHECK(!relayup::is_sha256_hex(std::string(64, 'A')));
+
+    std::filesystem::remove_all(root);
+}
+
 } // namespace
 
 int main()
@@ -241,6 +328,7 @@ int main()
     test_lock();
     test_apply_commit();
     test_apply_rollback();
+    test_manager_state_machine();
 
     if (failures == 0) {
         std::cout << "all updater tests passed\n";

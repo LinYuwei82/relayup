@@ -31,6 +31,7 @@ enum class ErrorCode {
     DowngradeRejected,
     InvalidManifest,
     InvalidJournal,
+    InvalidState,
     NotFound,
     AlreadyRunning,
     Unsupported,
@@ -53,6 +54,7 @@ inline const char *to_string(ErrorCode code)
     case ErrorCode::DowngradeRejected: return "DowngradeRejected";
     case ErrorCode::InvalidManifest: return "InvalidManifest";
     case ErrorCode::InvalidJournal: return "InvalidJournal";
+    case ErrorCode::InvalidState: return "InvalidState";
     case ErrorCode::NotFound: return "NotFound";
     case ErrorCode::AlreadyRunning: return "AlreadyRunning";
     case ErrorCode::Unsupported: return "Unsupported";

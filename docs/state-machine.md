@@ -6,9 +6,9 @@
 2. 更新器侧写入 journal 的持久化状态；
 3. 更新器自更新交接子状态机。
 
-> 当前实现是同步 API。`UpdateManager` 只强制“已 `shutdown()`”和 `stop_token` 取消，
-> 其余状态是**调用约定**，尚未在类内持久化/强制校验。后续可以在 `UpdateManager`
-> 增加 `state_` 字段，把下表变成运行时断言。
+> 当前实现是同步 API。`UpdateManager` 已用 `UpdateState` + 互斥锁强制状态转换：
+> 非法顺序返回 `InvalidState`，`shutdown()` 之后返回 `Cancelled`。
+> 状态可以通过 `state()` 查询。
 
 ---
 
@@ -85,6 +85,7 @@
   - 远端版本不高于本地时 `UpToDate`，不自动下载。
 - `download_and_stage()`：
   - 只接受 `Available` 对应的 `UpdateInfo`；重复调用会先删除旧的 `stage-<ver>`。
+  - `Failed` 之后必须先重新 `check()` 才能再次下载。
   - 产物签名（如果提供）在复制前校验；目录树/文件哈希在复制后校验。
   - 任一校验失败进入 `Failed(HashMismatch/SignatureInvalid)`，不会生成 `Staged`。
   - 取消时可能留下 `stage-<ver>`，由下一次调用清理。
@@ -240,6 +241,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 | `Idle/Checking/UpToDate/Available` | `relayup::UpdateManager::check()` |
 | `Staging/Verifying/Staged` | `relayup::UpdateManager::download_and_stage()`、`FileSystemProvider::stage_artifact()` |
 | `HandingOff/Exited` | `relayup::UpdateManager::apply_and_relaunch()` |
+| 状态查询 | `relayup::UpdateManager::state()`、`to_string(UpdateState)` |
 | `Closed` | `relayup::UpdateManager::shutdown()` |
 | `prepared/applying/applied/committed/rolled_back/rollback_blocked` | `relayup::apply_journal()`、`relayup::Journal::state` |
 | 自更新 `SelfCheck/StagingUpdater/WaitAck` | `relayup::SelfUpdater::check/stage/handoff()` |
@@ -249,7 +251,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 
 ## 6. 后续可增强
 
-- 在 `UpdateManager` 内增加显式 `State` 字段，把调用约定变成运行时断言。
+- 增加状态变化回调/事件，便于 UI 展示 `Checking/Staging/HandingOff`。
 - 更新器启动时读取 journal 的 `applying/applied`，自动执行崩溃恢复矩阵。
 - 把 `rollback_blocked` 的恢复流程做成独立工具/命令。
 - 给 journal 增加签名，防止安装目录等字段被本地篡改。

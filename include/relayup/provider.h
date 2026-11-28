@@ -8,9 +8,20 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace relayup {
+
+// Provider 契约：
+// - fetch_manifest 返回清单原始字节和解析结果；验签由 UpdateManager 负责。
+// - stage_artifact 必须把产物放到 staging_root，并校验 size/SHA-256；
+//   目录产物统一落到 staging_root/payload。
+// - 两个方法都必须响应 stop_token，且不抛出异常。
+// - artifact.url 只能是 provider 根目录下的相对路径，不允许 ..、绝对路径、盘符。
+
+bool is_safe_artifact_url(std::string_view url);
+bool is_sha256_hex(std::string_view value);
 
 struct Artifact {
     std::string url; // 相对 provider 根目录；禁止绝对路径

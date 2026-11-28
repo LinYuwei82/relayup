@@ -7,6 +7,34 @@
 #include <sstream>
 
 namespace relayup {
+
+bool is_safe_artifact_url(std::string_view url)
+{
+    if (url.empty())
+        return false;
+    const std::filesystem::path path{std::string(url)};
+    if (path.is_absolute() || path.has_root_name() || path.has_root_directory())
+        return false;
+    for (const auto &part : path) {
+        if (part == "..")
+            return false;
+    }
+    return true;
+}
+
+bool is_sha256_hex(std::string_view value)
+{
+    if (value.size() != 64)
+        return false;
+    for (const char c : value) {
+        const bool digit = c >= '0' && c <= '9';
+        const bool lower = c >= 'a' && c <= 'f';
+        if (!digit && !lower)
+            return false;
+    }
+    return true;
+}
+
 namespace {
 
 Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage)
@@ -20,11 +48,12 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
     artifact.signature = value.find("signature") ? value.find("signature")->as_string() : "";
     artifact.size = value.find("size") ? value.find("size")->as_u64(0) : 0;
 
-    if (artifact.url.empty() || artifact.sha256.empty())
-        return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url/sha256", std::string(stage));
-    if (std::filesystem::path(artifact.url).is_absolute())
-        return make_error(ErrorCode::InvalidManifest, "artifact.url 不允许绝对路径",
+    if (artifact.url.empty() || !is_sha256_hex(artifact.sha256))
+        return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));
+    if (!is_safe_artifact_url(artifact.url))
+        return make_error(ErrorCode::InvalidManifest,
+                          "artifact.url 必须是安全的相对路径", std::string(stage));
     return artifact;
 }
 
@@ -146,8 +175,8 @@ Result<std::filesystem::path> FileSystemProvider::stage_artifact(
     if (token.stop_requested())
         return make_error(ErrorCode::Cancelled, "已取消", "stage");
 
-    if (std::filesystem::path(artifact.url).is_absolute())
-        return make_error(ErrorCode::InvalidManifest, "artifact.url 不允许绝对路径", "stage");
+    if (!is_safe_artifact_url(artifact.url))
+        return make_error(ErrorCode::InvalidManifest, "artifact.url 不是安全的相对路径", "stage");
 
     const std::filesystem::path source = root_ / artifact.url;
     std::error_code ec;

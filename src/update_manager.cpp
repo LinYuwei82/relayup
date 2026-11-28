@@ -73,6 +73,25 @@ bool is_newer_version(std::string_view candidate_version, int candidate_build,
     return candidate_build > current_build;
 }
 
+const char *to_string(UpdateState state)
+{
+    switch (state) {
+    case UpdateState::Idle: return "Idle";
+    case UpdateState::Checking: return "Checking";
+    case UpdateState::UpToDate: return "UpToDate";
+    case UpdateState::Available: return "Available";
+    case UpdateState::Staging: return "Staging";
+    case UpdateState::Verifying: return "Verifying";
+    case UpdateState::Staged: return "Staged";
+    case UpdateState::HandingOff: return "HandingOff";
+    case UpdateState::Exited: return "Exited";
+    case UpdateState::Failed: return "Failed";
+    case UpdateState::Cancelled: return "Cancelled";
+    case UpdateState::Closed: return "Closed";
+    }
+    return "Unknown";
+}
+
 UpdateManager::UpdateManager(UpdateOptions options, std::unique_ptr<UpdateProvider> provider,
                              std::shared_ptr<const SignatureVerifier> verifier)
     : options_(std::move(options)), provider_(std::move(provider)),
@@ -85,35 +104,91 @@ UpdateManager::~UpdateManager()
     shutdown();
 }
 
+UpdateState UpdateManager::state() const
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return state_;
+}
+
+Result<void> UpdateManager::begin(UpdateState next, std::initializer_list<UpdateState> allowed,
+                                  std::string_view stage)
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (state_ == UpdateState::Closed ||
+        shutting_down_.load(std::memory_order_acquire)) {
+        return make_error(ErrorCode::Cancelled, "UpdateManager 已关闭", std::string(stage));
+    }
+
+    bool allowed_state = false;
+    for (const UpdateState candidate : allowed) {
+        if (candidate == state_) {
+            allowed_state = true;
+            break;
+        }
+    }
+    if (!allowed_state) {
+        return make_error(ErrorCode::InvalidState,
+                          std::string("当前状态 ") + to_string(state_) + " 不允许执行该操作",
+                          std::string(stage));
+    }
+
+    state_ = next;
+    return {};
+}
+
+void UpdateManager::finish(UpdateState next) noexcept
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (state_ != UpdateState::Closed)
+        state_ = next;
+}
+
 void UpdateManager::shutdown() noexcept
 {
     // 骨架里没有后台线程；保留这个屏障，接入异步下载时在这里
     // 停止接收新任务 -> request_stop -> join -> 释放资源。
     shutting_down_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    state_ = UpdateState::Closed;
 }
 
 Result<CheckResult> UpdateManager::check(std::string_view current_version, int current_build,
                                          std::stop_token token)
 {
-    if (shutting_down_.load(std::memory_order_acquire))
-        return make_error(ErrorCode::Cancelled, "UpdateManager 已关闭", "check");
-    if (token.stop_requested())
+    auto begun = begin(UpdateState::Checking,
+                       {UpdateState::Idle, UpdateState::UpToDate, UpdateState::Available,
+                        UpdateState::Failed, UpdateState::Cancelled},
+                       "check");
+    if (!begun)
+        return begun.error();
+
+    if (token.stop_requested()) {
+        finish(UpdateState::Cancelled);
         return make_error(ErrorCode::Cancelled, "已取消", "check");
-    if (!provider_ || !verifier_)
+    }
+    if (!provider_ || !verifier_) {
+        finish(UpdateState::Failed);
         return make_error(ErrorCode::Internal, "provider/verifier 未初始化", "check");
+    }
 
     auto bundle = provider_->fetch_manifest(token);
-    if (!bundle)
+    if (!bundle) {
+        finish(bundle.error().code == ErrorCode::Cancelled ? UpdateState::Cancelled
+                                                           : UpdateState::Failed);
         return bundle.error();
+    }
 
     auto verified = verifier_->verify(bundle.value().raw, bundle.value().info.signature);
-    if (!verified)
+    if (!verified) {
+        finish(UpdateState::Failed);
         return verified.error();
+    }
 
     CheckResult result;
     result.info = bundle.take().info;
     result.available = is_newer_version(result.info.version, result.info.build,
                                         current_version, current_build);
+    finish(result.available ? UpdateState::Available : UpdateState::UpToDate);
     return result;
 }
 
@@ -121,17 +196,25 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
                                                        std::stop_token token,
                                                        const ProgressCallback &progress)
 {
-    if (shutting_down_.load(std::memory_order_acquire))
-        return make_error(ErrorCode::Cancelled, "UpdateManager 已关闭", "download");
-    if (token.stop_requested())
+    auto begun = begin(UpdateState::Staging, {UpdateState::Available}, "download");
+    if (!begun)
+        return begun.error();
+
+    if (token.stop_requested()) {
+        finish(UpdateState::Cancelled);
         return make_error(ErrorCode::Cancelled, "已取消", "download");
-    if (!provider_ || !verifier_)
+    }
+    if (!provider_ || !verifier_) {
+        finish(UpdateState::Failed);
         return make_error(ErrorCode::Internal, "provider/verifier 未初始化", "download");
+    }
 
     if (!info.artifact.signature.empty()) {
         auto artifact_verified = verifier_->verify(info.artifact.sha256, info.artifact.signature);
-        if (!artifact_verified)
+        if (!artifact_verified) {
+            finish(UpdateState::Failed);
             return artifact_verified.error();
+        }
     }
 
     std::error_code ec;
@@ -141,8 +224,15 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     ec.clear();
 
     auto staged = provider_->stage_artifact(info.artifact, staging_root, progress, token);
-    if (!staged)
+    if (!staged) {
+        finish(staged.error().code == ErrorCode::Cancelled ? UpdateState::Cancelled
+                                                           : UpdateState::Failed);
         return staged.error();
+    }
+
+    auto verifying = begin(UpdateState::Verifying, {UpdateState::Staging}, "verify");
+    if (!verifying)
+        return verifying.error();
 
     Journal journal;
     journal.product = options_.product;
@@ -164,8 +254,10 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     const std::filesystem::path journal_path =
         options_.work_root / ("journal-" + info.version + ".json");
     auto written = write_journal(journal, journal_path);
-    if (!written)
+    if (!written) {
+        finish(UpdateState::Failed);
         return written.error();
+    }
 
     StagedUpdate update;
     update.info = info;
@@ -173,28 +265,38 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     update.payload = staged.take();
     update.journal = std::move(journal);
     update.journal_path = journal_path;
+    finish(UpdateState::Staged);
     return update;
 }
 
 Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &staged)
 {
-    if (shutting_down_.load(std::memory_order_acquire))
-        return make_error(ErrorCode::Cancelled, "UpdateManager 已关闭", "apply");
-    if (!std::filesystem::is_regular_file(options_.updater_exe))
+    auto begun = begin(UpdateState::HandingOff, {UpdateState::Staged}, "apply");
+    if (!begun)
+        return begun.error();
+
+    if (!std::filesystem::is_regular_file(options_.updater_exe)) {
+        finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound,
                           "更新器不存在：" + options_.updater_exe.string(), "apply");
-    if (!std::filesystem::is_regular_file(staged.journal_path))
+    }
+    if (!std::filesystem::is_regular_file(staged.journal_path)) {
+        finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound, "journal 不存在", "apply");
+    }
 
     auto spawned = spawn_detached(options_.updater_exe,
                                   updater_args(options_, staged.journal_path),
                                   options_.work_root);
-    if (!spawned)
+    if (!spawned) {
+        finish(UpdateState::Failed);
         return spawned.error();
+    }
 
     ApplyReceipt receipt;
     receipt.updater_pid = spawned.value();
     receipt.journal_path = staged.journal_path;
+    finish(UpdateState::Exited);
     return receipt;
 }
 

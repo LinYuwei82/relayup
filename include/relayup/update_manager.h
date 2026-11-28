@@ -7,7 +7,9 @@
 
 #include <atomic>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -47,6 +49,25 @@ struct ApplyReceipt {
     std::filesystem::path journal_path;
 };
 
+// 主程序侧逻辑状态。同步 API 下这些状态是运行时强制校验的，
+// 不再只是文档约定；具体转换见 docs/state-machine.md。
+enum class UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Staging,
+    Verifying,
+    Staged,
+    HandingOff,
+    Exited,
+    Failed,
+    Cancelled,
+    Closed,
+};
+
+const char *to_string(UpdateState state);
+
 bool is_newer_version(std::string_view candidate_version, int candidate_build,
                       std::string_view current_version, int current_build);
 
@@ -58,6 +79,8 @@ public:
 
     UpdateManager(const UpdateManager &) = delete;
     UpdateManager &operator=(const UpdateManager &) = delete;
+
+    UpdateState state() const;
 
     Result<CheckResult> check(std::string_view current_version, int current_build,
                               std::stop_token token = {});
@@ -73,10 +96,16 @@ public:
     void shutdown() noexcept;
 
 private:
+    Result<void> begin(UpdateState next, std::initializer_list<UpdateState> allowed,
+                       std::string_view stage);
+    void finish(UpdateState next) noexcept;
+
     UpdateOptions options_;
     std::unique_ptr<UpdateProvider> provider_;
     std::shared_ptr<const SignatureVerifier> verifier_;
     std::atomic_bool shutting_down_{false};
+    mutable std::mutex state_mutex_;
+    UpdateState state_ = UpdateState::Idle;
 };
 
 } // namespace relayup

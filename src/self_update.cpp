@@ -85,11 +85,11 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
         artifact->find("signature") ? artifact->find("signature")->as_string() : "";
     release.artifact.size = artifact->find("size") ? artifact->find("size")->as_u64(0) : 0;
 
-    if (release.artifact.url.empty() || release.artifact.sha256.empty())
-        return make_error(ErrorCode::InvalidManifest, "更新器 artifact 缺少 url/sha256",
+    if (release.artifact.url.empty() || !is_sha256_hex(release.artifact.sha256))
+        return make_error(ErrorCode::InvalidManifest, "更新器 artifact 缺少 url 或 SHA-256 非法",
                           "self-update-check");
-    if (std::filesystem::path(release.artifact.url).is_absolute())
-        return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不允许绝对路径",
+    if (!is_safe_artifact_url(release.artifact.url))
+        return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不是安全的相对路径",
                           "self-update-check");
 
     auto verified = verifier_->verify(raw, release.manifest_signature);
@@ -108,6 +108,10 @@ Result<std::filesystem::path> SelfUpdater::stage(const UpdaterRelease &release,
         return make_error(ErrorCode::Cancelled, "已取消", "self-update-stage");
     if (!verifier_)
         return make_error(ErrorCode::Internal, "verifier 未初始化", "self-update-stage");
+
+    if (!is_safe_artifact_url(release.artifact.url))
+        return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不是安全的相对路径",
+                          "self-update-stage");
 
     const std::filesystem::path source = release.source_dir / release.artifact.url;
     if (!std::filesystem::is_regular_file(source))

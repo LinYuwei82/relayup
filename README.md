@@ -137,6 +137,7 @@ if (checked && checked.value().available) {
 - `check/download_and_stage` 接受 `std::stop_token`，取消后删除半成品。
 - `shutdown()` 幂等，析构兜底调用；接入后台线程后必须“停止接收 → request_stop → join → 释放”。
 - 错误统一映射为 `UpdateErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
+- `manager.state()` 返回 `UpdateState`；非法调用顺序返回 `InvalidState`，`shutdown()` 后返回 `Cancelled`。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
 ---
@@ -222,6 +223,7 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 - 产物 SHA-256 / 目录树哈希复核（主程序一次，更新器再算一次）。
 - 产物签名复核（`download_and_stage`，签名覆盖哈希）。
 - 更新包内拒绝符号链接（`copy_tree` / `sha256_tree`）。
+- `artifact.url` 必须是安全的相对路径（拒绝绝对路径、盘符和 `..`），SHA-256 必须是 64 位小写十六进制。
 - 更新器只接受 journal 路径，自己重新校验 payload。
 - 安装目录必须是绝对路径且不能是根目录。
 
