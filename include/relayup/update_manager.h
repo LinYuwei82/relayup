@@ -1,0 +1,82 @@
+#pragma once
+
+#include "relayup/journal.h"
+#include "relayup/provider.h"
+#include "relayup/result.h"
+#include "relayup/verifier.h"
+
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <stop_token>
+#include <string>
+#include <vector>
+
+namespace relayup {
+
+struct UpdateOptions {
+    std::string product;
+    std::filesystem::path work_root;   // staging / journal / lock
+    std::filesystem::path install_root;
+    std::filesystem::path updater_exe;
+    std::string relaunch_exe;          // 相对 install_root 或绝对路径
+    std::vector<std::string> relaunch_args;
+    std::string health_file = "update-health";
+
+    // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
+    std::filesystem::path updater_manifest;
+    std::string updater_version;
+    int updater_build = 0;
+};
+
+struct CheckResult {
+    bool available = false;
+    UpdateInfo info;
+};
+
+struct StagedUpdate {
+    UpdateInfo info;
+    std::filesystem::path staging_root;
+    std::filesystem::path payload;
+    Journal journal;
+    std::filesystem::path journal_path;
+};
+
+struct ApplyReceipt {
+    std::uint64_t updater_pid = 0;
+    std::filesystem::path journal_path;
+};
+
+bool is_newer_version(std::string_view candidate_version, int candidate_build,
+                      std::string_view current_version, int current_build);
+
+class UpdateManager {
+public:
+    UpdateManager(UpdateOptions options, std::unique_ptr<UpdateProvider> provider,
+                  std::shared_ptr<const SignatureVerifier> verifier);
+    ~UpdateManager();
+
+    UpdateManager(const UpdateManager &) = delete;
+    UpdateManager &operator=(const UpdateManager &) = delete;
+
+    Result<CheckResult> check(std::string_view current_version, int current_build,
+                              std::stop_token token = {});
+
+    Result<StagedUpdate> download_and_stage(const UpdateInfo &info,
+                                            std::stop_token token = {},
+                                            const ProgressCallback &progress = {});
+
+    // 终止式：成功返回代表更新器已拉起，调用方必须立刻退出进程。
+    Result<ApplyReceipt> apply_and_relaunch(const StagedUpdate &staged);
+
+    // 幂等；析构函数会兜底调用。
+    void shutdown() noexcept;
+
+private:
+    UpdateOptions options_;
+    std::unique_ptr<UpdateProvider> provider_;
+    std::shared_ptr<const SignatureVerifier> verifier_;
+    std::atomic_bool shutting_down_{false};
+};
+
+} // namespace relayup

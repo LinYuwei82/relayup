@@ -1,0 +1,255 @@
+# relayup 状态机
+
+本文描述三套状态机：
+
+1. 主程序侧 `relayup::UpdateManager` 的逻辑状态；
+2. 更新器侧写入 journal 的持久化状态；
+3. 更新器自更新交接子状态机。
+
+> 当前实现是同步 API。`UpdateManager` 只强制“已 `shutdown()`”和 `stop_token` 取消，
+> 其余状态是**调用约定**，尚未在类内持久化/强制校验。后续可以在 `UpdateManager`
+> 增加 `state_` 字段，把下表变成运行时断言。
+
+---
+
+## 1. 主程序侧：UpdateManager
+
+### 1.1 状态图
+
+```
+                    ┌──────────────┐
+                    │     Idle     │
+                    └──────┬───────┘
+                           │ check()
+                           ▼
+                    ┌──────────────┐
+          ┌─────────│   Checking   │─────────┐
+          │         └──────┬───────┘         │
+          │ 无新版本        │ 有新版本         │ 网络/验签/清单错误
+          ▼                ▼                 ▼
+   ┌────────────┐   ┌────────────┐    ┌──────────┐
+   │  UpToDate  │   │ Available  │    │  Failed  │
+   └────────────┘   └──────┬─────┘    └──────────┘
+                           │ download_and_stage()
+                           ▼
+                    ┌──────────────┐
+                    │   Staging    │
+                    └──────┬───────┘
+                           │ 下载/复制完成
+                           ▼
+                    ┌──────────────┐
+                    │  Verifying   │
+                    └──────┬───────┘
+               哈希/签名通过 │ 哈希/签名失败
+                           ▼
+                    ┌──────────────┐
+                    │    Staged    │
+                    └──────┬───────┘
+                           │ apply_and_relaunch()
+                           ▼
+                    ┌──────────────┐
+                    │  HandingOff  │
+                    └──────┬───────┘
+               spawn 成功   │   spawn 失败
+                           ▼
+                    ┌──────────────┐
+                    │    Exited    │  ← 调用方必须结束进程
+                    └──────────────┘
+```
+
+`stop_token` 在 `Checking` / `Staging` 中触发时进入 `Cancelled`。
+`shutdown()` 可从任何状态进入 `Closed`，之后所有操作返回 `Cancelled`。
+
+### 1.2 状态表
+
+| 状态 | 进入条件 | 允许的动作 | 主要退出 |
+|---|---|---|---|
+| `Idle` | 构造完成 | `check()` | `Checking` / `Closed` |
+| `Checking` | 调用 `check()` | 拉清单、验签、比较版本 | `UpToDate` / `Available` / `Failed` / `Cancelled` |
+| `UpToDate` | 远端版本不高于本地 | 可再次 `check()` | `Checking` |
+| `Available` | 远端 `version/build` 更新 | `download_and_stage(info)` | `Staging` |
+| `Staging` | 创建/清理 `work/stage-<ver>` 并复制产物 | provider 复制/下载 | `Verifying` / `Failed` / `Cancelled` |
+| `Verifying` | 产物已落地 | 目录树/文件哈希、大小、产物签名 | `Staged` / `Failed` |
+| `Staged` | journal 已写入、payload 就绪 | `apply_and_relaunch(staged)` | `HandingOff` |
+| `HandingOff` | 已启动更新器 | 只等待 `spawn` 结果 | `Exited` / `Failed` |
+| `Exited` | 更新器进程已拉起 | **无**；主程序必须退出 | 进程结束 |
+| `Failed` | 任意步骤返回 `Error` | 读取 `error.stage`，重试或提示 | 可重新 `check()` |
+| `Cancelled` | `stop_token` 或 `shutdown()` | 清理半成品（可选） | `Closed` |
+| `Closed` | 调用 `shutdown()` | 无 | 终态 |
+
+### 1.3 转换守卫
+
+- `check()`：
+  - `Checking` 内完成“拉清单 + 对清单原始字节验签 + 版本比较”。
+  - 清单签名失败直接 `Failed(SignatureInvalid)`，不会进入 `Available`。
+  - 远端版本不高于本地时 `UpToDate`，不自动下载。
+- `download_and_stage()`：
+  - 只接受 `Available` 对应的 `UpdateInfo`；重复调用会先删除旧的 `stage-<ver>`。
+  - 产物签名（如果提供）在复制前校验；目录树/文件哈希在复制后校验。
+  - 任一校验失败进入 `Failed(HashMismatch/SignatureInvalid)`，不会生成 `Staged`。
+  - 取消时可能留下 `stage-<ver>`，由下一次调用清理。
+- `apply_and_relaunch()`：
+  - 要求 `Staged`、journal 存在、更新器二进制存在。
+  - 成功返回 `ApplyReceipt` 即进入 `Exited`；**不得**再调用 `check/download`，应立刻 `std::exit(0)`。
+  - 启动失败进入 `Failed`，此时主程序仍在运行，可提示用户或重试。
+- `shutdown()`：
+  - 幂等；置 `shutting_down_`，之后新调用返回 `Cancelled`。
+  - 接入后台线程后，顺序必须是：停止接收新任务 → `request_stop()` → `join()` → 释放资源 → 置 `Closed`。
+
+### 1.4 错误阶段映射
+
+所有错误都带 `stage`，便于日志和 UI 定位：
+
+| `stage` | 来源 | 典型错误 |
+|---|---|---|
+| `check` | 拉清单、清单验签、版本比较 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest` |
+| `download` | 创建 staging、启动复制/下载 | `PermissionDenied`、`DiskFull`、`Network` |
+| `stage` | 产物复制、哈希、大小、产物签名 | `HashMismatch`、`SignatureInvalid`、`InvalidManifest` |
+| `apply` | journal/更新器检查、`spawn` | `NotFound`、`PermissionDenied`、`Internal` |
+| `journal` | 读写/解析 journal | `InvalidJournal`、`PermissionDenied` |
+
+### 1.5 取消与关闭
+
+- `check/download_and_stage` 接受 `std::stop_token`；provider 必须分块检查。
+- `apply_and_relaunch` **不可取消**：一旦更新器被拉起，所有权转移给更新器。
+- `shutdown()` 之后不允许再触发回调；接入异步回调时用代次号/`weak_ptr` 防止访问已销毁对象。
+
+---
+
+## 2. 更新器侧：journal 持久化状态
+
+journal 是主程序写给更新器的交接文件，更新器在关键节点回写 `state`。
+它跨进程、跨重启存在，因此与 `UpdateManager` 的逻辑状态分开。
+
+### 2.1 状态图
+
+```
+[*] ──主程序写 journal──► prepared
+                              │ 更新器拿锁、等主程序退出
+                              ▼
+                          applying
+                     ┌────────┴────────┐
+          备份/替换成功│                 │ 备份/替换失败
+                     ▼                 ▼
+                  applied          rolled_back
+              ┌──────┴──────┐
+     健康检查通过│             │健康检查失败/重启失败
+              ▼             ▼
+          committed      rolled_back
+                              │
+                              │ 回滚时新目录被占用
+                              ▼
+                       rollback_blocked
+```
+
+### 2.2 状态表
+
+| state | 含义 | 写入时机 | 崩溃后的处理建议 |
+|---|---|---|---|
+| `prepared` | journal 已写，更新器尚未开始替换 | 主程序 `download_and_stage()` 末尾 | 删除 staging，重新检查/下载 |
+| `applying` | 已拿锁，可能已把旧目录改名为 backup | 替换前 | 若 `install_root` 不存在且 backup 存在 → 恢复 backup；否则人工检查 |
+| `applied` | 新目录已就位，新程序已启动，等健康标记 | 替换后、重启前 | 视为 pending：可回滚或等待健康检查结果 |
+| `committed` | 新程序健康检查通过 | 健康标记出现后 | 保留 backup，按策略清理 |
+| `rolled_back` | 旧目录已恢复，旧程序已重启 | 回滚完成后 | 可重新尝试更新 |
+| `rollback_blocked` | 回滚时新目录被占用/删除失败 | 回滚失败时 | **需要人工处理**，不要自动重试 |
+
+### 2.3 当前实现的边界
+
+- 骨架会写这些状态，但**没有**在启动时自动读取 `applying/applied` 做崩溃恢复。
+  生产环境需要一个 supervisor/bootstrapper，或在新更新器启动时先执行恢复矩阵。
+- `rollback_blocked` 只记录状态，不提供自动解锁；需要用户退出占用进程后手工恢复。
+- `committed` 之后 backup 不自动删除，需要单独的清理策略（保留上一版 / N 天 / 立即删）。
+
+---
+
+## 3. 更新器自更新交接子状态机
+
+### 3.1 状态图
+
+```
+[*] ──更新器启动──► SelfCheck
+                         │
+       无新版本/检查失败  │  有新版本
+                         ▼
+                     StagingUpdater
+                         │
+              落盘/验签失败│  成功
+                         ▼
+                     WaitAck
+                    ┌────┴────┐
+            收到 ack│         │超时
+                    ▼         ▼
+                ExitOld   AbortAndApply
+                    │         │
+                    │         └──► Applying（旧更新器继续）
+                    ▼
+              [*]（新更新器接手 → Applying）
+```
+
+### 3.2 关键文件与规则
+
+| 文件/机制 | 作用 |
+|---|---|
+| `work/relayup-<ver>/relayup-<ver>` | 已校验的新更新器副本，位于安装目录之外 |
+| `work/self-update-<id>.ack` | 新更新器成功启动的证明 |
+| `work/self-update-<id>.abort` | 旧更新器放弃交接的通知 |
+| `work/apply.lock` | 单实例锁；旧更新器持有到退出 |
+| `--no-self-update` | 新更新器不再自更新，防止 A→B→C 递归 |
+
+### 3.3 交接时序
+
+1. 旧更新器读 journal、拿锁、等主程序退出。
+2. 检查更新器清单：**先对原始字节验签**，再比较 `build`。
+3. 新更新器落到 `work/relayup-<ver>/`，校验 size、SHA-256、产物签名。
+4. 旧更新器启动新更新器，参数带同一个 journal、`--wait-pid`、`--lock`、`--ack`、`--abort`、`--no-self-update`。
+5. 新更新器启动顺序：读 journal → 查 abort → 写 ack → 等锁（30s）→ 再查 abort → 等旧进程退出 → apply。
+6. 旧更新器收到 ack → 退出并释放锁；新更新器接手。
+7. 旧更新器等不到 ack → 写 abort → 继续用旧逻辑更新；新更新器拿不到锁或看到 abort 后退出。
+
+### 3.4 失败矩阵
+
+| 场景 | 结果 |
+|---|---|
+| 新更新器清单验签失败 | 旧更新器继续，不交接 |
+| 新更新器哈希/大小错误 | 旧更新器继续，不交接 |
+| 新更新器启动失败 | 等不到 ack → 写 abort → 旧更新器继续 |
+| 新更新器读 journal 失败 | 不写 ack → 旧更新器超时继续 |
+| 旧更新器 ack 后崩溃 | 新更新器等锁超时退出，更新未执行（需要 bootstrapper 兜底） |
+| 新更新器拿锁后崩溃 | 主程序仍为旧版；下次启动重新检查 |
+| 两个更新器同时启动 | 目录锁原子创建，只有一个成功 |
+
+---
+
+## 4. 不变量
+
+1. 同一时刻只有一个进程持有 `apply.lock`。
+2. `apply_and_relaunch()` 成功后，主程序不得再调用 `UpdateManager` 的任何更新方法，必须退出。
+3. journal 必须在启动更新器之前落盘；更新器必须重新校验 payload，不信任 journal 里的路径之外的内容。
+4. 任何预期错误都通过 `Result<T>` 返回，不跨 API 抛异常。
+5. `shutdown()` 幂等，析构兜底调用。
+6. `staging_root` 与 `install_root` 必须在同一文件系统，否则 `rename` 失败。
+7. 更新器自身不得位于 `install_root` 内。
+8. 替换失败必须能恢复 backup；健康检查失败必须回滚并重启旧版。
+
+---
+
+## 5. 代码映射
+
+| 文档状态 | 代码位置 |
+|---|---|
+| `Idle/Checking/UpToDate/Available` | `relayup::UpdateManager::check()` |
+| `Staging/Verifying/Staged` | `relayup::UpdateManager::download_and_stage()`、`FileSystemProvider::stage_artifact()` |
+| `HandingOff/Exited` | `relayup::UpdateManager::apply_and_relaunch()` |
+| `Closed` | `relayup::UpdateManager::shutdown()` |
+| `prepared/applying/applied/committed/rolled_back/rollback_blocked` | `relayup::apply_journal()`、`relayup::Journal::state` |
+| 自更新 `SelfCheck/StagingUpdater/WaitAck` | `relayup::SelfUpdater::check/stage/handoff()` |
+| 更新器入口状态顺序 | `app/relayup_main.cpp` |
+
+---
+
+## 6. 后续可增强
+
+- 在 `UpdateManager` 内增加显式 `State` 字段，把调用约定变成运行时断言。
+- 更新器启动时读取 journal 的 `applying/applied`，自动执行崩溃恢复矩阵。
+- 把 `rollback_blocked` 的恢复流程做成独立工具/命令。
+- 给 journal 增加签名，防止安装目录等字段被本地篡改。

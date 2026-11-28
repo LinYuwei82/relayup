@@ -1,0 +1,43 @@
+#pragma once
+
+#include "relayup/result.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace relayup {
+
+// 主程序写给更新器的自包含交接文件。
+// 更新器只接受 journal 路径，并且自己重新校验产物哈希/签名。
+struct Journal {
+    int schema = 1;
+    std::string product;
+
+    std::string install_root;
+    std::string staging_root; // 其下必须有 payload/
+    std::string backup_root;
+
+    std::string from_version;
+    int from_build = 0;
+    std::string to_version;
+    int to_build = 0;
+
+    std::string artifact_sha256; // 目录树哈希
+    std::uint64_t artifact_size = 0;
+
+    std::string relaunch_exe; // 绝对路径，或相对 install_root
+    std::vector<std::string> relaunch_args;
+    std::string health_file; // 新程序启动成功后写入的标记文件
+
+    std::string state = "prepared"; // prepared/applying/applied/committed/rolled_back
+};
+
+Result<Journal> parse_journal(std::string_view json_text);
+std::string serialize_journal(const Journal &journal);
+
+Result<void> write_journal(const Journal &journal, const std::filesystem::path &path);
+Result<Journal> read_journal(const std::filesystem::path &path);
+
+} // namespace relayup

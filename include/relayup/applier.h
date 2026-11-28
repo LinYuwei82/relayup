@@ -1,0 +1,23 @@
+#pragma once
+
+#include "relayup/journal.h"
+#include "relayup/result.h"
+
+#include <chrono>
+#include <filesystem>
+
+namespace relayup {
+
+struct ApplyOptions {
+    std::chrono::milliseconds health_timeout{30000};
+    std::chrono::milliseconds poll_interval{100};
+};
+
+// 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序
+// → 等待 health_file → 提交；失败则回滚并重启旧程序。
+//
+// 前置条件：主程序已经退出；install_root 与 staging_root 在同一文件系统。
+Result<void> apply_journal(Journal journal, const std::filesystem::path &journal_path,
+                           const ApplyOptions &options = {});
+
+} // namespace relayup

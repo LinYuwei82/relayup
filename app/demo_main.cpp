@@ -1,0 +1,157 @@
+#include "relayup/provider.h"
+#include "relayup/update_manager.h"
+#include "relayup/verifier.h"
+
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Args {
+    std::filesystem::path source;
+    std::filesystem::path install;
+    std::filesystem::path work;
+    std::filesystem::path updater;
+    std::filesystem::path updater_manifest;
+    std::string current_version = "1.0.0";
+    std::string relaunch = "MyApp";
+    std::string updater_version;
+    int current_build = 1;
+    int updater_build = 0;
+    bool apply = false;
+};
+
+void usage()
+{
+    std::cout << "usage: relayup_demo --source <dir> --install <dir> --work <dir> "
+                 "--updater <exe> [--current-version 1.0.33] [--current-build 30] "
+                 "[--relaunch MyApp] [--updater-manifest <file>] "
+                 "[--updater-version 1.0.1] [--updater-build 2] [--apply]\n";
+}
+
+bool parse(int argc, char **argv, Args &args)
+{
+    for (int i = 1; i < argc; ++i) {
+        const std::string flag = argv[i];
+        auto next = [&](std::string &out) {
+            if (i + 1 >= argc)
+                return false;
+            out = argv[++i];
+            return true;
+        };
+        std::string value;
+        if (flag == "--source") {
+            if (!next(value))
+                return false;
+            args.source = value;
+        } else if (flag == "--install") {
+            if (!next(value))
+                return false;
+            args.install = value;
+        } else if (flag == "--work") {
+            if (!next(value))
+                return false;
+            args.work = value;
+        } else if (flag == "--updater") {
+            if (!next(value))
+                return false;
+            args.updater = value;
+        } else if (flag == "--updater-manifest") {
+            if (!next(value))
+                return false;
+            args.updater_manifest = value;
+        } else if (flag == "--current-version") {
+            if (!next(args.current_version))
+                return false;
+        } else if (flag == "--current-build") {
+            if (!next(value))
+                return false;
+            args.current_build = std::stoi(value);
+        } else if (flag == "--relaunch") {
+            if (!next(args.relaunch))
+                return false;
+        } else if (flag == "--updater-version") {
+            if (!next(args.updater_version))
+                return false;
+        } else if (flag == "--updater-build") {
+            if (!next(value))
+                return false;
+            args.updater_build = std::stoi(value);
+        } else if (flag == "--apply") {
+            args.apply = true;
+        } else {
+            return false;
+        }
+    }
+    return !args.source.empty() && !args.install.empty() && !args.work.empty() &&
+           !args.updater.empty();
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    Args args;
+    if (!parse(argc, argv, args)) {
+        usage();
+        return 2;
+    }
+
+    relayup::UpdateOptions options;
+    options.product = "demo";
+    options.work_root = args.work;
+    options.install_root = args.install;
+    options.updater_exe = args.updater;
+    options.relaunch_exe = args.relaunch;
+    options.health_file = "update-health";
+    options.updater_manifest = args.updater_manifest;
+    options.updater_version = args.updater_version;
+    options.updater_build = args.updater_build;
+
+    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(args.source),
+                                   verifier);
+
+    auto checked = manager.check(args.current_version, args.current_build);
+    if (!checked) {
+        std::cerr << "check failed: " << checked.error().message << '\n';
+        return 1;
+    }
+    if (!checked.value().available) {
+        std::cout << "already up to date (" << args.current_version << " build "
+                  << args.current_build << ")\n";
+        return 0;
+    }
+
+    const auto &info = checked.value().info;
+    std::cout << "update available: " << info.version << " build " << info.build << '\n';
+
+    auto staged = manager.download_and_stage(
+        info, {}, [](std::uint64_t done, std::uint64_t total) {
+            std::cout << "  staged " << done << "/" << total << " bytes\n";
+        });
+    if (!staged) {
+        std::cerr << "stage failed: " << staged.error().message << '\n';
+        return 1;
+    }
+    std::cout << "journal: " << staged.value().journal_path << '\n';
+    std::cout << "payload: " << staged.value().payload << '\n';
+
+    if (!args.apply) {
+        std::cout << "dry run; pass --apply to hand off to the updater\n";
+        return 0;
+    }
+
+    auto receipt = manager.apply_and_relaunch(staged.value());
+    if (!receipt) {
+        std::cerr << "handoff failed: " << receipt.error().message << '\n';
+        return 1;
+    }
+    std::cout << "updater launched pid=" << receipt.value().updater_pid
+              << "; this process must exit now\n";
+    return 0;
+}

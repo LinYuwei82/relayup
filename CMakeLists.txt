@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.20)
+project(relayup LANGUAGES CXX)
+
+set(RELAYUP_CXX_STANDARD 23 CACHE STRING "C++ standard: 23 (std::expected) or 20 (built-in fallback)")
+set(CMAKE_CXX_STANDARD ${RELAYUP_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(relayup_core STATIC
+  src/mini_json.cpp
+  src/sha256.cpp
+  src/journal.cpp
+  src/lock.cpp
+  src/provider_file.cpp
+  src/applier.cpp
+  src/update_manager.cpp
+  src/self_update.cpp
+)
+
+if(WIN32)
+  target_sources(relayup_core PRIVATE src/process_win.cpp)
+  target_link_libraries(relayup_core PUBLIC advapi32)
+else()
+  target_sources(relayup_core PRIVATE src/process_posix.cpp)
+endif()
+
+target_include_directories(relayup_core PUBLIC include)
+
+add_executable(relayup_updater app/relayup_main.cpp)
+target_link_libraries(relayup_updater PRIVATE relayup_core)
+
+add_executable(relayup_demo app/demo_main.cpp)
+target_link_libraries(relayup_demo PRIVATE relayup_core)
+
+enable_testing()
+add_executable(relayup_tests tests/test_main.cpp)
+target_link_libraries(relayup_tests PRIVATE relayup_core)
+add_test(NAME relayup_tests COMMAND relayup_tests)

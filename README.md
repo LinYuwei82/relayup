@@ -1,0 +1,378 @@
+# relayup（C++23 / C++20 软件更新骨架）
+
+一个**进程隔离**的更新框架骨架：主程序只负责“检查 → 下载 → 校验 → 写 journal → 拉起更新器 → 退出”，
+更新器独立运行，负责“等主程序退出 → 备份 → 替换 → 健康检查 → 提交/回滚 → 重启”。
+
+> 当前骨架已在 macOS（Apple clang 17）上分别用 C++23 和 C++20 编译、单测通过，
+> 并实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
+> Windows 分支代码已写好但**未在 MSVC 下编译验证**。
+
+---
+
+## 1. 目标与非目标
+
+**目标**
+
+- 不覆盖正在运行的 exe / .app：替换动作全部在独立更新器进程里完成。
+- 不把“启动更新器、等待、退出”三步暴露给业务代码，只暴露一个终止式入口。
+- 所有失败走返回值（`Result<T>`），不跨 API 抛异常。
+- 更新器自己重新校验，不信任主程序传来的路径、哈希或命令行。
+- 更新器可自更新：先换更新器，再由新更新器完成主程序更新，且不会双重执行。
+
+**非目标（留给生产实现）**
+
+- 真实 Ed25519 验签（骨架只有 `TestSignatureVerifier`）。
+- HTTP 下载、断点续传、增量更新、多 CDN。
+- zip/tar 解包；骨架使用“目录产物”，由 `FileSystemProvider` 复制到 staging。
+- macOS 包签名/公证、Windows Authenticode、Linux 包管理器集成。
+- 灰度、强制更新、渠道、遥测。
+
+---
+
+## 2. 语言标准：默认 C++23，可回退 C++20
+
+`Result<T>` 会自动选择底层实现：
+
+- **C++23**（默认）：使用 `std::expected<T, Error>`，支持标准的 `.and_then()` / `.transform()`。
+- **C++20**：回退到 [result.h](include/updater/result.h) 内部的轻量 `std::variant` 实现，不引入第三方库，调用方 API 不变。
+
+```bash
+# 默认 C++23（std::expected）
+cmake -S . -B build
+
+# 工具链较旧时回退 C++20（内置 variant 版 Result）
+cmake -S . -B build20 -DRELAYUP_CXX_STANDARD=20
+```
+
+更新流程本身没有使用 monadic 链式调用：每一步都有副作用（写 journal、落 staging、日志），
+并且错误需要保留 `stage` 上下文。显式 `if (!step)` 比 `.and_then()` 更容易定位失败阶段和做清理。
+
+---
+
+## 3. 目录结构
+
+```
+include/updater/
+  result.h            Result<T> / ErrorCode / Error
+  mini_json.h         极简 JSON（清单与 journal）
+  sha256.h            SHA-256、文件哈希、目录树哈希
+  journal.h           主程序 ↔ 更新器的交接文件
+  verifier.h          验签抽象 + 骨架测试实现
+  provider.h          UpdateProvider / FileSystemProvider
+  process.h           脱离父进程启动、等待退出
+  lock.h              单实例锁
+  applier.h           备份/替换/健康检查/回滚
+  update_manager.h    主程序侧门面
+  self_update.h       更新器自更新
+src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
+app/
+  demo_main.cpp       主程序示例：check → stage → handoff
+  updater_main.cpp    更新器入口：ack/lock/wait/self-update/apply
+tests/
+  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚
+```
+
+---
+
+## 4. 角色与更新时序
+
+| 角色 | 职责 | 约束 |
+|---|---|---|
+| 主程序 + `UpdateManager` | 拉清单、验签、下载、校验、写 journal、启动更新器 | 不碰安装目录里正在运行的文件 |
+| 更新器 `relayup_updater` | 等主程序退出、复核、备份、替换、健康检查、回滚、重启 | 独立可执行文件，放在安装目录之外 |
+| 清单 / 产物 | 版本、build、URL、size、SHA256、签名 | 公钥编译进二进制，不从清单动态获取 |
+
+```
+主程序                                 更新器
+  check()
+  download_and_stage()
+  write_journal()
+  apply_and_relaunch() ── spawn ───────► 读 journal
+  exit(0)                                等主程序 PID 退出（60s 超时）
+                                         复核 payload 哈希
+                                         旧目录 → backup
+                                         payload → install_root
+                                         启动新程序
+                                         等 health_file（30s）
+                                         成功 → committed
+                                         失败 → 恢复 backup → rolled_back → 重启旧版
+```
+
+骨架里 `apply_and_relaunch()` 返回成功即代表更新器已拉起，调用方**必须**立刻结束进程。
+建议再包一层 `[[noreturn]] void relaunch_and_exit(...)`，避免调用方忘记退出。
+
+---
+
+## 5. 核心 API
+
+```cpp
+relayup::UpdateOptions options;
+options.product = "myapp";
+options.work_root = "/path/to/cache";
+options.install_root = "/Applications/MyApp.app";
+options.updater_exe = "/path/to/relayup_updater";
+options.relaunch_exe = "Contents/MacOS/MyApp";
+options.health_file = "update-health";
+
+relayup::UpdateManager manager(
+    options,
+    std::make_unique<relayup::FileSystemProvider>(feed_dir),
+    std::make_shared<relayup::TestSignatureVerifier>()); // 生产换成 Ed25519
+
+auto checked = manager.check("1.0.33", 30);
+if (checked && checked.value().available) {
+    auto staged = manager.download_and_stage(checked.value().info);
+    if (staged) {
+        auto receipt = manager.apply_and_relaunch(staged.value());
+        if (receipt) {
+            // 更新器已启动；业务代码必须马上退出
+            std::exit(0);
+        }
+    }
+}
+```
+
+关键约定：
+
+- `check/download_and_stage` 接受 `std::stop_token`，取消后删除半成品。
+- `shutdown()` 幂等，析构兜底调用；接入后台线程后必须“停止接收 → request_stop → join → 释放”。
+- 错误统一映射为 `UpdateErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
+- 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
+
+---
+
+## 6. 更新器自更新（重点）
+
+### 6.1 三个文件
+
+| 文件 | 作用 |
+|---|---|
+| `work/relayup-<ver>/relayup-<ver>` | 已校验的新更新器副本，放在安装目录之外 |
+| `work/self-update-<id>.ack` | 新更新器成功启动的证明 |
+| `work/self-update-<id>.abort` | 旧更新器放弃交接的通知 |
+
+### 6.2 完整时序
+
+1. **旧更新器启动**：解析参数 → 读 journal 并校验 → 如果发现 abort 文件直接退出 → 写 ack（仅新更新器）→ 获取单实例锁 → 等主程序退出。
+2. **检查自更新**：读取 `--updater-manifest`，对**清单原始字节**验签；比较更新器 `build`，不高于当前则跳过。
+3. **落下新更新器**：复制到 `work/relayup-<ver>/`，校验 size、SHA-256、产物签名，POSIX 下 `chmod 0755`。
+4. **交接**：旧更新器用 `spawn_detached` 启动新更新器，参数包含：
+   ```
+   --apply <同一个 journal>
+   --wait-pid <主程序或旧更新器 pid>
+   --work <work>
+   --lock <work>/apply.lock
+   --ack <ack 文件>
+   --abort <abort 文件>
+   --no-self-update
+   ```
+   旧更新器持有 `apply.lock`，等待 ack 最多 10 秒。
+5. **新更新器启动**：
+   - 先读 journal 并校验；失败则不写 ack，旧更新器会超时继续。
+   - 检查 abort 文件；存在则退出。
+   - 写 ack（此时旧更新器才会退出）。
+   - 等待 `apply.lock`（最多 30 秒）。
+   - 再次检查 abort 文件。
+   - 等 `--wait-pid` 退出。
+   - 因为带 `--no-self-update`，直接执行 journal 的 apply。
+6. **旧更新器收到 ack**：返回 0，RAII 析构删除 `apply.lock`；新更新器拿到锁后继续。
+7. **旧更新器等不到 ack**：写 abort 文件，**继续用自己的逻辑更新主程序**；它一直持锁，新更新器拿不到锁或看到 abort 后退出，因此不会双重 apply。
+
+### 6.3 为什么这样设计
+
+- **不在运行中的安装目录里替换自己**：Windows 会锁 exe，macOS 换整个 bundle 也会踩到运行中的 inode。新更新器先落到 `work/relayup-<ver>/`，旧更新器退出后新更新器再工作。
+- **ack 必须在拿锁之前写**：新更新器要拿锁必须等旧更新器退出，而旧更新器要等 ack 才退出；先 ack 再等锁才能打破死锁。
+- **abort 文件解决竞态**：旧更新器超时后不会“假装成功”，而是明确通知新更新器放弃；新更新器拿到锁后二次检查 abort。
+- **`--no-self-update` 防循环**：新更新器不再检查自更新，避免 A 换 B、B 又换 C 的递归。
+- **锁保证单实例**：两个更新器同时替换目录是最危险的状态，任何情况下都只能有一个持有 `apply.lock`。
+
+### 6.4 失败矩阵
+
+| 场景 | 行为 |
+|---|---|
+| 新更新器清单验签失败 | 旧更新器记录错误，继续用旧逻辑更新主程序 |
+| 新更新器哈希/大小错误 | 不交接，旧更新器继续 |
+| 新更新器启动失败 | 等不到 ack，写 abort，旧更新器继续 |
+| 新更新器启动后读 journal 失败 | 不写 ack，旧更新器超时继续 |
+| 旧更新器在 ack 后崩溃 | 新更新器等锁超时后退出，更新未执行（生产建议加 bootstrapper） |
+| 新更新器拿到锁后崩溃 | 旧更新器已退出，主程序仍是旧版；下次启动重新检查更新 |
+| 两个更新器同时启动 | 目录锁原子创建，只有一个成功 |
+
+### 6.5 生产建议：bootstrapper + worker
+
+骨架实现的是“worker 自更新 + ack/abort/lock”。更稳的长期形态是：
+
+```
+稳定 bootstrapper（几乎不更新）
+   └─ 启动 worker（可被替换）
+        ├─ worker 检查新 worker → 下载/验签 → 启动新 worker → 自己退出
+        └─ 新 worker 完成主程序更新
+```
+
+bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，可以覆盖“旧更新器 ack 后崩溃”这类窗口。
+如果更新器需要长期维护安全补丁，建议直接采用这种两层结构。
+
+---
+
+## 7. 安全模型
+
+骨架已经做了：
+
+- 清单原始字节验签（`UpdateManager::check`）。
+- 产物 SHA-256 / 目录树哈希复核（主程序一次，更新器再算一次）。
+- 产物签名复核（`download_and_stage`，签名覆盖哈希）。
+- 更新包内拒绝符号链接（`copy_tree` / `sha256_tree`）。
+- 更新器只接受 journal 路径，自己重新校验 payload。
+- 安装目录必须是绝对路径且不能是根目录。
+
+生产必须补：
+
+1. 用 Ed25519 替换 `TestSignatureVerifier`，公钥编译进二进制；预留密钥轮换。
+2. 给 journal 增加签名，或把 `install_root` 限制在更新器编译期允许的目录内。
+3. 防降级：本地记录已见最高 `build`，拒绝更低版本。
+4. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
+5. 更新器自身验签（Windows Authenticode / macOS codesign）。
+6. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
+7. 日志不打印令牌、URL 中的签名参数等敏感信息。
+
+---
+
+## 8. 构建、测试、demo
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
+版本比较、单实例锁、目录替换提交、健康检查失败回滚。
+
+### 本地文件源 demo
+
+`FileSystemProvider` 约定：
+
+```
+feed/
+  manifest.json
+  payload/            # 目录产物，会变成 install_root
+```
+
+`manifest.json` 示例（骨架用 `"test-signature"` 代替 Ed25519）：
+
+```json
+{
+  "version": "1.1.0",
+  "build": 31,
+  "signature": "test-signature",
+  "artifact": {
+    "url": "payload",
+    "size": 0,
+    "sha256": "<payload 目录树哈希>",
+    "signature": "test-signature"
+  }
+}
+```
+
+运行：
+
+```bash
+./build/relayup_demo \
+  --source /path/to/feed \
+  --install /path/to/install \
+  --work /path/to/work \
+  --updater ./build/relayup_updater \
+  --current-version 1.0.33 --current-build 30 \
+  --relaunch MyApp --apply
+```
+
+不传 `--apply` 时只做检查/落盘，不启动更新器。
+
+### 自更新 demo
+
+```bash
+./build/relayup_updater \
+  --apply /path/to/work/journal.json \
+  --work /path/to/work \
+  --lock /path/to/work/apply.lock \
+  --updater-manifest /path/to/updater-update/manifest.json \
+  --current-updater-version 1.0.0 \
+  --current-updater-build 1
+```
+
+更新器清单格式：
+
+```json
+{
+  "version": "2.0.0",
+  "build": 2,
+  "signature": "test-signature",
+  "artifact": {
+    "url": "relayup_updater",
+    "size": 123456,
+    "sha256": "<更新器文件 SHA-256>",
+    "signature": "test-signature"
+  }
+}
+```
+
+`--updater-manifest` 旁边的 `relayup_updater` 就是新更新器二进制。旧更新器会把它复制到
+`work/relayup-2.0.0/`，交接成功后由新更新器继续执行同一个 journal。
+
+---
+
+## 9. 平台差异
+
+**Windows**
+
+- 使用 `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` 等主程序退出。
+- 运行中的 exe 不能覆盖，但可以改名；生产替换算法建议：
+  `MoveFileEx(old → backup)` → `MoveFileEx(new → old, MOVEFILE_REPLACE_EXISTING)`，
+  失败时退避重试，最后手段才是 `MOVEFILE_DELAY_UNTIL_REBOOT`。
+- 主程序如果把更新器放进“退出即杀”的 Job Object，更新器会被一起杀掉；需要
+  `CREATE_BREAKAWAY_FROM_JOB` 或不要共用 Job。
+- 更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`，不要放进安装目录。
+
+**macOS**
+
+- 替换整个 `.app`，不要逐文件覆盖；生产建议 APFS `renamex_np(..., RENAME_SWAP)` 原子交换。
+- 替换前后都要 `codesign --verify --deep --strict`，并处理 quarantine / App Translocation。
+- 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
+
+**Linux**
+
+- 版本目录 + `current` 符号链接，`rename()` 原子切换；旧进程继续持有旧 inode。
+- AppImage / Flatpak / Snap 有自己的更新机制，要先明确支持哪种分发形态。
+- 系统级安装需要 polkit/pkexec；用户级安装优先。
+
+**所有平台**
+
+- 更新器用 `/MT`（Windows）或静态链接，减少目标机缺运行库的失败。
+- `staging_root` 和 `install_root` 必须在同一文件系统，否则 `rename` 会失败。
+- 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
+
+---
+
+## 10. 与现有应用的接入建议
+
+1. 如果应用已有清单解析/版本比较逻辑，保留它作为 `UpdateProvider` 的策略实现，不必重写判定。
+2. 新增独立的更新器可执行目标（例如 `MyAppUpdater.exe` 或 macOS 独立 helper），放在安装目录之外。
+3. 主程序侧只新增 `UpdateManager` 门面，封装 `check → stage → handoff`。
+4. 把现有清单里的 `build` 语义映射到 journal 的 `from_build/to_build`。
+5. 先在一台真机上跑通“替换失败回滚”和“kill -9 恢复”，再考虑增量和灰度。
+
+---
+
+## 11. 已知限制 / TODO
+
+- **C++20 回退路径没有 monadic 接口**：只统一了 `Result` 的 `ok/value/take/error`；需要 `.and_then()/.transform()` 时请选 C++23 或 `tl::expected`。
+- **验签是占位实现**：`TestSignatureVerifier` 只认 `"test-signature"`，不可用于生产。
+- **journal 未签名**：生产必须加签或限制安装目录白名单。
+- **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
+- **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
+- **Windows 代码未编译验证**：`process_win.cpp` 需要 MSVC + WebView/更新器目标机回归。
+- **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
+- **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
+- **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
+- **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
+- **备份未自动清理**：提交后保留 backup，需要单独的清理策略。

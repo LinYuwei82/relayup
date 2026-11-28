@@ -1,0 +1,219 @@
+#include "relayup/provider.h"
+
+#include "relayup/mini_json.h"
+#include "relayup/sha256.h"
+
+#include <fstream>
+#include <sstream>
+
+namespace relayup {
+namespace {
+
+Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage)
+{
+    if (!value.is_object())
+        return make_error(ErrorCode::InvalidManifest, "artifact 必须是对象", std::string(stage));
+
+    Artifact artifact;
+    artifact.url = value.find("url") ? value.find("url")->as_string() : "";
+    artifact.sha256 = value.find("sha256") ? value.find("sha256")->as_string() : "";
+    artifact.signature = value.find("signature") ? value.find("signature")->as_string() : "";
+    artifact.size = value.find("size") ? value.find("size")->as_u64(0) : 0;
+
+    if (artifact.url.empty() || artifact.sha256.empty())
+        return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url/sha256", std::string(stage));
+    if (std::filesystem::path(artifact.url).is_absolute())
+        return make_error(ErrorCode::InvalidManifest, "artifact.url 不允许绝对路径",
+                          std::string(stage));
+    return artifact;
+}
+
+Result<void> copy_tree(const std::filesystem::path &source, const std::filesystem::path &dest)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(dest, ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied, "创建目录失败：" + ec.message(), "stage",
+                          false, ec.value());
+
+    for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_symlink(ec))
+            return make_error(ErrorCode::InvalidManifest,
+                              "产物中不允许符号链接：" + it->path().string(), "stage");
+        const auto relative = std::filesystem::relative(it->path(), source, ec);
+        if (ec)
+            return make_error(ErrorCode::Internal, "计算相对路径失败", "stage");
+        const auto target = dest / relative;
+        if (it->is_directory(ec)) {
+            std::filesystem::create_directories(target, ec);
+            if (ec)
+                return make_error(ErrorCode::PermissionDenied, "创建目录失败：" + ec.message(),
+                                  "stage", false, ec.value());
+        } else if (it->is_regular_file(ec)) {
+            if (!target.parent_path().empty())
+                std::filesystem::create_directories(target.parent_path(), ec);
+            std::filesystem::copy_file(it->path(), target,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+                return make_error(ErrorCode::Internal, "复制文件失败：" + ec.message(), "stage",
+                                  false, ec.value());
+        }
+    }
+    if (ec)
+        return make_error(ErrorCode::Internal, "遍历产物失败：" + ec.message(), "stage", false,
+                          ec.value());
+    return {};
+}
+
+std::uint64_t tree_size(const std::filesystem::path &root)
+{
+    std::uint64_t total = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_regular_file(ec))
+            total += static_cast<std::uint64_t>(it->file_size(ec));
+    }
+    return total;
+}
+
+} // namespace
+
+FileSystemProvider::FileSystemProvider(std::filesystem::path root) : root_(std::move(root)) {}
+
+Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
+{
+    if (token.stop_requested())
+        return make_error(ErrorCode::Cancelled, "已取消", "check");
+
+    const std::filesystem::path path = root_ / "manifest.json";
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
+
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    ManifestBundle bundle;
+    bundle.raw = buffer.str();
+
+    auto parsed = json::parse(bundle.raw);
+    if (!parsed)
+        return parsed.error();
+    const json::Value &root = parsed.value();
+    if (!root.is_object())
+        return make_error(ErrorCode::InvalidManifest, "清单根节点必须是对象", "check");
+
+    bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
+    bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
+    bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
+
+    if (bundle.info.version.empty() || bundle.info.build <= 0)
+        return make_error(ErrorCode::InvalidManifest, "清单缺少 version/build", "check");
+
+    if (const json::Value *artifact = root.find("artifact")) {
+        auto parsed_artifact = parse_artifact(*artifact, "check");
+        if (!parsed_artifact)
+            return parsed_artifact.error();
+        bundle.info.artifact = parsed_artifact.take();
+    } else {
+        return make_error(ErrorCode::InvalidManifest, "清单缺少 artifact", "check");
+    }
+
+    if (const json::Value *updater = root.find("updater"); updater && updater->is_object()) {
+        UpdaterInfo info;
+        info.version = updater->find("version") ? updater->find("version")->as_string() : "";
+        info.build = updater->find("build")
+                         ? static_cast<int>(updater->find("build")->as_u64(0))
+                         : 0;
+        if (const json::Value *artifact = updater->find("artifact")) {
+            auto parsed_artifact = parse_artifact(*artifact, "check");
+            if (!parsed_artifact)
+                return parsed_artifact.error();
+            info.artifact = parsed_artifact.take();
+        }
+        if (!info.version.empty() && info.build > 0 && !info.artifact.url.empty())
+            bundle.info.updater = std::move(info);
+    }
+
+    return bundle;
+}
+
+Result<std::filesystem::path> FileSystemProvider::stage_artifact(
+    const Artifact &artifact, const std::filesystem::path &staging_root,
+    const ProgressCallback &progress, std::stop_token token)
+{
+    if (token.stop_requested())
+        return make_error(ErrorCode::Cancelled, "已取消", "stage");
+
+    if (std::filesystem::path(artifact.url).is_absolute())
+        return make_error(ErrorCode::InvalidManifest, "artifact.url 不允许绝对路径", "stage");
+
+    const std::filesystem::path source = root_ / artifact.url;
+    std::error_code ec;
+    if (!std::filesystem::exists(source, ec))
+        return make_error(ErrorCode::NotFound, "产物不存在：" + source.string(), "stage");
+
+    std::filesystem::create_directories(staging_root, ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied, "创建 staging 目录失败：" + ec.message(),
+                          "stage", false, ec.value());
+
+    if (std::filesystem::is_directory(source, ec)) {
+        const auto destination = staging_root / "payload";
+        if (std::filesystem::exists(destination, ec)) {
+            std::filesystem::remove_all(destination, ec);
+            ec.clear();
+        }
+        auto copied = copy_tree(source, destination);
+        if (!copied)
+            return copied.error();
+
+        auto digest = sha256_tree(destination);
+        if (!digest)
+            return digest.error();
+        if (digest.value() != artifact.sha256)
+            return make_error(ErrorCode::HashMismatch,
+                              "产物目录哈希不匹配（期望 " + artifact.sha256 + "，实际 " +
+                                  digest.value() + "）",
+                              "stage");
+
+        if (progress) {
+            const std::uint64_t total = tree_size(destination);
+            progress(total, total);
+        }
+        return destination;
+    }
+
+    if (std::filesystem::is_regular_file(source, ec)) {
+        const auto destination = staging_root / source.filename();
+        std::filesystem::copy_file(source, destination,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return make_error(ErrorCode::Internal, "复制产物失败：" + ec.message(), "stage", false,
+                              ec.value());
+
+        auto digest = sha256_file(destination);
+        if (!digest)
+            return digest.error();
+        if (digest.value() != artifact.sha256)
+            return make_error(ErrorCode::HashMismatch,
+                              "产物哈希不匹配（期望 " + artifact.sha256 + "，实际 " +
+                                  digest.value() + "）",
+                              "stage");
+
+        const std::uint64_t size =
+            static_cast<std::uint64_t>(std::filesystem::file_size(destination, ec));
+        if (artifact.size != 0 && size != artifact.size)
+            return make_error(ErrorCode::HashMismatch, "产物大小不匹配", "stage");
+        if (progress)
+            progress(size, size);
+        return destination;
+    }
+
+    return make_error(ErrorCode::InvalidManifest, "产物既不是目录也不是普通文件：" +
+                                                      source.string(),
+                      "stage");
+}
+
+} // namespace relayup
