@@ -1385,6 +1385,225 @@ void test_apply_install_root_guard()
     remove_tree(root);
 }
 
+void test_apply_committed_idempotent()
+{
+    const auto root = make_temp("apply-idempotent");
+    const auto install = root / "install";
+    const auto staging = root / "staging";
+    const auto payload = staging / "payload";
+    write_text(install / "old.txt", "old");
+    write_text(payload / "new.txt", "new");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    if (!tree_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    relayup::Journal journal;
+    journal.product = "demo";
+    journal.install_root = install.string();
+    journal.staging_root = staging.string();
+    journal.backup_root = (root / "backup").string();
+    journal.to_version = "1.1.0";
+    journal.artifact_sha256 = tree_hash.value();
+    journal.relaunch_exe = noop_executable().string();
+    journal.relaunch_args = noop_args();
+    journal.state = "prepared";
+
+    const auto journal_path = root / "journal.json";
+    CHECK(relayup::write_journal(journal, journal_path).ok());
+
+    relayup::ApplyOptions options;
+    CHECK(relayup::apply_journal(journal, journal_path, options).ok());
+    CHECK(std::filesystem::exists(install / "new.txt"));
+
+    // 提交后再次执行必须幂等：安装目录保持原样，不再要求 payload 存在。
+    write_text(install / "marker.txt", "keep");
+    auto persisted = relayup::read_journal(journal_path);
+    CHECK(persisted.ok() && persisted.value().state == "committed");
+    auto again = relayup::apply_journal(persisted.take(), journal_path, options);
+    CHECK(again.ok());
+    CHECK(std::filesystem::exists(install / "new.txt"));
+    CHECK(std::filesystem::exists(install / "marker.txt"));
+    CHECK(!std::filesystem::exists(payload));
+    auto reread = relayup::read_journal(journal_path);
+    CHECK(reread.ok() && reread.value().state == "committed");
+
+    remove_tree(root);
+}
+
+void test_apply_crash_recovery()
+{
+    // applied：新目录已就位、备份是旧目录、payload 已消失，补做启动并提交。
+    {
+        const auto root = make_temp("apply-recover-commit");
+        const auto install = root / "install";
+        const auto backup = root / "install.backup-old";
+        write_text(install / "new.txt", "new");
+        write_text(backup / "old.txt", "old");
+
+        relayup::Journal journal;
+        journal.product = "demo";
+        journal.install_root = install.string();
+        journal.staging_root = (root / "staging").string();
+        journal.backup_root = backup.string();
+        journal.to_version = "1.1.0";
+        journal.artifact_sha256 = std::string(64, '0');
+        journal.relaunch_exe = noop_executable().string();
+        journal.relaunch_args = noop_args();
+        journal.state = "applied";
+
+        const auto journal_path = root / "journal.json";
+        CHECK(relayup::write_journal(journal, journal_path).ok());
+
+        relayup::ApplyOptions options;
+        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        CHECK(recovered.ok());
+        CHECK(std::filesystem::exists(install / "new.txt"));
+        CHECK(std::filesystem::exists(backup / "old.txt"));
+        auto reread = relayup::read_journal(journal_path);
+        CHECK(reread.ok() && reread.value().state == "committed");
+        remove_tree(root);
+    }
+
+    // applied 但重启失败：必须自动回滚旧目录。
+    {
+        const auto root = make_temp("apply-recover-rollback");
+        const auto install = root / "install";
+        const auto backup = root / "install.backup-old";
+        write_text(install / "new.txt", "new");
+        write_text(backup / "old.txt", "old");
+
+        relayup::Journal journal;
+        journal.product = "demo";
+        journal.install_root = install.string();
+        journal.staging_root = (root / "staging").string();
+        journal.backup_root = backup.string();
+        journal.to_version = "1.1.0";
+        journal.artifact_sha256 = std::string(64, '0');
+        journal.relaunch_exe = (root / "missing-exe").string();
+        journal.relaunch_args = noop_args();
+        journal.state = "applied";
+
+        const auto journal_path = root / "journal.json";
+        CHECK(relayup::write_journal(journal, journal_path).ok());
+
+        relayup::ApplyOptions options;
+        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        CHECK(!recovered.ok());
+        CHECK(std::filesystem::exists(install / "old.txt"));
+        CHECK(!std::filesystem::exists(install / "new.txt"));
+        auto reread = relayup::read_journal(journal_path);
+        CHECK(reread.ok() && reread.value().state == "rolled_back");
+        remove_tree(root);
+    }
+
+    // applying 且旧目录已移走、新目录尚未换入：把 payload 换进来再提交。
+    {
+        const auto root = make_temp("apply-recover-swap");
+        const auto install = root / "install";
+        const auto backup = root / "install.backup-old";
+        const auto payload = root / "staging" / "payload";
+        write_text(backup / "old.txt", "old");
+        write_text(payload / "new.txt", "new");
+
+        auto tree_hash = relayup::sha256_tree(payload);
+        CHECK(tree_hash.ok());
+        if (!tree_hash.ok()) {
+            remove_tree(root);
+            return;
+        }
+
+        relayup::Journal journal;
+        journal.product = "demo";
+        journal.install_root = install.string();
+        journal.staging_root = (root / "staging").string();
+        journal.backup_root = backup.string();
+        journal.to_version = "1.1.0";
+        journal.artifact_sha256 = tree_hash.value();
+        journal.relaunch_exe = noop_executable().string();
+        journal.relaunch_args = noop_args();
+        journal.state = "applying";
+
+        const auto journal_path = root / "journal.json";
+        CHECK(relayup::write_journal(journal, journal_path).ok());
+
+        relayup::ApplyOptions options;
+        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        CHECK(recovered.ok());
+        CHECK(std::filesystem::exists(install / "new.txt"));
+        CHECK(!std::filesystem::exists(payload));
+        auto reread = relayup::read_journal(journal_path);
+        CHECK(reread.ok() && reread.value().state == "committed");
+        remove_tree(root);
+    }
+}
+
+void test_backup_cleanup()
+{
+    auto make_case = [](const std::string &name, int keep) {
+        const auto root = make_temp("backup-cleanup-" + name);
+        const auto install = root / "install";
+        write_text(install / "new.txt", "new");
+
+        std::vector<std::filesystem::path> backups;
+        for (int i = 0; i < 3; ++i) {
+            const auto backup = root / ("install.backup-" + std::to_string(i));
+            write_text(backup / "old.txt", std::to_string(i));
+            std::error_code ec;
+            std::filesystem::last_write_time(
+                backup,
+                std::filesystem::file_time_type::clock::now() -
+                    std::chrono::seconds(30 - i * 10),
+                ec);
+            backups.push_back(backup);
+        }
+
+        relayup::Journal journal;
+        journal.product = "demo";
+        journal.install_root = install.string();
+        journal.staging_root = (root / "staging").string();
+        journal.backup_root = backups.back().string();
+        journal.to_version = "1.1.0";
+        journal.state = "committed";
+
+        const auto journal_path = root / "journal.json";
+        CHECK(relayup::write_journal(journal, journal_path).ok());
+
+        relayup::ApplyOptions options;
+        options.keep_backups = keep;
+        CHECK(relayup::apply_journal(journal, journal_path, options).ok());
+        return root;
+    };
+
+    // keep=1：只保留最新的一个（按修改时间）。
+    {
+        const auto root = make_case("keep1", 1);
+        CHECK(std::filesystem::exists(root / "install.backup-2"));
+        CHECK(!std::filesystem::exists(root / "install.backup-1"));
+        CHECK(!std::filesystem::exists(root / "install.backup-0"));
+        remove_tree(root);
+    }
+    // keep=0：全部删除。
+    {
+        const auto root = make_case("keep0", 0);
+        CHECK(!std::filesystem::exists(root / "install.backup-2"));
+        CHECK(!std::filesystem::exists(root / "install.backup-1"));
+        CHECK(!std::filesystem::exists(root / "install.backup-0"));
+        remove_tree(root);
+    }
+    // keep<0：全部保留。
+    {
+        const auto root = make_case("keepall", -1);
+        CHECK(std::filesystem::exists(root / "install.backup-2"));
+        CHECK(std::filesystem::exists(root / "install.backup-1"));
+        CHECK(std::filesystem::exists(root / "install.backup-0"));
+        remove_tree(root);
+    }
+}
+
 } // namespace
 
 int main()
@@ -1399,6 +1618,9 @@ int main()
         test_manifest_detached_signature();
         test_self_update_ed25519();
         test_apply_install_root_guard();
+        test_apply_committed_idempotent();
+        test_apply_crash_recovery();
+        test_backup_cleanup();
         test_lock();
         test_apply_commit();
         test_apply_rollback();

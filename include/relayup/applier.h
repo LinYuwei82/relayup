@@ -14,6 +14,8 @@ struct ApplyOptions {
     // 非空时要求 journal.install_root 必须与之一致，防止被篡改的 journal
     // 把更新写到任意目录。调用方从可信配置传入。
     std::filesystem::path expected_install_root;
+    // 保留的旧版本备份数量：默认 1；<0 全部保留；0 全部删除。
+    int keep_backups = 1;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

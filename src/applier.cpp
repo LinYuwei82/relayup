@@ -3,7 +3,10 @@
 #include "relayup/process.h"
 #include "relayup/sha256.h"
 
+#include <algorithm>
+#include <chrono>
 #include <thread>
+#include <vector>
 
 namespace relayup {
 namespace {
@@ -70,6 +73,106 @@ Result<void> rollback(Journal &journal, const std::filesystem::path &journal_pat
     return make_error(ErrorCode::Internal, "新版本健康检查失败，已回滚旧版本", "rollback");
 }
 
+std::filesystem::path backup_candidate(const Journal &journal)
+{
+    if (!journal.backup_root.empty())
+        return journal.backup_root;
+    const std::filesystem::path install_root(journal.install_root);
+    return install_root.parent_path() /
+           (install_root.filename().string() + ".backup-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+}
+
+bool name_starts_with(const std::string &name, std::string_view prefix)
+{
+    return name.size() >= prefix.size() && name.compare(0, prefix.size(), prefix) == 0;
+}
+
+// 保留最近 keep 个备份（按修改时间倒序）；keep<0 全部保留，keep==0 全部删除。
+// 备份可能落在安装目录旁（<install>.backup-*）或 work 目录（backup-*），两处都扫。
+void cleanup_backups(const Journal &journal, int keep)
+{
+    if (keep < 0)
+        return;
+
+    const std::filesystem::path install_root(journal.install_root);
+    std::vector<std::filesystem::path> candidates;
+    std::error_code ec;
+
+    auto collect = [&](const std::filesystem::path &parent, const std::string &prefix) {
+        if (parent.empty() || prefix.empty())
+            return;
+        for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            std::error_code entry_ec;
+            if (!it->is_directory(entry_ec))
+                continue;
+            const std::string name = it->path().filename().string();
+            if (name_starts_with(name, prefix))
+                candidates.push_back(it->path());
+        }
+        ec.clear();
+    };
+
+    collect(install_root.parent_path(), install_root.filename().string() + ".backup-");
+    if (!journal.backup_root.empty()) {
+        const std::filesystem::path backup_parent =
+            std::filesystem::path(journal.backup_root).parent_path();
+        if (backup_parent != install_root.parent_path())
+            collect(backup_parent, "backup-");
+    }
+
+    if (static_cast<int>(candidates.size()) <= keep)
+        return;
+
+    std::sort(candidates.begin(), candidates.end(), [](const auto &left, const auto &right) {
+        std::error_code left_ec;
+        std::error_code right_ec;
+        return std::filesystem::last_write_time(left, left_ec) >
+               std::filesystem::last_write_time(right, right_ec);
+    });
+
+    std::error_code remove_ec;
+    for (std::size_t i = static_cast<std::size_t>(keep); i < candidates.size(); ++i)
+        std::filesystem::remove_all(candidates[i], remove_ec);
+}
+
+// 新目录已经在 install_root：启动、等健康文件，失败则回滚。
+// reset_health=true 用于崩溃恢复，先删掉可能残留的旧健康文件，避免误判。
+Result<void> finish_install(Journal &journal, const std::filesystem::path &journal_path,
+                            const std::filesystem::path &backup, const ApplyOptions &options,
+                            bool reset_health)
+{
+    const std::filesystem::path ready = health_path(journal);
+    if (reset_health && !ready.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(ready, ec);
+    }
+
+    auto started = relaunch(journal);
+    if (!started)
+        return rollback(journal, journal_path, backup);
+
+    if (ready.empty()) {
+        (void)save_state(journal, journal_path, "committed");
+        return {};
+    }
+
+    std::error_code ec;
+    const auto deadline = std::chrono::steady_clock::now() + options.health_timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (std::filesystem::exists(ready, ec))
+            break;
+        std::this_thread::sleep_for(options.poll_interval);
+    }
+
+    if (!std::filesystem::exists(ready, ec))
+        return rollback(journal, journal_path, backup);
+
+    (void)save_state(journal, journal_path, "committed");
+    return {};
+}
+
 } // namespace
 
 Result<void> apply_journal(Journal journal, const std::filesystem::path &journal_path,
@@ -90,6 +193,51 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
                           "journal install_root 与预期安装目录不一致：" +
                               install_root.string(),
                           "apply");
+
+    // 已经提交：重复执行必须幂等，不碰安装目录，只顺带清理旧备份。
+    if (journal.state == "committed") {
+        cleanup_backups(journal, options.keep_backups);
+        return {};
+    }
+
+    std::filesystem::path backup = backup_candidate(journal);
+    std::error_code ec;
+
+    // 崩溃恢复：journal 停在 applying/applied，说明上次更新在换目录或健康检查时中断。
+    const bool recovering = journal.state == "applying" || journal.state == "applied";
+    if (recovering) {
+        if (!std::filesystem::is_directory(install_root)) {
+            // 旧目录已移走、新目录还没换入：把 payload 换进来。
+            if (std::filesystem::is_directory(backup) &&
+                std::filesystem::is_directory(payload)) {
+                auto digest = sha256_tree(payload);
+                if (!digest)
+                    return digest.error();
+                if (digest.value() != journal.artifact_sha256)
+                    return make_error(ErrorCode::HashMismatch,
+                                      "崩溃恢复复核 payload 哈希失败", "recover");
+                std::filesystem::rename(payload, install_root, ec);
+                if (ec)
+                    return make_error(ErrorCode::Internal,
+                                      "崩溃恢复：换入新目录失败（" + ec.message() + "）",
+                                      "recover", false, ec.value());
+            } else {
+                return make_error(ErrorCode::Internal,
+                                  "崩溃恢复失败：安装目录与备份均不可用", "recover");
+            }
+        }
+
+        // 备份仍在（或状态已是 applied）：安装目录里是新版本，补做启动与健康检查。
+        if (std::filesystem::is_directory(backup) || journal.state == "applied") {
+            auto finished = finish_install(journal, journal_path, backup, options, true);
+            if (!finished)
+                return finished;
+            cleanup_backups(journal, options.keep_backups);
+            return {};
+        }
+        // applying 且没有备份：崩溃发生在换目录之前，按正常流程继续。
+    }
+
     if (!std::filesystem::is_directory(payload))
         return make_error(ErrorCode::NotFound, "payload 不存在：" + payload.string(), "apply");
 
@@ -99,13 +247,7 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
     if (digest.value() != journal.artifact_sha256)
         return make_error(ErrorCode::HashMismatch, "更新器复核 payload 哈希失败", "apply");
 
-    std::filesystem::path backup(journal.backup_root);
-    if (backup.empty()) {
-        backup = install_root.parent_path() /
-                 (install_root.filename().string() + ".backup-" +
-                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    }
-    std::error_code ec;
+    // 备份目录已存在时追加序号，并把最终路径写回 journal，崩溃恢复才能找到它。
     if (std::filesystem::exists(backup, ec)) {
         int index = 1;
         std::filesystem::path candidate = backup;
@@ -113,6 +255,7 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
             candidate = backup.string() + "-" + std::to_string(index++);
         backup = candidate;
     }
+    journal.backup_root = backup.string();
 
     (void)save_state(journal, journal_path, "applying");
 
@@ -135,28 +278,11 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
     (void)save_state(journal, journal_path, "applied");
 
-    auto started = relaunch(journal);
-    if (!started) {
-        return rollback(journal, journal_path, backup);
-    }
+    auto finished = finish_install(journal, journal_path, backup, options, false);
+    if (!finished)
+        return finished;
 
-    const std::filesystem::path ready = health_path(journal);
-    if (ready.empty()) {
-        (void)save_state(journal, journal_path, "committed");
-        return {};
-    }
-
-    const auto deadline = std::chrono::steady_clock::now() + options.health_timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (std::filesystem::exists(ready, ec))
-            break;
-        std::this_thread::sleep_for(options.poll_interval);
-    }
-
-    if (!std::filesystem::exists(ready, ec))
-        return rollback(journal, journal_path, backup);
-
-    (void)save_state(journal, journal_path, "committed");
+    cleanup_backups(journal, options.keep_backups);
     return {};
 }
 
