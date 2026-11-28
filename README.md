@@ -5,7 +5,7 @@
 
 > 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过。
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
-> Windows 已跑通本机 WinHTTP 下载 smoke；真实安装/替换路径仍建议继续在目标机回归。
+> Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
 
 ---
 
@@ -351,6 +351,12 @@ feed/
   `CREATE_BREAKAWAY_FROM_JOB` 或不要共用 Job。
 - 更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`，不要放进安装目录。
 
+真机验证记录（2026-11-29，`i5-12600k` / Windows + VS 2022 17.14 / MSVC 19.44 / SDK 10.0.26100）：
+
+- 用 CMake 构建 `relayup_app` 与一个独立 harness；harness 计算 `stage/payload` 的目录树 SHA-256 并写出 `state=prepared` 的 journal。
+- 运行 `relayup_app.exe --apply <journal> --work <dir>`：备份 `install/` → 用 payload 替换 → 重启 `cmd.exe /c echo ok > update-health` → 等到健康文件。
+- 断言全部成立：`install/new.txt` 存在、`install/old.txt` 不存在、`install/update-health` 存在、journal `state=committed`，输出 `WINDOWS_E2E_OK`。
+
 **macOS**
 
 - 替换整个 `.app`，不要逐文件覆盖；生产建议 APFS `renamex_np(..., RENAME_SWAP)` 原子交换。
@@ -387,7 +393,7 @@ feed/
 - **journal 未签名**：更新器会重新校验 payload 的目录树哈希，但 journal 本身仍由本地主程序写入；生产建议加签或限制安装目录白名单。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
-- **Windows 真机安装/替换仍需继续回归**：当前已完成 MSVC 编译、全量单测和 WinHTTP 本机下载 smoke；尚未覆盖安装权限、杀毒软件锁文件、真实更新器替换和 Authenticode。
+- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke，以及独立更新器的真实替换/健康检查端到端流程；尚未覆盖安装目录权限、杀毒软件锁文件、更新器自更新交接和 Authenticode。
 - **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
