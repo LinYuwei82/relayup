@@ -80,9 +80,12 @@
 ### 1.3 转换守卫
 
 - `check()`：
-  - `Checking` 内完成“拉清单 + 对清单原始字节验签 + 版本比较”。
+  - `Checking` 内完成“拉清单 + 对清单原始字节验签 + 版本比较 + 防降级”。
   - 清单签名失败直接 `Failed(SignatureInvalid)`，不会进入 `Available`。
   - 远端版本不高于本地时 `UpToDate`，不自动下载。
+  - 防降级：`work_root/update-state.json`（可由 `UpdateOptions::state_file` 覆盖）记录已见最高 build；
+    清单 build 比当前新、却低于“已见最高 build”时返回 `Failed(DowngradeRejected)`。
+    状态文件损坏时 fail closed；状态丢失时用当前 build 建立基线。
 - `download_and_stage()`：
   - 只接受 `Available` 对应的 `UpdateInfo`；重复调用会先删除旧的 `stage-<ver>`。
   - `Failed` 之后必须先重新 `check()` 才能再次下载。
@@ -103,7 +106,7 @@
 
 | `stage` | 来源 | 典型错误 |
 |---|---|---|
-| `check` | 拉清单、清单验签、版本比较 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest` |
+| `check` | 拉清单、清单验签、版本比较、防降级 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest`、`DowngradeRejected` |
 | `download` | 创建 staging、启动复制/下载 | `PermissionDenied`、`DiskFull`、`Network` |
 | `stage` | 产物复制、哈希、大小、产物签名 | `HashMismatch`、`SignatureInvalid`、`InvalidManifest` |
 | `apply` | journal/更新器检查、`spawn` | `NotFound`、`PermissionDenied`、`Internal` |

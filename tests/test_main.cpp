@@ -817,6 +817,91 @@ void test_manifest_detached_signature()
     remove_tree(root);
 }
 
+void test_downgrade_protection()
+{
+    const auto root = make_temp("downgrade-protection");
+    const auto feed = root / "feed";
+    const auto work = root / "work";
+
+    auto write_manifest = [&](int build) {
+        write_text(feed / "manifest.json",
+                   R"({"version":"1.2.0","build":)" + std::to_string(build) +
+                       R"(,"signature":"test-signature","artifact":{)"
+                       R"("url":"payload","size":0,"sha256":")" +
+                       std::string(64, 'a') + R"(","signature":"test-signature"}})");
+    };
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = root / "install";
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto make_manager = [&] {
+        return std::make_unique<relayup::UpdateManager>(
+            options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
+    };
+
+    // 首次看到 build 30：接受并持久化。
+    write_manifest(30);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+    }
+
+    // 回放到 build 25：高于当前 20，但低于已见最高 30，必须拒绝。
+    write_manifest(25);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(!checked.ok());
+        CHECK(!checked.ok() && checked.error().code == relayup::ErrorCode::DowngradeRejected);
+    }
+
+    // 更高 build 35：接受并刷新状态。
+    write_manifest(35);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+    }
+
+    // 回放到 32：仍低于最新已见 35，拒绝。
+    write_manifest(32);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(!checked.ok());
+        CHECK(!checked.ok() && checked.error().code == relayup::ErrorCode::DowngradeRejected);
+    }
+
+    // 当前版本已经更高时，旧清单只算 UpToDate，不当作降级攻击。
+    write_manifest(10);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("9.0.0", 100);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+    }
+
+    // 状态文件损坏：fail closed，不能静默放行。
+    write_text(work / "update-state.json", "not json");
+    write_manifest(40);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(!checked.ok());
+        CHECK(!checked.ok() && checked.error().code == relayup::ErrorCode::Internal);
+    }
+
+    remove_tree(root);
+}
+
 void test_archive_extraction()
 {
     const auto root = make_temp("archive");
@@ -1633,6 +1718,7 @@ int main()
         test_ed25519();
         test_ed25519_signing();
         test_manifest_detached_signature();
+        test_downgrade_protection();
         test_self_update_ed25519();
         test_apply_install_root_guard();
         test_apply_committed_idempotent();

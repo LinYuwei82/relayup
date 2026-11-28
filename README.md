@@ -140,6 +140,8 @@ if (checked && checked.value().available) {
 - `shutdown()` 幂等，析构兜底调用；接入后台线程后必须“停止接收 → request_stop → join → 释放”。
 - 错误统一映射为 `UpdateErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
 - `manager.state()` 返回 `UpdateState`；非法调用顺序返回 `InvalidState`，`shutdown()` 后返回 `Cancelled`。
+- `check()` 内置防降级：状态文件默认 `work_root/update-state.json`，可用 `UpdateOptions::state_file` 覆盖；
+  清单 build 低于“已见最高 build”（取状态与当前 build 的较大值）时返回 `DowngradeRejected`。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
 ### 5.1 HttpProvider
@@ -255,16 +257,16 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 - 安装目录必须是绝对路径且不能是根目录；更新器还要求 `--install-root` 与 journal 一致，拒绝把更新写到任意目录。
 - 崩溃恢复：`applying/applied` 会自动补做替换/启动/健康检查/回滚；`committed` 重复执行幂等。
 - 备份清理：`ApplyOptions::keep_backups` 默认保留 1 份，按修改时间清理旧备份。
+- 防降级：`work_root/update-state.json` 记录已见最高 build，拒绝“比当前新、但比已见最高旧”的重放清单（状态文件损坏时 fail closed）。
 
 生产仍须补：
 
 1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
 2. journal 本身仍未签名；已用 `expected_install_root` 白名单限制影响范围，进一步可给 journal 加签。
-3. 防降级：本地记录已见最高 `build`，拒绝更低版本。
-4. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
-5. 更新器自身验签（Windows Authenticode / macOS codesign）。
-6. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
-7. 日志不打印令牌、URL 中的签名参数等敏感信息。
+3. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
+4. 更新器自身验签（Windows Authenticode / macOS codesign）。
+5. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
+6. 日志不打印令牌、URL 中的签名参数等敏感信息。
 
 ---
 
@@ -277,9 +279,10 @@ ctest --test-dir build --output-on-failure
 ```
 
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
-版本比较、单实例锁、目录替换提交、健康检查失败回滚、崩溃恢复（applying/applied/committed）、
-备份清理策略、Ed25519 验签与签名、detached 清单签名、更新器自更新验签、
-HTTP 清单解析、附加请求头、206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试。
+版本比较、防降级保护、单实例锁、目录替换提交、健康检查失败回滚、
+崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
+detached 清单签名、更新器自更新验签、HTTP 清单解析、附加请求头、206 分块续传、
+416 重置、哈希不匹配、TLS 策略与网络重试。
 
 ### 发布端签名流程
 

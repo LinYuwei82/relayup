@@ -19,6 +19,9 @@ namespace relayup {
 struct UpdateOptions {
     std::string product;
     std::filesystem::path work_root;   // staging / journal / lock
+    // 防降级状态文件；为空时使用 work_root/update-state.json。
+    // work_root 与 state_file 都为空时 check() 返回 Internal，不会静默关闭防降级。
+    std::filesystem::path state_file;
     std::filesystem::path install_root;
     std::filesystem::path updater_exe;
     std::string relaunch_exe;          // 相对 install_root 或绝对路径
