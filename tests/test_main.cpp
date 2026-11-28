@@ -436,9 +436,12 @@ void test_manager_state_machine()
     auto receipt = manager.apply_and_relaunch(staged.value());
     CHECK(receipt.ok());
     CHECK(manager.state() == relayup::UpdateState::Exited);
+#ifdef _WIN32
+    // POSIX 下该子进程尚未被 waitpid 回收，kill(pid,0) 会看到僵尸；只在 Windows 等句柄。
     if (receipt.ok())
         (void)relayup::wait_for_exit(receipt.value().updater_pid,
                                      std::chrono::milliseconds(5000));
+#endif
 
     manager.shutdown();
     CHECK(manager.state() == relayup::UpdateState::Closed);
