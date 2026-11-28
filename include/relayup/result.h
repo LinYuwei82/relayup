@@ -1,19 +1,8 @@
 #pragma once
 
+#include <expected>
 #include <string>
 #include <utility>
-
-#if __has_include(<expected>)
-#include <expected>
-#endif
-
-// C++23 且标准库提供 std::expected 时直接复用它；
-// C++20 回退到本文件内的轻量 variant 实现，接口保持一致。
-#if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
-#define RELAYUP_HAS_STD_EXPECTED 1
-#else
-#include <variant>
-#endif
 
 namespace relayup {
 
@@ -83,9 +72,7 @@ inline Error make_error(ErrorCode code, std::string message, std::string stage =
     return error;
 }
 
-#ifdef RELAYUP_HAS_STD_EXPECTED
-
-// 统一 API：ok()/value()/take()/error()，底层是 std::expected。
+// 框架统一使用 C++23 std::expected；所有预期失败走返回值，不跨 API 抛异常。
 template <class T>
 class Result {
 public:
@@ -120,44 +107,5 @@ public:
 private:
     std::expected<void, Error> value_;
 };
-
-#else
-
-template <class T>
-class Result {
-public:
-    Result(T value) : value_(std::in_place_index<0>, std::move(value)) {}
-    Result(Error error) : value_(std::in_place_index<1>, std::move(error)) {}
-
-    bool ok() const { return value_.index() == 0; }
-    explicit operator bool() const { return ok(); }
-
-    T &value() { return std::get<0>(value_); }
-    const T &value() const { return std::get<0>(value_); }
-    T take() { return std::move(std::get<0>(value_)); }
-    const Error &error() const { return std::get<1>(value_); }
-
-    T &operator*() { return value(); }
-    const T &operator*() const { return value(); }
-
-private:
-    std::variant<T, Error> value_;
-};
-
-template <>
-class Result<void> {
-public:
-    Result() = default;
-    Result(Error error) : error_(std::move(error)) {}
-
-    bool ok() const { return error_.code == ErrorCode::None; }
-    explicit operator bool() const { return ok(); }
-    const Error &error() const { return error_; }
-
-private:
-    Error error_{};
-};
-
-#endif
 
 } // namespace relayup

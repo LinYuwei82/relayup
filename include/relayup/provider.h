@@ -18,7 +18,8 @@ namespace relayup {
 // - stage_artifact 必须把产物放到 staging_root，并校验 size/SHA-256；
 //   目录产物统一落到 staging_root/payload。
 // - 两个方法都必须响应 stop_token，且不抛出异常。
-// - artifact.url 只能是 provider 根目录下的相对路径，不允许 ..、绝对路径、盘符。
+// - FileSystemProvider 的 artifact.url 是 provider 根目录下的相对路径；
+//   HttpProvider 允许绝对 URL 或相对 manifest URL。
 
 bool is_safe_artifact_url(std::string_view url);
 bool is_sha256_hex(std::string_view value);
@@ -48,6 +49,9 @@ struct ManifestBundle {
     std::string raw;
     UpdateInfo info;
 };
+
+// 解析签过名的清单原始字节；FileSystemProvider 与 HttpProvider 共用。
+Result<ManifestBundle> parse_manifest(std::string_view raw);
 
 using ProgressCallback = std::function<void(std::uint64_t done, std::uint64_t total)>;
 

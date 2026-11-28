@@ -239,7 +239,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 | 文档状态 | 代码位置 |
 |---|---|
 | `Idle/Checking/UpToDate/Available` | `relayup::UpdateManager::check()` |
-| `Staging/Verifying/Staged` | `relayup::UpdateManager::download_and_stage()`、`FileSystemProvider::stage_artifact()` |
+| `Staging/Verifying/Staged` | `relayup::UpdateManager::download_and_stage()`、`FileSystemProvider` / `HttpProvider::stage_artifact()` |
 | `HandingOff/Exited` | `relayup::UpdateManager::apply_and_relaunch()` |
 | 状态查询 | `relayup::UpdateManager::state()`、`to_string(UpdateState)` |
 | `Closed` | `relayup::UpdateManager::shutdown()` |

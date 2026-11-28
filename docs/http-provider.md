@@ -1,0 +1,174 @@
+# HttpProvider 设计
+
+`HttpProvider` 负责“通过 HTTP 获取清单和产物”，不负责进程替换。它与 `FileSystemProvider`
+实现同一个 `UpdateProvider` 接口，因此 `UpdateManager` 不需要区分来源。
+
+## 1. 分层
+
+```
+UpdateManager
+    │  check / download_and_stage / handoff
+    ▼
+UpdateProvider
+    ├── FileSystemProvider（本地目录）
+    └── HttpProvider
+            │  清单解析、URL 解析、Range 续传、重试、SHA-256
+            ▼
+        HttpTransport
+            ├── macOS: NSURLSession
+            └── Windows: WinHTTP
+```
+
+- `HttpTransport` 只负责一次请求：给定 URL、headers、输出文件，返回状态码、响应头、最终 URL、字节数。
+- `HttpProvider` 负责协议语义：清单拉取、相对 URL 解析、`Range`/`If-Range`、`206/200/416`、重试、哈希校验。
+- 验签仍然由 `UpdateManager` 完成；`HttpProvider` 不接触公钥。
+
+## 2. 传输层契约
+
+```cpp
+struct HttpRequest {
+    std::string url;
+    std::string method = "GET";
+    std::vector<HttpHeader> headers;
+    std::filesystem::path output_path; // 为空则 body 进内存
+    std::chrono::milliseconds connect_timeout;
+    std::chrono::milliseconds request_timeout;
+    ProgressCallback progress;
+};
+
+struct HttpResponse {
+    int status_code;
+    std::string final_url;   // 跟随重定向后的最终 URL
+    std::vector<HttpHeader> headers;
+    std::string body;        // output_path 为空时
+    std::uint64_t bytes;
+};
+```
+
+约束：
+
+- 不允许调用方关闭 TLS 证书校验。
+- 重定向后的 `final_url` 必须回传给 `HttpProvider` 复检 scheme。
+- `output_path` 非空时，响应体写入该文件；传输层不追加旧文件（续传由 `HttpProvider` 合并）。
+- 网络错误通过 `Result<T>` 返回，不抛异常。
+
+## 3. 清单获取
+
+1. 校验 `manifest_url`：默认只允许 `https://`。
+2. `GET` 到内存（`output_path` 为空）。
+3. 复检 `final_url` 的 scheme。
+4. 非 `200`：可重试状态码（408/425/429/5xx）按 `max_attempts` 退避重试。
+5. `200`：把原始字节交给 `parse_manifest()`；验签由 `UpdateManager` 完成。
+
+## 4. 产物下载与断点续传
+
+### 4.1 缓存文件
+
+```text
+<cache_root>/
+  <sha256前16位>-<filename>.part       已下载字节
+  <sha256前16位>-<filename>.meta.json  续传元数据
+  <sha256前16位>-<filename>.chunk      本次响应的临时文件
+```
+
+`.meta.json`：
+
+```json
+{
+  "url": "https://example.com/app/pkg.zip",
+  "etag": "\"abc123\"",
+  "last_modified": "Wed, 01 Jan 2025 00:00:00 GMT",
+  "sha256": "完整产物的 SHA-256",
+  "total": 12345678
+}
+```
+
+缓存 key 带清单里的 SHA-256 前缀，避免不同版本同名产物互相污染。
+
+### 4.2 请求流程
+
+1. 如果 `.part` 存在且 `.meta` 的 URL/SHA 与当前清单一致，读取已下载大小。
+2. 已下载大小 > 0 时发送：
+
+```http
+Range: bytes=<existing>-
+If-Range: <ETag 或 Last-Modified>
+```
+
+3. 响应处理：
+
+| 状态 | 含义 | 处理 |
+|---|---|---|
+| `206` | 服务器返回剩余范围 | 校验 `Content-Range` 起点 == existing；追加 `.chunk` 到 `.part` |
+| `200` | 服务器忽略 Range 或首次请求 | 用 `.chunk` 覆盖 `.part`，重置 ETag/总大小 |
+| `416` | 范围不可满足（缓存过期/文件变小） | 删除 `.part`/`.meta`，从 0 重试 |
+| 408/425/429/5xx | 临时错误 | 保留 `.part`，退避重试 |
+| 其他 4xx | 永久错误 | 返回 `HttpStatus` |
+
+4. 每次成功响应后更新 `.meta`，并检查：
+
+- `.part` 是否超过清单 `size` 或服务器 `total`；
+- 是否已下载完 `total`；
+- 服务器是否返回 0 字节（避免死循环）。
+
+5. 完成后：
+
+- 校验 `size`（清单给出时）；
+- `sha256_file(.part)` 必须等于清单 `artifact.sha256`；
+- 把 `.part` 移到 `staging_root/<filename>`，删除 `.meta`。
+
+### 4.3 续传的边界
+
+- 网络中断时 `.part` 保留，下次 `download_and_stage()` 继续。
+- 哈希不匹配时删除 `.part`/`.meta`，避免反复下载坏包。
+- 服务器不支持 Range 时回到 `200` 全量覆盖，行为仍然正确。
+- 当前缓存按“URL + SHA”做 key；如果 CDN 换了内容但 SHA 没变，会被哈希校验拦住。
+
+## 5. TLS 校验
+
+- 默认 `require_https = true`：`http://` 直接拒绝。
+- 证书链、主机名、有效期由系统传输层校验：
+  - macOS：`NSURLSession`，证书错误映射为 `Network`；
+  - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`。
+- 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
+- 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
+- HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
+- 尚未实现 SPKI pinning；如果要做，应在 `HttpTransport` 的证书回调里比较 SPKI SHA-256，而不是在 `HttpProvider` 里做。
+
+## 6. 平台实现
+
+### macOS
+
+- `NSURLSessionDownloadTask` 下载到系统临时文件，再复制到 `output_path` 或读入内存。
+- `request.timeoutInterval` 来自 `HttpRequest::request_timeout`。
+- 取消：轮询 `stop_token`，超时后 `[task cancel]`，等待 completion 返回。
+- 最终 URL 取 `NSHTTPURLResponse.URL`。
+
+### Windows
+
+- `WinHttpOpen` → `WinHttpConnect` → `WinHttpOpenRequest` → `SendRequest` → `ReceiveResponse`。
+- 重定向策略设为 `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`，最终 URL 用 `WINHTTP_OPTION_URL` 查询后复检。
+- 逐块 `WinHttpReadData` 写入文件/内存；每块检查 `stop_token`。
+- 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖。
+
+## 7. 与 Sparkle 的对照
+
+| 维度 | Sparkle 2 | relayup |
+|---|---|---|
+| 清单 | appcast（XML） | `manifest.json`（JSON） |
+| 签名 | EdDSA（Ed25519） | 预留 `SignatureVerifier`，生产替换为 Ed25519 |
+| 传输 | URLSession | `HttpTransport`（NSURLSession / WinHTTP） |
+| 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
+| 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |
+| 增量 | 支持 delta | 暂不支持，先做全量 |
+
+Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径，安装层重新校验，TLS 之外还要签名**。
+
+## 8. 当前边界与后续
+
+- 只下载单个文件，不自动解包 zip/tar；要更新目录/`.app`，下一步需要：
+  1. 解包到 `staging_root/payload`；
+  2. 对解包后的目录做 `sha256_tree`；
+  3. 在 journal 中记录“归档哈希”和“目录树哈希”两个值。
+- 未实现：HTTP 认证头、代理配置、SPKI pinning、HTTP/2 调优、多 CDN 故障转移。
+- 未在 Windows MSVC 下编译验证。

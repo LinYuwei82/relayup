@@ -1,4 +1,5 @@
 #include "relayup/applier.h"
+#include "relayup/http.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
@@ -6,9 +7,13 @@
 #include "relayup/sha256.h"
 #include "relayup/update_manager.h"
 
+#include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <string>
 
 namespace {
@@ -39,6 +44,128 @@ void write_text(const std::filesystem::path &path, const std::string &text)
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     output << text;
 }
+
+std::string read_text(const std::filesystem::path &path)
+{
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input),
+                       std::istreambuf_iterator<char>());
+}
+
+std::string lower_ascii(std::string value)
+{
+    for (char &c : value)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return value;
+}
+
+std::string request_header(const relayup::HttpRequest &request, std::string_view name)
+{
+    for (const auto &header : request.headers) {
+        if (lower_ascii(header.name) == lower_ascii(std::string(name)))
+            return header.value;
+    }
+    return {};
+}
+
+std::uint64_t range_start(std::string_view value)
+{
+    constexpr std::string_view prefix = "bytes=";
+    if (!value.starts_with(prefix))
+        return 0;
+    value.remove_prefix(prefix.size());
+    const std::size_t dash = value.find('-');
+    if (dash == std::string_view::npos)
+        return 0;
+    std::uint64_t start = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + dash, start);
+    return parsed.ec == std::errc{} ? start : 0;
+}
+
+class FakeHttpTransport final : public relayup::HttpTransport {
+public:
+    struct Resource {
+        std::string body;
+        std::string etag{"\"v1\""};
+        std::string last_modified{"Wed, 01 Jan 2025 00:00:00 GMT"};
+        bool chunked = true;
+    };
+
+    std::map<std::string, Resource, std::less<>> resources;
+    std::vector<relayup::HttpRequest> requests;
+    std::uint64_t chunk_size = 0;
+    bool force_416_once = false;
+    bool fail_first = false;
+
+    relayup::Result<relayup::HttpResponse> perform(
+        const relayup::HttpRequest &request, std::stop_token token) override
+    {
+        requests.push_back(request);
+        if (token.stop_requested())
+            return relayup::make_error(relayup::ErrorCode::Cancelled, "已取消", "http");
+        if (fail_first) {
+            fail_first = false;
+            return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",
+                                       true);
+        }
+
+        auto found = resources.find(request.url);
+        if (found == resources.end())
+            return relayup::make_error(relayup::ErrorCode::NotFound, "没有资源", "http");
+
+        const Resource &resource = found->second;
+        const std::uint64_t total = resource.body.size();
+        relayup::HttpResponse response;
+        response.final_url = request.url;
+        response.headers.push_back({"ETag", resource.etag});
+        response.headers.push_back({"Last-Modified", resource.last_modified});
+
+        if (force_416_once) {
+            force_416_once = false;
+            response.status_code = 416;
+            response.headers.push_back({"Content-Range", "bytes */" + std::to_string(total)});
+            return response;
+        }
+
+        const std::string range = request_header(request, "Range");
+        const bool has_range = !range.empty();
+        const std::uint64_t start = has_range ? range_start(range) : 0;
+        if (start > total) {
+            response.status_code = 416;
+            response.headers.push_back({"Content-Range", "bytes */" + std::to_string(total)});
+            return response;
+        }
+
+        const bool partial = has_range || (resource.chunked && chunk_size > 0);
+        std::uint64_t end = total;
+        if (partial && chunk_size > 0)
+            end = std::min(total, start + chunk_size);
+
+        response.status_code = partial ? 206 : 200;
+        if (partial) {
+            response.headers.push_back(
+                {"Content-Range", "bytes " + std::to_string(start) + "-" +
+                                      std::to_string(end == 0 ? 0 : end - 1) + "/" +
+                                      std::to_string(total)});
+        }
+        const std::string_view slice(resource.body.data() + start, end - start);
+        response.headers.push_back({"Content-Length", std::to_string(slice.size())});
+
+        if (request.output_path.empty()) {
+            response.body = std::string(slice);
+            response.bytes = response.body.size();
+        } else {
+            std::ofstream output(request.output_path, std::ios::binary | std::ios::trunc);
+            output.write(slice.data(), static_cast<std::streamsize>(slice.size()));
+            if (!output)
+                return relayup::make_error(relayup::ErrorCode::DiskFull, "写入失败", "http");
+            response.bytes = slice.size();
+        }
+        if (request.progress)
+            request.progress(response.bytes, total);
+        return response;
+    }
+};
 
 void test_sha256()
 {
@@ -317,6 +444,177 @@ void test_manager_state_machine()
     std::filesystem::remove_all(root);
 }
 
+void test_http_provider()
+{
+    const auto root = make_temp("http-provider");
+    const std::string body = "0123456789";
+    const std::string artifact_hash = relayup::sha256_hex(body);
+    const std::string manifest_url = "https://example.com/manifest.json";
+    const std::string artifact_url = "https://example.com/pkg.bin";
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"pkg.bin","size":10,"sha256":")" +
+        artifact_hash +
+        R"(","signature":"test-signature"}})";
+
+    auto make_fake = [&] {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport::Resource manifest_resource;
+        manifest_resource.body = manifest;
+        manifest_resource.chunked = false;
+        fake->resources[manifest_url] = manifest_resource;
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        return fake;
+    };
+
+    // 完整下载 + 清单解析
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-full";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(bundle.ok() && bundle.value().info.version == "1.1.0");
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-full", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+        CHECK(raw->requests.size() >= 2);
+    }
+
+    // 206 分块续传：manifest + 3 段 range
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        fake->chunk_size = 4;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-resume";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-resume", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+
+        bool saw_4 = false;
+        bool saw_8 = false;
+        for (const auto &request : raw->requests) {
+            if (request_header(request, "Range") == "bytes=4-")
+                saw_4 = true;
+            if (request_header(request, "Range") == "bytes=8-")
+                saw_8 = true;
+        }
+        CHECK(saw_4);
+        CHECK(saw_8);
+    }
+
+    // 416 后清空 .part 并从头重试
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-416";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        raw->force_416_once = true;
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-416", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+    }
+
+    // 哈希不匹配
+    {
+        auto fake = make_fake();
+        fake->resources[artifact_url].body = "wrongwrong";
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-bad-hash";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-bad-hash", {}, {});
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() &&
+                  staged.error().code == relayup::ErrorCode::HashMismatch);
+        }
+    }
+
+    // 默认拒绝 http
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "http://example.com/manifest.json";
+        options.cache_root = root / "cache-http";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok());
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(raw->requests.empty());
+    }
+
+    // 本地测试允许 http://127.0.0.1
+    {
+        auto fake = make_fake();
+        fake->resources["http://127.0.0.1/manifest.json"] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "http://127.0.0.1/manifest.json";
+        options.cache_root = root / "cache-local";
+        options.tls.allow_insecure_localhost = true;
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+    }
+
+    // 网络错误重试
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        fake->fail_first = true;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-retry";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(raw->requests.size() == 2);
+    }
+
+    std::filesystem::remove_all(root);
+}
+
 } // namespace
 
 int main()
@@ -329,6 +627,7 @@ int main()
     test_apply_commit();
     test_apply_rollback();
     test_manager_state_machine();
+    test_http_provider();
 
     if (failures == 0) {
         std::cout << "all updater tests passed\n";

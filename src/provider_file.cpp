@@ -51,9 +51,6 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
     if (artifact.url.empty() || !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));
-    if (!is_safe_artifact_url(artifact.url))
-        return make_error(ErrorCode::InvalidManifest,
-                          "artifact.url 必须是安全的相对路径", std::string(stage));
     return artifact;
 }
 
@@ -109,30 +106,17 @@ std::uint64_t tree_size(const std::filesystem::path &root)
 
 } // namespace
 
-FileSystemProvider::FileSystemProvider(std::filesystem::path root) : root_(std::move(root)) {}
-
-Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
+Result<ManifestBundle> parse_manifest(std::string_view raw)
 {
-    if (token.stop_requested())
-        return make_error(ErrorCode::Cancelled, "已取消", "check");
-
-    const std::filesystem::path path = root_ / "manifest.json";
-    std::ifstream input(path, std::ios::binary);
-    if (!input)
-        return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
-
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    ManifestBundle bundle;
-    bundle.raw = buffer.str();
-
-    auto parsed = json::parse(bundle.raw);
+    auto parsed = json::parse(raw);
     if (!parsed)
         return parsed.error();
     const json::Value &root = parsed.value();
     if (!root.is_object())
         return make_error(ErrorCode::InvalidManifest, "清单根节点必须是对象", "check");
 
+    ManifestBundle bundle;
+    bundle.raw = std::string(raw);
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
@@ -166,6 +150,23 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
     }
 
     return bundle;
+}
+
+FileSystemProvider::FileSystemProvider(std::filesystem::path root) : root_(std::move(root)) {}
+
+Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
+{
+    if (token.stop_requested())
+        return make_error(ErrorCode::Cancelled, "已取消", "check");
+
+    const std::filesystem::path path = root_ / "manifest.json";
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
+
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return parse_manifest(buffer.str());
 }
 
 Result<std::filesystem::path> FileSystemProvider::stage_artifact(

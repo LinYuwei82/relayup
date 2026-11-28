@@ -1,11 +1,11 @@
-# relayup（C++23 / C++20 软件更新骨架）
+# relayup（C++23 软件更新框架）
 
 一个**进程隔离**的更新框架骨架：主程序只负责“检查 → 下载 → 校验 → 写 journal → 拉起更新器 → 退出”，
 更新器独立运行，负责“等主程序退出 → 备份 → 替换 → 健康检查 → 提交/回滚 → 重启”。
 
-> 当前骨架已在 macOS（Apple clang 17）上分别用 C++23 和 C++20 编译、单测通过，
+> 当前骨架在 macOS（Apple clang 17）上用 C++23 编译、单测通过，
 > 并实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
-> Windows 分支代码已写好但**未在 MSVC 下编译验证**。
+> HTTP 传输已实现 macOS NSURLSession 与 Windows WinHTTP 两套；Windows 分支代码已写好但**未在 MSVC 下编译验证**。
 
 ---
 
@@ -19,57 +19,50 @@
 - 更新器自己重新校验，不信任主程序传来的路径、哈希或命令行。
 - 更新器可自更新：先换更新器，再由新更新器完成主程序更新，且不会双重执行。
 
-**非目标（留给生产实现）**
+**非目标（留给后续版本）**
 
 - 真实 Ed25519 验签（骨架只有 `TestSignatureVerifier`）。
-- HTTP 下载、断点续传、增量更新、多 CDN。
-- zip/tar 解包；骨架使用“目录产物”，由 `FileSystemProvider` 复制到 staging。
-- macOS 包签名/公证、Windows Authenticode、Linux 包管理器集成。
-- 灰度、强制更新、渠道、遥测。
+- zip/tar 解包；`HttpProvider` 当前下载的是单个产物文件，尚未自动解包成目录。
+- 增量更新、多 CDN、灰度。
+- macOS 包签名/公证、Windows Authenticode。
 
 ---
 
-## 2. 语言标准：默认 C++23，可回退 C++20
+## 2. 语言与平台
 
-`Result<T>` 会自动选择底层实现：
-
-- **C++23**（默认）：使用 `std::expected<T, Error>`，支持标准的 `.and_then()` / `.transform()`。
-- **C++20**：回退到 [result.h](include/updater/result.h) 内部的轻量 `std::variant` 实现，不引入第三方库，调用方 API 不变。
-
-```bash
-# 默认 C++23（std::expected）
-cmake -S . -B build
-
-# 工具链较旧时回退 C++20（内置 variant 版 Result）
-cmake -S . -B build20 -DRELAYUP_CXX_STANDARD=20
-```
-
-更新流程本身没有使用 monadic 链式调用：每一步都有副作用（写 journal、落 staging、日志），
-并且错误需要保留 `stage` 上下文。显式 `if (!step)` 比 `.and_then()` 更容易定位失败阶段和做清理。
+- **C++23 only**：`Result<T>` 直接使用 `std::expected`，不再维护 C++20 回退路径。
+- **macOS + Windows only**：CMake 在其他平台直接报错；暂不支持 Linux。
+- HTTP 传输层：
+  - macOS：`NSURLSession`，系统证书校验；
+  - Windows：`WinHTTP`，系统证书校验；
+  - 默认只允许 HTTPS；`http://` 仅在显式 `allow_insecure_localhost` 且 host 为 localhost/127.0.0.1/[::1] 时放行（仅测试用）。
 
 ---
 
 ## 3. 目录结构
 
 ```
-include/updater/
+include/relayup/
   result.h            Result<T> / ErrorCode / Error
   mini_json.h         极简 JSON（清单与 journal）
   sha256.h            SHA-256、文件哈希、目录树哈希
   journal.h           主程序 ↔ 更新器的交接文件
   verifier.h          验签抽象 + 骨架测试实现
   provider.h          UpdateProvider / FileSystemProvider
+  http.h              HttpTransport / HttpProvider / TlsPolicy
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
 src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
+  http_transport_mac.mm   macOS NSURLSession
+  http_transport_win.cpp  Windows WinHTTP
 app/
   demo_main.cpp       主程序示例：check → stage → handoff
-  updater_main.cpp    更新器入口：ack/lock/wait/self-update/apply
+  relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
 tests/
-  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚
+  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、HTTP 续传
 ```
 
 ---
@@ -139,6 +132,23 @@ if (checked && checked.value().available) {
 - 错误统一映射为 `UpdateErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
 - `manager.state()` 返回 `UpdateState`；非法调用顺序返回 `InvalidState`，`shutdown()` 后返回 `Cancelled`。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
+
+### 5.1 HttpProvider
+
+```cpp
+relayup::HttpProviderOptions http;
+http.manifest_url = "https://example.com/app/manifest.json";
+http.cache_root = "/path/to/cache/http"; // .part / .meta 放这里
+http.tls.require_https = true;
+
+auto provider = std::make_unique<relayup::HttpProvider>(std::move(http));
+relayup::UpdateManager manager(options, std::move(provider), verifier);
+```
+
+- 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
+- 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
+- TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
+- 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)。
 
 ---
 
@@ -248,7 +258,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
-版本比较、单实例锁、目录替换提交、健康检查失败回滚。
+版本比较、单实例锁、目录替换提交、健康检查失败回滚、HTTP 清单解析、206 分块续传、
+416 重置、哈希不匹配、TLS 策略与网络重试。
 
 ### 本地文件源 demo
 
@@ -341,11 +352,10 @@ feed/
 - 替换前后都要 `codesign --verify --deep --strict`，并处理 quarantine / App Translocation。
 - 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
 
-**Linux**
+**Linux（暂不支持）**
 
-- 版本目录 + `current` 符号链接，`rename()` 原子切换；旧进程继续持有旧 inode。
-- AppImage / Flatpak / Snap 有自己的更新机制，要先明确支持哪种分发形态。
-- 系统级安装需要 polkit/pkexec；用户级安装优先。
+- 当前 CMake 在非 macOS/Windows 平台直接 `FATAL_ERROR`。
+- 后续若支持，再按“版本目录 + `current` 符号链接 + 原子 rename”设计。
 
 **所有平台**
 
@@ -367,7 +377,7 @@ feed/
 
 ## 11. 已知限制 / TODO
 
-- **C++20 回退路径没有 monadic 接口**：只统一了 `Result` 的 `ok/value/take/error`；需要 `.and_then()/.transform()` 时请选 C++23 或 `tl::expected`。
+- **HTTP 产物尚未自动解包**：`HttpProvider` 下载单个文件；要替换目录/`.app`，还需要 zip/tar 解包与目录树哈希校验。
 - **验签是占位实现**：`TestSignatureVerifier` 只认 `"test-signature"`，不可用于生产。
 - **journal 未签名**：生产必须加签或限制安装目录白名单。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。

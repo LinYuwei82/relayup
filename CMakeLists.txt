@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(relayup LANGUAGES CXX)
 
-set(RELAYUP_CXX_STANDARD 23 CACHE STRING "C++ standard: 23 (std::expected) or 20 (built-in fallback)")
-set(CMAKE_CXX_STANDARD ${RELAYUP_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -12,22 +11,37 @@ add_library(relayup_core STATIC
   src/journal.cpp
   src/lock.cpp
   src/provider_file.cpp
+  src/http_provider.cpp
   src/applier.cpp
   src/update_manager.cpp
   src/self_update.cpp
 )
 
-if(WIN32)
-  target_sources(relayup_core PRIVATE src/process_win.cpp)
-  target_link_libraries(relayup_core PUBLIC advapi32)
+if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 23)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+  target_sources(relayup_core PRIVATE
+    src/process_posix.cpp
+    src/http_transport_mac.mm
+  )
+  set_source_files_properties(src/http_transport_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+  target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK})
+elseif(WIN32)
+  target_sources(relayup_core PRIVATE
+    src/process_win.cpp
+    src/http_transport_win.cpp
+  )
+  target_link_libraries(relayup_core PUBLIC winhttp)
 else()
-  target_sources(relayup_core PRIVATE src/process_posix.cpp)
+  message(FATAL_ERROR "relayup 目前只支持 macOS 与 Windows")
 endif()
 
 target_include_directories(relayup_core PUBLIC include)
 
-add_executable(relayup_updater app/relayup_main.cpp)
-target_link_libraries(relayup_updater PRIVATE relayup_core)
+add_executable(relayup_app app/relayup_main.cpp)
+target_link_libraries(relayup_app PRIVATE relayup_core)
 
 add_executable(relayup_demo app/demo_main.cpp)
 target_link_libraries(relayup_demo PRIVATE relayup_core)
