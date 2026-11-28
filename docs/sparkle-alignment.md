@@ -10,7 +10,7 @@ Sparkle 的核心不是“下载一个包再替换”，而是“只相信私钥
 | 信任点 | Sparkle 2 | relayup |
 |---|---|---|
 | 信任根 | EdDSA 公钥内置在 app 中 | `Ed25519Verifier` 公钥由宿主编译/注入，不从清单读取 |
-| 清单签名 | appcast 的 EdDSA 签名 | `manifest.json` 的 `signature`，覆盖**原始字节**，不做 JSON 规范化 |
+| 清单签名 | appcast 的 EdDSA 签名 | `manifest.json` 的 `signature_url` 指向 detached 签名文件，覆盖**原始字节**，不做 JSON 规范化 |
 | 产物完整性 | SHA-256 + 签名 | 清单 `artifact.sha256`（归档）+ `artifact.signature`（产物签名） |
 | 解包后校验 | 安装器重新校验 | journal `artifact_sha256` = 解包后目录树哈希，更新器重算后比对 |
 | 传输 | HTTPS + 系统证书 | HTTPS 强制，NSURLSession / WinHTTP 系统证书校验，不 pin（见 [http-provider.md](http-provider.md) §5.1） |
@@ -26,11 +26,14 @@ Sparkle 的核心不是“下载一个包再替换”，而是“只相信私钥
 Sparkle 的安装器不信任 driver 传来的路径和状态。relayup 的更新器同样只信 journal 里的绝对路径，
 并在动手前重新验证：
 
-1. 重新读取 journal，拒绝 `install_root` 为空、非绝对路径或文件系统根目录。
+1. 重新读取 journal，拒绝 `install_root` 为空、非绝对路径或文件系统根目录；
+   并校验 `ApplyOptions::expected_install_root`（来自更新器命令行 `--install-root`），不一致直接拒绝。
 2. 确认 `staging_root/payload` 是目录，并重新计算目录树 SHA-256，必须等于 journal 的 `artifact_sha256`。
 3. 归档解包在下载阶段完成，解包前拒绝绝对路径、盘符、`..`，解包后拒绝符号链接和特殊文件。
 4. 备份 `install_root` → 用 payload 替换 → 重启主程序 → 等健康文件。
 5. 任一步失败或健康检查超时：删除新目录、恢复备份、`state=rolled_back`。
+6. 重启后如果发现 journal 停在 `applying/applied`，自动补做换入/启动/健康检查/回滚；
+   `committed` 重复执行幂等，并顺带按 `keep_backups` 清理旧备份。
 
 这与 Sparkle “driver 只负责下载和校验，installer 重新确认后再替换”的分层一致：
 **下载层给出的哈希只是提示，安装层必须自己重算。**
@@ -61,10 +64,14 @@ relayup 把“等主程序退出”也放进契约：`--wait-pid` 保证更新�
 
 1. **安装后代码签名校验**：macOS 应 `codesign --verify --deep --strict`，Windows 应校验 Authenticode；
    当前只校验哈希与 Ed25519 签名。
-2. **journal 未签名**：更新器会重算 payload 哈希，但 journal 仍由本地主程序写入；生产需加签或限制安装目录白名单。
+2. **journal 未签名**：更新器会重算 payload 哈希，并用 `--install-root` 白名单约束写入位置；
+   若威胁模型要求防止本地篡改 journal 的其他字段，仍需给 journal 加签。
 3. **无 delta**：大版本更新流量高于 Sparkle。
 4. **无渠道/灰度/最低 OS**：清单里没有 channel、minimum system version 等策略字段。
 5. **无安装器 UI/授权提升**：需要管理员权限时如何提权尚未实现。
+
+已在本次迭代闭合的缺口：更新器自更新改为 Ed25519 验签（缺失公钥即跳过）、
+install_root 白名单、崩溃恢复与提交幂等、备份自动清理。
 
 ## 6. 结论
 

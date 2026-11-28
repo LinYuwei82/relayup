@@ -3,9 +3,10 @@
 一个**进程隔离**的更新框架骨架：主程序只负责“检查 → 下载 → 校验 → 写 journal → 拉起更新器 → 退出”，
 更新器独立运行，负责“等主程序退出 → 备份 → 替换 → 健康检查 → 提交/回滚 → 重启”。
 
-> 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过。
+> 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过，并由 GitHub Actions 在 `macos-latest` / `windows-latest` 上持续构建与跑测（`.github/workflows/ci.yml`）。
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
+> 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。
 
 ---
 
@@ -45,13 +46,14 @@ include/relayup/
   mini_json.h         极简 JSON（清单与 journal）
   sha256.h            SHA-256、文件哈希、目录树哈希
   journal.h           主程序 ↔ 更新器的交接文件
-  verifier.h          Ed25519 / 拒绝 / 测试验签实现
+  verifier.h          Ed25519 / 拒绝验签实现
+  signer.h            Ed25519 密钥生成与签名
   provider.h          UpdateProvider / FileSystemProvider
   http.h              HttpTransport / HttpProvider / TlsPolicy
   archive.h           zip/tar 解包与路径校验
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
-  applier.h           备份/替换/健康检查/回滚
+  applier.h           备份/替换/健康检查/回滚/崩溃恢复
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
 src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
@@ -60,8 +62,12 @@ src/                  对应实现；process_posix.cpp / process_win.cpp 按平�
 app/
   demo_main.cpp       主程序示例：check → stage → handoff
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
+  sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
 tests/
-  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、HTTP 续传
+  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、崩溃恢复、
+                      Ed25519、detached 签名、自更新、HTTP 续传、TLS
+.github/workflows/
+  ci.yml              macOS + Windows 构建与 ctest
 ```
 
 ---
@@ -71,7 +77,7 @@ tests/
 | 角色 | 职责 | 约束 |
 |---|---|---|
 | 主程序 + `UpdateManager` | 拉清单、验签、下载、校验、写 journal、启动更新器 | 不碰安装目录里正在运行的文件 |
-| 更新器 `relayup_updater` | 等主程序退出、复核、备份、替换、健康检查、回滚、重启 | 独立可执行文件，放在安装目录之外 |
+| 更新器 `relayup_app` | 等主程序退出、复核、备份、替换、健康检查、回滚、重启 | 独立可执行文件，放在安装目录之外 |
 | 清单 / 产物 | 版本、build、URL、size、SHA256、签名 | 公钥编译进二进制，不从清单动态获取 |
 
 ```
@@ -102,7 +108,7 @@ relayup::UpdateOptions options;
 options.product = "myapp";
 options.work_root = "/path/to/cache";
 options.install_root = "/Applications/MyApp.app";
-options.updater_exe = "/path/to/relayup_updater";
+options.updater_exe = "/path/to/relayup_app";
 options.relaunch_exe = "Contents/MacOS/MyApp";
 options.health_file = "update-health";
 
@@ -143,12 +149,15 @@ relayup::HttpProviderOptions http;
 http.manifest_url = "https://example.com/app/manifest.json";
 http.cache_root = "/path/to/cache/http"; // .part / .meta 放这里
 http.tls.require_https = true;
+// 清单、签名、产物请求都会带上这些头（例如私有源鉴权）
+http.extra_headers = {{"Authorization", "Bearer <token>"}};
 
 auto provider = std::make_unique<relayup::HttpProvider>(std::move(http));
 relayup::UpdateManager manager(options, std::move(provider), verifier);
 ```
 
 - 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
+- 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
 - 归档产物：清单里 `"archive": true`（或 `"kind": "archive"`）时，下载完成后解包到 `staging_root/payload`；解包前校验条目，拒绝绝对路径、盘符、`..`，解包后拒绝符号链接。
 - 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希，`archive_sha256` 保留归档哈希。
@@ -170,7 +179,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 ### 6.2 完整时序
 
 1. **旧更新器启动**：解析参数 → 读 journal 并校验 → 如果发现 abort 文件直接退出 → 写 ack（仅新更新器）→ 获取单实例锁 → 等主程序退出。
-2. **检查自更新**：读取 `--updater-manifest`，对**清单原始字节**验签；比较更新器 `build`，不高于当前则跳过。
+2. **检查自更新**：读取 `--updater-manifest`，用 `--public-key` 对**清单原始字节**验签；缺少公钥或验签失败时记录日志并跳过自更新；比较更新器 `build`，不高于当前则跳过。
 3. **落下新更新器**：复制到 `work/relayup-<ver>/`，校验 size、SHA-256、产物签名，POSIX 下 `chmod 0755`。
 4. **交接**：旧更新器用 `spawn_detached` 启动新更新器，参数包含：
    ```
@@ -178,11 +187,13 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
    --wait-pid <主程序或旧更新器 pid>
    --work <work>
    --lock <work>/apply.lock
+   --install-root <受信安装目录>
    --ack <ack 文件>
    --abort <abort 文件>
    --no-self-update
    ```
-   旧更新器持有 `apply.lock`，等待 ack 最多 10 秒。
+   旧更新器持有 `apply.lock`，等待 ack 最多 10 秒。`--install-root` 继续传递给新更新器，
+   保证自更新后仍然只写受信目录。
 5. **新更新器启动**：
    - 先读 journal 并校验；失败则不写 ack，旧更新器会超时继续。
    - 检查 abort 文件；存在则退出。
@@ -234,18 +245,21 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 
 骨架已经做了：
 
-- 清单原始字节验签（`UpdateManager::check`）。
+- 清单原始字节验签（`UpdateManager::check`），支持 `signature_url` 指向的 detached 签名资源。
+- 更新器自更新同样用 Ed25519 验签；没有 `--public-key` 时拒绝自更新，绝不回退到“测试签名”。
 - 产物 SHA-256 / 目录树哈希复核（主程序一次，更新器再算一次）。
 - 产物签名复核（`download_and_stage`，签名覆盖哈希）。
 - 更新包内拒绝符号链接（`copy_tree` / `sha256_tree`）。
 - `artifact.url` 必须是安全的相对路径（拒绝绝对路径、盘符和 `..`），SHA-256 必须是 64 位小写十六进制。
 - 更新器只接受 journal 路径，自己重新校验 payload。
-- 安装目录必须是绝对路径且不能是根目录。
+- 安装目录必须是绝对路径且不能是根目录；更新器还要求 `--install-root` 与 journal 一致，拒绝把更新写到任意目录。
+- 崩溃恢复：`applying/applied` 会自动补做替换/启动/健康检查/回滚；`committed` 重复执行幂等。
+- 备份清理：`ApplyOptions::keep_backups` 默认保留 1 份，按修改时间清理旧备份。
 
-生产必须补：
+生产仍须补：
 
-1. 清单与产物都用 Ed25519 验签；公钥编译进二进制；预留密钥轮换。
-2. 给 journal 增加签名，或把 `install_root` 限制在更新器编译期允许的目录内。
+1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
+2. journal 本身仍未签名；已用 `expected_install_root` 白名单限制影响范围，进一步可给 journal 加签。
 3. 防降级：本地记录已见最高 `build`，拒绝更低版本。
 4. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
 5. 更新器自身验签（Windows Authenticode / macOS codesign）。
@@ -263,8 +277,43 @@ ctest --test-dir build --output-on-failure
 ```
 
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
-版本比较、单实例锁、目录替换提交、健康检查失败回滚、HTTP 清单解析、206 分块续传、
-416 重置、哈希不匹配、TLS 策略与网络重试。
+版本比较、单实例锁、目录替换提交、健康检查失败回滚、崩溃恢复（applying/applied/committed）、
+备份清理策略、Ed25519 验签与签名、detached 清单签名、更新器自更新验签、
+HTTP 清单解析、附加请求头、206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试。
+
+### 发布端签名流程
+
+发布清单使用 detached 签名：`manifest.json` 里写 `"signature_url": "manifest.sig"`，
+签名文件是 base64(Ed25519(manifest 原始字节))。客户端把公钥编译/配置进程序，绝不从清单读取。
+
+```bash
+# 1. 生成密钥（secret 只留在发布机）
+./build/relayup_sign keygen --out release-key
+
+# 2. 写清单（artifact.sha256 是产物哈希；目录产物为目录树哈希）
+#    注意：签名覆盖的是文件的完整原始字节，签完不要再改一个空格或换行
+./build/relayup_sign sign --key release-key.secret \
+  --input feed/manifest.json --output feed/manifest.sig
+
+# 3. 本地自检
+./build/relayup_sign verify --public-key "$(cat release-key.public)" \
+  --input feed/manifest.json --signature feed/manifest.sig
+```
+
+清单示例：
+
+```json
+{
+  "version": "1.1.0",
+  "build": 31,
+  "signature_url": "manifest.sig",
+  "artifact": {
+    "url": "payload",
+    "size": 0,
+    "sha256": "<payload 目录树哈希>"
+  }
+}
+```
 
 ### 本地文件源 demo
 
@@ -273,23 +322,8 @@ ctest --test-dir build --output-on-failure
 ```
 feed/
   manifest.json
+  manifest.sig        # detached 签名
   payload/            # 目录产物，会变成 install_root
-```
-
-`manifest.json` 示例（`signature` 是对清单原始字节的 Ed25519 base64 签名）：
-
-```json
-{
-  "version": "1.1.0",
-  "build": 31,
-  "signature": "test-signature",
-  "artifact": {
-    "url": "payload",
-    "size": 0,
-    "sha256": "<payload 目录树哈希>",
-    "signature": "test-signature"
-  }
-}
 ```
 
 运行：
@@ -299,7 +333,7 @@ feed/
   --source /path/to/feed \
   --install /path/to/install \
   --work /path/to/work \
-  --updater ./build/relayup_updater \
+  --updater ./build/relayup_app \
   --current-version 1.0.33 --current-build 30 \
   --relaunch MyApp --apply
 ```
@@ -309,33 +343,35 @@ feed/
 ### 自更新 demo
 
 ```bash
-./build/relayup_updater \
+./build/relayup_app \
   --apply /path/to/work/journal.json \
   --work /path/to/work \
   --lock /path/to/work/apply.lock \
+  --install-root /path/to/install \
   --updater-manifest /path/to/updater-update/manifest.json \
+  --public-key "$(cat release-key.public)" \
   --current-updater-version 1.0.0 \
   --current-updater-build 1
 ```
 
-更新器清单格式：
+更新器清单格式（同样使用 detached 签名）：
 
 ```json
 {
   "version": "2.0.0",
   "build": 2,
-  "signature": "test-signature",
+  "signature_url": "manifest.sig",
   "artifact": {
-    "url": "relayup_updater",
+    "url": "relayup_app",
     "size": 123456,
-    "sha256": "<更新器文件 SHA-256>",
-    "signature": "test-signature"
+    "sha256": "<更新器文件 SHA-256>"
   }
 }
 ```
 
-`--updater-manifest` 旁边的 `relayup_updater` 就是新更新器二进制。旧更新器会把它复制到
-`work/relayup-2.0.0/`，交接成功后由新更新器继续执行同一个 journal。
+`--updater-manifest` 旁边按文件名放置新更新器二进制，并为清单生成 `manifest.sig`。
+缺少 `--public-key` 或验签失败时，旧更新器会记录日志并**跳过自更新**，继续用自身逻辑更新主程序。
+旧更新器会把新二进制复制到 `work/relayup-2.0.0/`，交接成功后由新更新器继续执行同一个 journal。
 
 ---
 
@@ -390,15 +426,15 @@ feed/
 
 - **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`；已做条目路径预检，但仍建议后续替换为受控解包库。
 - **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
-- **journal 未签名**：更新器会重新校验 payload 的目录树哈希，但 journal 本身仍由本地主程序写入；生产建议加签或限制安装目录白名单。
+- **journal 未签名**：更新器会重新校验 payload 的目录树哈希，并校验 `--install-root` 白名单，但 journal 本身仍由本地主程序写入；生产建议再加签。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
-- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke，以及独立更新器的真实替换/健康检查端到端流程；尚未覆盖安装目录权限、杀毒软件锁文件、更新器自更新交接和 Authenticode。
+- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；尚未覆盖安装目录权限、杀毒软件锁文件、自更新跨进程真实交接和 Authenticode。
 - **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
 - **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
-- **备份未自动清理**：提交后保留 backup，需要单独的清理策略。
+- **备份保留策略是本地静态配置**：`ApplyOptions::keep_backups` 按 mtime 保留最近 N 份，不做时间窗口/容量配额。
 
 ---
 

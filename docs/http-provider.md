@@ -58,7 +58,20 @@ struct HttpResponse {
 2. `GET` 到内存（`output_path` 为空）。
 3. 复检 `final_url` 的 scheme。
 4. 非 `200`：可重试状态码（408/425/429/5xx）按 `max_attempts` 退避重试。
-5. `200`：把原始字节交给 `parse_manifest()`；验签由 `UpdateManager` 完成。
+5. `200`：把原始字节交给 `parse_manifest()`。
+6. 若清单含 `signature_url`：按相对 URL 解析并再次校验 scheme，拉取签名资源，
+   去掉首尾空白后写入 `ManifestBundle::info.signature`；签名文件缺失或为空直接报错。
+7. 验签由 `UpdateManager` 完成，签名覆盖的是清单的原始字节。
+
+`HttpProviderOptions::extra_headers` 会附加到上述所有请求（清单、签名、产物）。
+常见的私有源鉴权直接放在这里，例如：
+
+```cpp
+http.extra_headers = {{"Authorization", "Bearer <token>"}};
+```
+
+发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
+→ 生成 `manifest.sig`，清单内写 `"signature_url": "manifest.sig"`。
 
 ## 4. 产物下载与断点续传
 
@@ -182,5 +195,5 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   - 解包后拒绝符号链接和特殊文件；
   - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
 - journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
-- 未实现：HTTP 认证头、代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优、多 CDN 故障转移。
+- 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优、多 CDN 故障转移；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。

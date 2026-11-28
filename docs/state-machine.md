@@ -145,21 +145,23 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 
 ### 2.2 状态表
 
-| state | 含义 | 写入时机 | 崩溃后的处理建议 |
+| state | 含义 | 写入时机 | 再次进入 `apply_journal` 时的处理 |
 |---|---|---|---|
-| `prepared` | journal 已写，更新器尚未开始替换 | 主程序 `download_and_stage()` 末尾 | 删除 staging，重新检查/下载 |
-| `applying` | 已拿锁，可能已把旧目录改名为 backup | 替换前 | 若 `install_root` 不存在且 backup 存在 → 恢复 backup；否则人工检查 |
-| `applied` | 新目录已就位，新程序已启动，等健康标记 | 替换后、重启前 | 视为 pending：可回滚或等待健康检查结果 |
-| `committed` | 新程序健康检查通过 | 健康标记出现后 | 保留 backup，按策略清理 |
-| `rolled_back` | 旧目录已恢复，旧程序已重启 | 回滚完成后 | 可重新尝试更新 |
+| `prepared` | journal 已写，更新器尚未开始替换 | 主程序 `download_and_stage()` 末尾 | 常规流程：校验 payload → 备份 → 替换 |
+| `applying` | 已拿锁，可能已把旧目录改名为 backup | 替换前（含最终 backup 路径） | 若 `install_root` 不存在且 backup+payload 存在 → 换入后再启动；若 backup 存在 → 补做启动/健康检查；若 backup 不存在 → 视为尚未开始，走常规流程 |
+| `applied` | 新目录已就位，尚未确认健康 | 替换后、重启前 | 删除可能残留的健康文件，重新启动并等健康检查；失败自动回滚 |
+| `committed` | 新程序健康检查通过 | 健康标记出现后 | **幂等**：不碰安装目录，只按 `keep_backups` 清理旧备份 |
+| `rolled_back` | 旧目录已恢复，旧程序已重启 | 回滚完成后 | 可作为新的更新起点重新尝试 |
 | `rollback_blocked` | 回滚时新目录被占用/删除失败 | 回滚失败时 | **需要人工处理**，不要自动重试 |
 
 ### 2.3 当前实现的边界
 
-- 骨架会写这些状态，但**没有**在启动时自动读取 `applying/applied` 做崩溃恢复。
-  生产环境需要一个 supervisor/bootstrapper，或在新更新器启动时先执行恢复矩阵。
+- 更新器每次启动都会读取 journal；`applying/applied` 自动执行上面的恢复矩阵，`committed` 幂等返回。
+- 崩溃恢复会把 `journal.backup_root` 作为唯一可信的备份路径：常规流程在备份目录重名时会把最终路径写回 journal。
+- 恢复时先删除可能残留的 `health_file`，避免把旧版本写的健康标记误当成新版本成功。
 - `rollback_blocked` 只记录状态，不提供自动解锁；需要用户退出占用进程后手工恢复。
-- `committed` 之后 backup 不自动删除，需要单独的清理策略（保留上一版 / N 天 / 立即删）。
+- 提交后按 `ApplyOptions::keep_backups` 清理备份（默认 1；`<0` 全留；`0` 全删），按修改时间保留最近 N 份。
+- 恢复路径同样受 `ApplyOptions::expected_install_root` 约束，不匹配直接拒绝。
 
 ---
 
@@ -200,9 +202,9 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 ### 3.3 交接时序
 
 1. 旧更新器读 journal、拿锁、等主程序退出。
-2. 检查更新器清单：**先对原始字节验签**，再比较 `build`。
+2. 检查更新器清单：**先对原始字节做 Ed25519 验签**（`--public-key` 缺失或验签失败则跳过自更新），再比较 `build`。
 3. 新更新器落到 `work/relayup-<ver>/`，校验 size、SHA-256、产物签名。
-4. 旧更新器启动新更新器，参数带同一个 journal、`--wait-pid`、`--lock`、`--ack`、`--abort`、`--no-self-update`。
+4. 旧更新器启动新更新器，参数带同一个 journal、`--wait-pid`、`--lock`、`--install-root`、`--ack`、`--abort`、`--no-self-update`。
 5. 新更新器启动顺序：读 journal → 查 abort → 写 ack → 等锁（30s）→ 再查 abort → 等旧进程退出 → apply。
 6. 旧更新器收到 ack → 退出并释放锁；新更新器接手。
 7. 旧更新器等不到 ack → 写 abort → 继续用旧逻辑更新；新更新器拿不到锁或看到 abort 后退出。
@@ -252,6 +254,6 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 ## 6. 后续可增强
 
 - 增加状态变化回调/事件，便于 UI 展示 `Checking/Staging/HandingOff`。
-- 更新器启动时读取 journal 的 `applying/applied`，自动执行崩溃恢复矩阵。
 - 把 `rollback_blocked` 的恢复流程做成独立工具/命令。
-- 给 journal 增加签名，防止安装目录等字段被本地篡改。
+- 给 journal 增加签名，进一步缩小本地篡改面。
+- 备份清理支持按时间窗口/容量配额，而不只是份数。
