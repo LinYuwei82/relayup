@@ -1,11 +1,13 @@
 #include "relayup/applier.h"
 #include "relayup/archive.h"
+#include "relayup/base64.h"
 #include "relayup/http.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
+#include "relayup/signer.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
@@ -696,6 +698,47 @@ void test_ed25519()
     CHECK(!bad_key.ok());
 }
 
+void test_ed25519_signing()
+{
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (!key.ok())
+        return;
+
+    auto signature = relayup::ed25519_sign(key.value(), "hello relayup");
+    CHECK(signature.ok());
+    if (!signature.ok())
+        return;
+
+    auto verifier = relayup::Ed25519Verifier::from_base64(key.value().public_key_base64());
+    CHECK(verifier.ok());
+    if (verifier.ok()) {
+        CHECK(verifier.value().verify("hello relayup", signature.value()).ok());
+        CHECK(!verifier.value().verify("hello relayup!", signature.value()).ok());
+    }
+
+    // 私钥可还原出同一公钥；Ed25519 是确定性签名，结果必须完全一致。
+    auto restored =
+        relayup::ed25519_keypair_from_secret_base64(key.value().secret_key_base64());
+    CHECK(restored.ok());
+    if (restored.ok()) {
+        CHECK(restored.value().public_key_base64() == key.value().public_key_base64());
+        auto again = relayup::ed25519_sign(restored.value(), "hello relayup");
+        CHECK(again.ok());
+        CHECK(again.ok() && again.value() == signature.value());
+    }
+
+    auto encoded = relayup::base64_encode("relayup");
+    CHECK(encoded.ok());
+    if (encoded.ok()) {
+        CHECK(encoded.value() == "cmVsYXl1cA==");
+        auto decoded = relayup::base64_decode(encoded.value());
+        CHECK(decoded.ok());
+        CHECK(decoded.ok() &&
+              std::string(decoded.value().begin(), decoded.value().end()) == "relayup");
+    }
+}
+
 void test_archive_extraction()
 {
     const auto root = make_temp("archive");
@@ -1122,6 +1165,7 @@ int main()
         test_journal();
         test_version_compare();
         test_ed25519();
+        test_ed25519_signing();
         test_lock();
         test_apply_commit();
         test_apply_rollback();

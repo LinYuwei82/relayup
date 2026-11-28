@@ -12,8 +12,11 @@ endif()
 
 add_library(relayup_core STATIC
   src/mini_json.cpp
+  src/base64.cpp
   src/sha256.cpp
   src/verifier.cpp
+  src/signer.cpp
+  src/random.cpp
   third_party/tweetnacl/tweetnacl.c
   src/journal.cpp
   src/lock.cpp
@@ -41,7 +44,7 @@ elseif(WIN32)
     src/process_win.cpp
     src/http_transport_win.cpp
   )
-  target_link_libraries(relayup_core PUBLIC winhttp)
+  target_link_libraries(relayup_core PUBLIC winhttp bcrypt)
 else()
   message(FATAL_ERROR "relayup 目前只支持 macOS 与 Windows")
 endif()
@@ -53,6 +56,9 @@ target_link_libraries(relayup_app PRIVATE relayup_core)
 
 add_executable(relayup_demo app/demo_main.cpp)
 target_link_libraries(relayup_demo PRIVATE relayup_core)
+
+add_executable(relayup_sign app/sign_main.cpp)
+target_link_libraries(relayup_sign PRIVATE relayup_core)
 
 enable_testing()
 add_executable(relayup_tests tests/test_main.cpp)
