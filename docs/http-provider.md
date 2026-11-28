@@ -133,7 +133,15 @@ If-Range: <ETag 或 Last-Modified>
 - 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
-- 尚未实现 SPKI pinning；如果要做，应在 `HttpTransport` 的证书回调里比较 SPKI SHA-256，而不是在 `HttpProvider` 里做。
+
+### 5.1 SPKI pinning 决策：暂不实现
+
+当前版本**不做**证书 / SPKI pinning，明确依赖系统信任库 + Ed25519 签名：
+
+- 证书 pin 会与证书轮换、CDN 多域名、应急换证冲突；一旦 pin 失效，更新通道整体不可用，且旧版本无法自行恢复。
+- 真正的信任根是清单签名与 payload 哈希：即使 TLS 被绕过，没有私钥也签不出合法清单。
+- Sparkle 默认同样只依赖系统证书校验，不内置 pin。
+- 重新评估的条件：更新通道成为定向攻击目标，且已具备双 pin / 备用 pin 的轮换运维能力。届时在 `HttpTransport` 的证书回调里比较 SPKI SHA-256，不在 `HttpProvider` 做。
 
 ## 6. 平台实现
 
@@ -171,6 +179,5 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   - 解包后拒绝符号链接和特殊文件；
   - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
 - journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
-- 未实现：HTTP 认证头、代理配置、SPKI pinning、HTTP/2 调优、多 CDN 故障转移。
-- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
+- 未实现：HTTP 认证头、代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优、多 CDN 故障转移。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke；真实 HTTPS/CDN 与代理环境仍需目标机验证。
