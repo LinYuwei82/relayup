@@ -24,6 +24,7 @@ struct Args {
     std::filesystem::path ack;
     std::filesystem::path abort;
     std::filesystem::path updater_manifest;
+    std::string public_key;
     std::string current_updater_version;
     int current_updater_build = 0;
     std::optional<std::uint64_t> wait_pid;
@@ -79,6 +80,9 @@ Args parse_args(int argc, char **argv, bool &ok)
             if (!next(value))
                 return args;
             args.updater_manifest = value;
+        } else if (flag == "--public-key") {
+            if (!next(args.public_key))
+                return args;
         } else if (flag == "--current-updater-version") {
             if (!next(args.current_updater_version))
                 return args;
@@ -115,7 +119,8 @@ int main(int argc, char **argv)
     if (!ok) {
         std::cerr << "usage: relayup_updater --apply <journal> [--wait-pid <pid>] "
                      "[--work <dir>] [--lock <dir>] [--ack <file>] [--abort <file>] "
-                     "[--updater-manifest <file>] [--current-updater-version <ver>] "
+                     "[--updater-manifest <file>] [--public-key <base64>] "
+                     "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update]\n";
         return 2;
     }
@@ -167,27 +172,43 @@ int main(int argc, char **argv)
     }
 
     if (!args.no_self_update && !args.updater_manifest.empty()) {
-        auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
-        relayup::SelfUpdater self(args.work, verifier);
-        auto release = self.check(args.updater_manifest, args.current_updater_build);
-        if (!release) {
-            append_log(args.work, "self-update check failed: " + release.error().message);
-        } else if (release.value()) {
-            append_log(args.work, "updater self-update available: " +
-                                      release.value()->version);
-            auto staged = self.stage(*release.value());
-            if (!staged) {
-                append_log(args.work, "self-update stage failed: " + staged.error().message);
+        // 自更新必须用编译期/部署时固定的 Ed25519 公钥验签；没有公钥就不升级更新器。
+        if (args.public_key.empty()) {
+            append_log(args.work,
+                       "self-update skipped: missing --public-key (never trust unsigned)");
+        } else {
+            auto parsed_key = relayup::Ed25519Verifier::from_base64(args.public_key);
+            if (!parsed_key) {
+                append_log(args.work, "self-update skipped: invalid public key: " +
+                                          parsed_key.error().message);
             } else {
-                const std::uint64_t parent =
-                    args.wait_pid.value_or(relayup::current_pid());
-                auto handed = self.handoff(staged.value(), args.journal, args.lock, parent,
-                                           std::chrono::seconds{10});
-                if (handed && handed.value()) {
-                    append_log(args.work, "new updater ready; old updater exits");
-                    return 0;
+                auto verifier =
+                    std::make_shared<relayup::Ed25519Verifier>(parsed_key.take());
+                relayup::SelfUpdater self(args.work, verifier);
+                auto release = self.check(args.updater_manifest, args.current_updater_build);
+                if (!release) {
+                    append_log(args.work,
+                               "self-update check failed: " + release.error().message);
+                } else if (release.value()) {
+                    append_log(args.work, "updater self-update available: " +
+                                              release.value()->version);
+                    auto staged = self.stage(*release.value());
+                    if (!staged) {
+                        append_log(args.work,
+                                   "self-update stage failed: " + staged.error().message);
+                    } else {
+                        const std::uint64_t parent =
+                            args.wait_pid.value_or(relayup::current_pid());
+                        auto handed = self.handoff(staged.value(), args.journal, args.lock,
+                                                   parent, std::chrono::seconds{10});
+                        if (handed && handed.value()) {
+                            append_log(args.work, "new updater ready; old updater exits");
+                            return 0;
+                        }
+                        append_log(args.work,
+                                   "self-update handoff failed; continue with old updater");
+                    }
                 }
-                append_log(args.work, "self-update handoff failed; continue with old updater");
             }
         }
     }

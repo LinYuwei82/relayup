@@ -44,15 +44,4 @@ public:
     }
 };
 
-// 仅用于骨架 demo / 单测。签名固定为 "test-signature"。
-class TestSignatureVerifier final : public SignatureVerifier {
-public:
-    Result<void> verify(std::string_view, std::string_view signature) const override
-    {
-        if (signature == "test-signature")
-            return {};
-        return make_error(ErrorCode::SignatureInvalid, "测试验签失败", "verify");
-    }
-};
-
 } // namespace relayup

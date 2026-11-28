@@ -6,6 +6,7 @@
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
 #include "relayup/process.h"
+#include "relayup/self_update.h"
 #include "relayup/sha256.h"
 #include "relayup/signer.h"
 #include "relayup/update_manager.h"
@@ -301,6 +302,18 @@ bool generate_self_signed_certificate(const std::filesystem::path &openssl,
            WEXITSTATUS(status) == 0;
 #endif
 }
+
+// 仅用于状态机等与签名无关的单测；生产路径一律使用 Ed25519Verifier。
+class TestSignatureVerifier final : public relayup::SignatureVerifier {
+public:
+    relayup::Result<void> verify(std::string_view, std::string_view signature) const override
+    {
+        if (signature == "test-signature")
+            return {};
+        return relayup::make_error(relayup::ErrorCode::SignatureInvalid, "测试验签失败",
+                                   "verify");
+    }
+};
 
 class FakeHttpTransport final : public relayup::HttpTransport {
 public:
@@ -614,7 +627,7 @@ void test_manager_state_machine()
     options.relaunch_exe = options.updater_exe.string();
     options.health_file = "update-health";
 
-    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    auto verifier = std::make_shared<TestSignatureVerifier>();
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
                                    verifier);
@@ -849,7 +862,7 @@ void test_manager_archive_journal()
     options.relaunch_exe = options.updater_exe.string();
     options.health_file = "health";
 
-    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    auto verifier = std::make_shared<TestSignatureVerifier>();
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(source_root),
                                    verifier);
@@ -1248,6 +1261,73 @@ void test_self_signed_certificate_rejected()
     std::filesystem::remove_all(root, ec);
 }
 
+void test_self_update_ed25519()
+{
+    const auto root = make_temp("self-update-ed25519");
+    const auto work = root / "work";
+    const auto feed = root / "feed";
+    std::filesystem::create_directories(work);
+
+    const std::string artifact_bytes = "new-updater-binary";
+    write_text(feed / "relayup-1.2.0", artifact_bytes);
+
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (!key.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.2.0","build":5,"signature_url":"manifest.sig","artifact":{)"
+        R"("url":"relayup-1.2.0","size":)" + std::to_string(artifact_bytes.size()) +
+        R"(,"sha256":")" + relayup::sha256_hex(artifact_bytes) + R"("}})";
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value() + "\n");
+
+    auto verifier = std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
+    relayup::SelfUpdater self(work, verifier);
+
+    auto release = self.check(feed / "manifest.json", 4);
+    CHECK(release.ok());
+    CHECK(release.ok() && release.value().has_value());
+    if (!release.ok() || !release.value()) {
+        remove_tree(root);
+        return;
+    }
+
+    auto staged = self.stage(*release.value());
+    CHECK(staged.ok());
+    CHECK(staged.ok() && std::filesystem::exists(staged.value()));
+
+    // 已是最新版本：不返回升级。
+    auto up_to_date = self.check(feed / "manifest.json", 5);
+    CHECK(up_to_date.ok());
+    CHECK(up_to_date.ok() && !up_to_date.value().has_value());
+
+    // 篡改清单但保留旧签名：必须验签失败。
+    write_text(feed / "manifest.json", manifest + " ");
+    auto tampered = self.check(feed / "manifest.json", 4);
+    CHECK(!tampered.ok());
+    CHECK(!tampered.ok() && tampered.error().code == relayup::ErrorCode::SignatureInvalid);
+
+    // 篡改产物：stage 阶段必须哈希校验失败。
+    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "relayup-1.2.0", "tampered-binary");
+    auto tampered_stage = self.stage(*release.value());
+    CHECK(!tampered_stage.ok());
+    CHECK(!tampered_stage.ok() &&
+          tampered_stage.error().code == relayup::ErrorCode::HashMismatch);
+
+    remove_tree(root);
+}
+
 } // namespace
 
 int main()
@@ -1260,6 +1340,7 @@ int main()
         test_ed25519();
         test_ed25519_signing();
         test_manifest_detached_signature();
+        test_self_update_ed25519();
         test_lock();
         test_apply_commit();
         test_apply_rollback();
