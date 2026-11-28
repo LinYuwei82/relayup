@@ -156,7 +156,7 @@ If-Range: <ETag 或 Last-Modified>
 | 维度 | Sparkle 2 | relayup |
 |---|---|---|
 | 清单 | appcast（XML） | `manifest.json`（JSON） |
-| 签名 | EdDSA（Ed25519） | 预留 `SignatureVerifier`，生产替换为 Ed25519 |
+| 签名 | EdDSA（Ed25519） | `Ed25519Verifier`（TweetNaCl），签名覆盖原始字节 |
 | 传输 | URLSession | `HttpTransport`（NSURLSession / WinHTTP） |
 | 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
 | 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |

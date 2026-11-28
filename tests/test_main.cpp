@@ -7,6 +7,7 @@
 #include "relayup/process.h"
 #include "relayup/sha256.h"
 #include "relayup/update_manager.h"
+#include "relayup/verifier.h"
 
 #include <algorithm>
 #include <charconv>
@@ -483,6 +484,29 @@ void test_manager_state_machine()
     std::filesystem::remove_all(root);
 }
 
+void test_ed25519()
+{
+    // RFC 8032 test vector 1（空消息）。
+    constexpr std::string_view public_key =
+        "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+    constexpr std::string_view signature =
+        "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==";
+
+    auto verifier = relayup::Ed25519Verifier::from_base64(public_key);
+    CHECK(verifier.ok());
+    if (verifier.ok()) {
+        auto valid = verifier.value().verify("", signature);
+        CHECK(valid.ok());
+        auto tampered = verifier.value().verify("x", signature);
+        CHECK(!tampered.ok());
+        CHECK(!tampered.ok() &&
+              tampered.error().code == relayup::ErrorCode::SignatureInvalid);
+    }
+
+    auto bad_key = relayup::Ed25519Verifier::from_base64("dG9vLXNob3J0");
+    CHECK(!bad_key.ok());
+}
+
 void test_archive_extraction()
 {
     const auto root = make_temp("archive");
@@ -771,6 +795,7 @@ int main()
         test_json();
         test_journal();
         test_version_compare();
+        test_ed25519();
         test_lock();
         test_apply_commit();
         test_apply_rollback();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(relayup LANGUAGES CXX)
+project(relayup LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,6 +13,8 @@ endif()
 add_library(relayup_core STATIC
   src/mini_json.cpp
   src/sha256.cpp
+  src/verifier.cpp
+  third_party/tweetnacl/tweetnacl.c
   src/journal.cpp
   src/lock.cpp
   src/provider_file.cpp
@@ -44,7 +46,7 @@ else()
   message(FATAL_ERROR "relayup 目前只支持 macOS 与 Windows")
 endif()
 
-target_include_directories(relayup_core PUBLIC include)
+target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweetnacl)
 
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)

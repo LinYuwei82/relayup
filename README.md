@@ -21,7 +21,6 @@
 
 **非目标（留给后续版本）**
 
-- 真实 Ed25519 验签（骨架只有 `TestSignatureVerifier`）。
 - 增量更新、多 CDN、灰度。
 - macOS 包签名/公证、Windows Authenticode。
 
@@ -46,7 +45,7 @@ include/relayup/
   mini_json.h         极简 JSON（清单与 journal）
   sha256.h            SHA-256、文件哈希、目录树哈希
   journal.h           主程序 ↔ 更新器的交接文件
-  verifier.h          验签抽象 + 骨架测试实现
+  verifier.h          Ed25519 / 拒绝 / 测试验签实现
   provider.h          UpdateProvider / FileSystemProvider
   http.h              HttpTransport / HttpProvider / TlsPolicy
   archive.h           zip/tar 解包与路径校验
@@ -107,10 +106,14 @@ options.updater_exe = "/path/to/relayup_updater";
 options.relaunch_exe = "Contents/MacOS/MyApp";
 options.health_file = "update-health";
 
+// 公钥编译进客户端，绝不从清单动态获取
+auto key = relayup::Ed25519Verifier::from_base64(kPublicKeyBase64);
+if (!key)
+    return; // 公钥配置错误
 relayup::UpdateManager manager(
     options,
     std::make_unique<relayup::FileSystemProvider>(feed_dir),
-    std::make_shared<relayup::TestSignatureVerifier>()); // 生产换成 Ed25519
+    std::make_shared<relayup::Ed25519Verifier>(key.take()));
 
 auto checked = manager.check("1.0.33", 30);
 if (checked && checked.value().available) {
@@ -241,7 +244,7 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 
 生产必须补：
 
-1. 用 Ed25519 替换 `TestSignatureVerifier`，公钥编译进二进制；预留密钥轮换。
+1. 清单与产物都用 Ed25519 验签；公钥编译进二进制；预留密钥轮换。
 2. 给 journal 增加签名，或把 `install_root` 限制在更新器编译期允许的目录内。
 3. 防降级：本地记录已见最高 `build`，拒绝更低版本。
 4. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
@@ -273,7 +276,7 @@ feed/
   payload/            # 目录产物，会变成 install_root
 ```
 
-`manifest.json` 示例（骨架用 `"test-signature"` 代替 Ed25519）：
+`manifest.json` 示例（`signature` 是对清单原始字节的 Ed25519 base64 签名）：
 
 ```json
 {
@@ -381,8 +384,7 @@ feed/
 
 - **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`；已做条目路径预检，但仍建议后续替换为受控解包库。
 - **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
-- **验签是占位实现**：`TestSignatureVerifier` 只认 `"test-signature"`，不可用于生产。
-- **journal 未签名**：生产必须加签或限制安装目录白名单。
+- **journal 未签名**：更新器会重新校验 payload 的目录树哈希，但 journal 本身仍由本地主程序写入；生产建议加签或限制安装目录白名单。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
 - **Windows 真机安装/替换仍需继续回归**：当前已完成 MSVC 编译、全量单测和 WinHTTP 本机下载 smoke；尚未覆盖安装权限、杀毒软件锁文件、真实更新器替换和 Authenticode。

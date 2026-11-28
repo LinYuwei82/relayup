@@ -19,6 +19,7 @@ struct Args {
     std::string current_version = "1.0.0";
     std::string relaunch = "MyApp";
     std::string updater_version;
+    std::string public_key;
     int current_build = 1;
     int updater_build = 0;
     bool apply = false;
@@ -29,7 +30,8 @@ void usage()
     std::cout << "usage: relayup_demo --source <dir> --install <dir> --work <dir> "
                  "--updater <exe> [--current-version 1.0.33] [--current-build 30] "
                  "[--relaunch MyApp] [--updater-manifest <file>] "
-                 "[--updater-version 1.0.1] [--updater-build 2] [--apply]\n";
+                 "[--updater-version 1.0.1] [--updater-build 2] "
+                 "[--public-key <base64>] [--apply]\n";
 }
 
 bool parse(int argc, char **argv, Args &args)
@@ -80,6 +82,9 @@ bool parse(int argc, char **argv, Args &args)
             if (!next(value))
                 return false;
             args.updater_build = std::stoi(value);
+        } else if (flag == "--public-key") {
+            if (!next(args.public_key))
+                return false;
         } else if (flag == "--apply") {
             args.apply = true;
         } else {
@@ -111,7 +116,18 @@ int main(int argc, char **argv)
     options.updater_version = args.updater_version;
     options.updater_build = args.updater_build;
 
-    auto verifier = std::make_shared<relayup::TestSignatureVerifier>();
+    std::shared_ptr<const relayup::SignatureVerifier> verifier;
+    if (args.public_key.empty()) {
+        std::cerr << "missing --public-key; refusing to run without Ed25519 verification\n";
+        return 2;
+    }
+    auto ed25519 = relayup::Ed25519Verifier::from_base64(args.public_key);
+    if (!ed25519) {
+        std::cerr << "invalid public key: " << ed25519.error().message << '\n';
+        return 2;
+    }
+    verifier = std::make_shared<relayup::Ed25519Verifier>(ed25519.take());
+
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(args.source),
                                    verifier);
