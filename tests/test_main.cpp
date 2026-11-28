@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -636,15 +637,23 @@ void test_http_provider()
 
 int main()
 {
-    test_sha256();
-    test_json();
-    test_journal();
-    test_version_compare();
-    test_lock();
-    test_apply_commit();
-    test_apply_rollback();
-    test_manager_state_machine();
-    test_http_provider();
+    try {
+        test_sha256();
+        test_json();
+        test_journal();
+        test_version_compare();
+        test_lock();
+        test_apply_commit();
+        test_apply_rollback();
+        test_manager_state_machine();
+        test_http_provider();
+    } catch (const std::exception &error) {
+        std::cerr << "unhandled exception: " << error.what() << "\n";
+        return 99;
+    } catch (...) {
+        std::cerr << "unhandled non-standard exception\n";
+        return 98;
+    }
 
     if (failures == 0) {
         std::cout << "all updater tests passed\n";
