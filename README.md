@@ -116,6 +116,7 @@ options.relaunch_exe = "Contents/MacOS/MyApp";
 options.health_file = "update-health";
 options.channel = "stable";              // 空表示接受所有渠道
 options.device_id = "";                  // 留空时自动生成并持久化到 work_root/device-id
+options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定，并传给更新器复核
 options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode
 options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
 
@@ -154,6 +155,8 @@ if (checked && checked.value().available) {
 - 增量：清单 `artifact.delta` 声明 `base_build`、`files`、`deletes`，仅当 `base_build` 等于本次 `check()` 的当前 build 时走增量；
   否则回退全量 `artifact.url`。增量结果仍要匹配 `artifact.sha256`（目标目录树哈希）。
 - 平台签名：`require_platform_signature` 写入 journal，更新器在 payload → install_root 之后、重启之前校验；失败自动回滚。
+- journal 签名绑定：`manifest_public_key` 非空时，主程序把 `check()` 验过的清单**原始字节 + 签名**写入 journal；
+  更新器用受信的 `--public-key` 重新验签，并核对版本、build 与产物哈希。缺公钥或验签失败直接拒绝执行。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
 ### 5.1 HttpProvider
@@ -205,6 +208,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
    --work <work>
    --lock <work>/apply.lock
    --install-root <受信安装目录>
+   --public-key <清单公钥 base64>
    --ack <ack 文件>
    --abort <abort 文件>
    --no-self-update
@@ -278,11 +282,13 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 - 文件级增量：`delta.files` 中的每个文件都要通过 SHA-256 校验，删除路径必须是安全相对路径；合并后的目录树哈希必须等于清单 `artifact.sha256`。
 - 平台签名：开启后更新器在替换安装目录后、重启前执行 `codesign --verify --deep --strict`（可选 `spctl --assess`）
   或 WinVerifyTrust；失败会回滚旧版本，而不是启动未签名程序。
+- journal 签名绑定：更新器不信任 journal 里的版本/哈希，必须与受信公钥验过的清单一致；
+  本地路径（install_root / staging_root / relaunch_exe）仍由 `--install-root` 等白名单约束。
 
 生产仍须补：
 
 1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
-2. journal 本身仍未签名；已用 `expected_install_root` 白名单限制影响范围，进一步可给 journal 加签。
+2. journal 绑定只覆盖清单可证明的字段；install_root/relaunch_exe 等本地路径依赖更新器白名单与权限隔离，若威胁模型包含同权限本地攻击者，仍需特权分离。
 3. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
 4. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
 5. 日志不打印令牌、URL 中的签名参数等敏感信息。
@@ -301,7 +307,8 @@ ctest --test-dir build --output-on-failure
 版本比较、防降级保护、渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换提交、
 健康检查失败回滚、崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
 detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN 故障转移、附加请求头、
-206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级增量与回退、平台签名与签名失败回滚。
+206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级增量与回退、
+journal 签名绑定（缺公钥/篡改清单/篡改版本或哈希/错误公钥）、平台签名与签名失败回滚。
 
 ### 发布端签名流程
 
@@ -478,7 +485,9 @@ feed/
 
 - **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`；已做条目路径预检，但仍建议后续替换为受控解包库。
 - **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
-- **journal 未签名**：更新器会重新校验 payload 的目录树哈希，并校验 `--install-root` 白名单，但 journal 本身仍由本地主程序写入；生产建议再加签。
+- **journal 签名绑定是“清单绑定”而非独立私钥签名**：主程序只持有公钥，无法在本地生成新的签名；
+  因此 journal 携带已验签的清单，更新器重新验签并核对版本/build/产物哈希。它能阻止篡改这些字段，
+  但不能证明 `install_root`/`relaunch_exe` 一定来自主程序，仍需 `--install-root` 白名单与权限隔离。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
 - **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚，真实签名的发布 exe 仍需在签名流水线中验证。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。

@@ -19,6 +19,9 @@ struct ApplyOptions {
     // 强制平台签名校验（与 journal 中的声明取或），在换目录后、重启前执行。
     bool require_platform_signature = false;
     bool require_notarization = false;
+    // journal 绑定的签名清单公钥（base64）。journal 含绑定时必须提供，
+    // 由更新器重新验签并核对版本/build/产物哈希。
+    std::string manifest_public_key;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

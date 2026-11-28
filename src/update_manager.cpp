@@ -81,6 +81,11 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         args.push_back("--current-updater-build");
         args.push_back(std::to_string(options.updater_build));
     }
+    // journal 绑定校验用的公钥；公钥不是秘密，可安全通过命令行传递。
+    if (!options.manifest_public_key.empty()) {
+        args.push_back("--public-key");
+        args.push_back(options.manifest_public_key);
+    }
     return args;
 }
 
@@ -386,6 +391,7 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
         return make_error(ErrorCode::Cancelled, "已取消", "check");
     }
     current_build_ = current_build;
+    have_manifest_binding_ = false;
     if (!provider_ || !verifier_) {
         finish(UpdateState::Failed);
         return make_error(ErrorCode::Internal, "provider/verifier 未初始化", "check");
@@ -405,7 +411,15 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
     }
 
     CheckResult result;
+    // 先保存验签通过的原始清单，bundle.take() 之后这些字段就失效了。
+    const std::string binding_raw = bundle.value().raw;
+    const std::string binding_signature = bundle.value().info.signature;
     result.info = bundle.take().info;
+    manifest_raw_ = binding_raw;
+    manifest_signature_ = binding_signature;
+    checked_version_ = result.info.version;
+    checked_build_ = result.info.build;
+    have_manifest_binding_ = true;
     result.available = is_newer_version(result.info.version, result.info.build,
                                         current_version, current_build);
 
@@ -551,6 +565,12 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     journal.health_file = options_.health_file;
     journal.require_platform_signature = options_.require_platform_signature;
     journal.require_notarization = options_.require_notarization;
+    // 只有配置了公钥、且 info 确实来自最近一次验签的清单时才写绑定。
+    if (!options_.manifest_public_key.empty() && have_manifest_binding_ &&
+        info.version == checked_version_ && info.build == checked_build_) {
+        journal.manifest_raw = manifest_raw_;
+        journal.manifest_signature = manifest_signature_;
+    }
     journal.state = "prepared";
 
     const std::filesystem::path journal_path =

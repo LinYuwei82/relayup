@@ -118,6 +118,7 @@
 | `apply` | journal/更新器检查、`spawn` | `NotFound`、`PermissionDenied`、`Internal` |
 | `platform-signature` | macOS codesign / Windows WinVerifyTrust | `SignatureInvalid`、`NotFound` |
 | `platform-notarization` | macOS `spctl --assess` | `SignatureInvalid` |
+| `journal-signature` | journal 清单绑定验签与字段核对 | `InvalidJournal`、`SignatureInvalid` |
 | `journal` | 读写/解析 journal | `InvalidJournal`、`PermissionDenied` |
 
 ### 1.5 取消与关闭
@@ -132,6 +133,15 @@
 
 journal 是主程序写给更新器的交接文件，更新器在关键节点回写 `state`。
 它跨进程、跨重启存在，因此与 `UpdateManager` 的逻辑状态分开。
+
+进入状态机之前，更新器会先做 **journal 签名绑定**校验：
+
+- 主程序配置 `UpdateOptions::manifest_public_key` 时，把 `check()` 验签通过的清单原始字节
+  （`manifest_raw`）与签名（`manifest_signature`）写入 journal。
+- 更新器用受信命令行 `--public-key` 重新验签，并核对 `to_version` / `to_build` /
+  产物哈希（归档看 `archive_sha256`，否则看 `artifact_sha256`）。
+- 旧 journal 没有绑定字段时保持兼容；有绑定但缺公钥、验签失败或字段不一致时拒绝执行。
+- 该绑定只覆盖清单可证明的字段；`install_root` / `relaunch_exe` 仍由 `--install-root` 白名单约束。
 
 ### 2.1 状态图
 
@@ -176,6 +186,8 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 - 平台签名：journal 记录 `require_platform_signature` / `require_notarization`，或由 `--require-platform-signature`
   / `--require-notarization` 强制开启。校验点在 `applied` 阶段：新目录已就位、重启之前；
   失败会删除新目录、恢复 backup、写入 `rolled_back`，不会启动未签名程序。
+- journal 签名绑定：`manifest_raw` / `manifest_signature` 在进入状态机前验签；更新器即使被诱导执行
+  被篡改的 journal，也无法把版本/build/产物哈希改成未签名清单之外的值。
 
 ---
 
@@ -248,6 +260,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 7. 更新器自身不得位于 `install_root` 内。
 8. 替换失败必须能恢复 backup；健康检查失败必须回滚并重启旧版。
 9. 开启平台签名策略时，未通过校验的新程序不得被启动；签名失败按回滚处理。
+10. journal 带清单绑定时，未提供受信公钥或验签失败不得进入替换流程。
 
 ---
 

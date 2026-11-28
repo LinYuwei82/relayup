@@ -2,7 +2,9 @@
 
 #include "relayup/platform_signature.h"
 #include "relayup/process.h"
+#include "relayup/provider.h"
 #include "relayup/sha256.h"
+#include "relayup/verifier.h"
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +19,53 @@ Result<void> save_state(Journal &journal, const std::filesystem::path &path,
 {
     journal.state = std::string(state);
     return write_journal(journal, path);
+}
+
+// journal 签名绑定：主程序把 check() 验过的签名清单写进 journal。
+// 更新器用受信公钥重新验签，并核对版本/build/产物哈希，防止本地篡改这些字段。
+// 旧 journal 没有绑定字段时保持兼容。
+Result<void> verify_manifest_binding(const Journal &journal, const ApplyOptions &options)
+{
+    const bool has_raw = !journal.manifest_raw.empty();
+    const bool has_signature = !journal.manifest_signature.empty();
+    if (!has_raw && !has_signature)
+        return {};
+    if (has_raw != has_signature)
+        return make_error(ErrorCode::InvalidJournal, "journal 清单绑定字段不完整",
+                          "journal-signature");
+    if (options.manifest_public_key.empty())
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal 含签名清单，但更新器未提供可信公钥（--public-key）",
+                          "journal-signature");
+
+    auto verifier = Ed25519Verifier::from_base64(options.manifest_public_key);
+    if (!verifier)
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal 公钥非法：" + verifier.error().message,
+                          "journal-signature");
+    auto verified =
+        verifier.value().verify(journal.manifest_raw, journal.manifest_signature);
+    if (!verified)
+        return make_error(ErrorCode::SignatureInvalid, "journal 绑定的清单验签失败",
+                          "journal-signature");
+
+    auto bundle = parse_manifest(journal.manifest_raw);
+    if (!bundle)
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal 绑定的清单无法解析：" + bundle.error().message,
+                          "journal-signature");
+    const UpdateInfo &info = bundle.value().info;
+    if (info.version != journal.to_version || info.build != journal.to_build)
+        return make_error(ErrorCode::InvalidJournal, "journal 版本与签名清单不一致",
+                          "journal-signature");
+
+    // 归档产物：清单哈希对应归档；否则对应解包后的目录树哈希。
+    const std::string &expected =
+        journal.archive_sha256.empty() ? journal.artifact_sha256 : journal.archive_sha256;
+    if (info.artifact.sha256 != expected)
+        return make_error(ErrorCode::InvalidJournal, "journal 产物哈希与签名清单不一致",
+                          "journal-signature");
+    return {};
 }
 
 std::filesystem::path resolve_relaunch(const Journal &journal)
@@ -210,9 +259,16 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
     // 已经提交：重复执行必须幂等，不碰安装目录，只顺带清理旧备份。
     if (journal.state == "committed") {
+        auto binding = verify_manifest_binding(journal, options);
+        if (!binding)
+            return binding.error();
         cleanup_backups(journal, options.keep_backups);
         return {};
     }
+
+    auto binding = verify_manifest_binding(journal, options);
+    if (!binding)
+        return binding.error();
 
     std::filesystem::path backup = backup_candidate(journal);
     std::error_code ec;

@@ -115,6 +115,8 @@ int main(int argc, char **argv)
     options.updater_manifest = args.updater_manifest;
     options.updater_version = args.updater_version;
     options.updater_build = args.updater_build;
+    // 写 journal 签名绑定，并让更新器带上同一个公钥复核。
+    options.manifest_public_key = args.public_key;
 
     std::shared_ptr<const relayup::SignatureVerifier> verifier;
     if (args.public_key.empty()) {

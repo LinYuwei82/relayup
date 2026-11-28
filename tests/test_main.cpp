@@ -1614,6 +1614,139 @@ void test_delta_update()
     remove_tree(root);
 }
 
+void test_journal_manifest_binding()
+{
+    const auto root = make_temp("journal-binding");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    const auto work = root / "work";
+    write_text(payload / "new.txt", "new");
+    write_text(install / "old.txt", "old");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(tree_hash.ok());
+    CHECK(key.ok());
+    if (!tree_hash.ok() || !key.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" +
+        tree_hash.value() + R"("}})";
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value() + "\n");
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = noop_executable().string();
+    options.health_file = (root / "health").string();
+    options.manifest_public_key = key.value().public_key_base64();
+
+    auto verifier = std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   verifier);
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    CHECK(checked.ok() && checked.value().available);
+    if (!checked.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    auto staged = manager.download_and_stage(checked.value().info);
+    CHECK(staged.ok());
+    if (!staged.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    // journal 必须携带验签通过的清单原始字节与签名。
+    CHECK(!staged.value().journal.manifest_raw.empty());
+    CHECK(staged.value().journal.manifest_raw == manifest);
+    CHECK(!staged.value().journal.manifest_signature.empty());
+
+    relayup::ApplyOptions apply;
+    apply.health_timeout = std::chrono::milliseconds(500);
+    apply.poll_interval = std::chrono::milliseconds(10);
+
+    // 1. 有绑定但更新器没有公钥：fail closed。
+    auto no_key = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
+                                         apply);
+    CHECK(!no_key.ok());
+    CHECK(!no_key.ok() && no_key.error().code == relayup::ErrorCode::InvalidJournal);
+    CHECK(std::filesystem::exists(install / "old.txt"));
+
+    apply.manifest_public_key = key.value().public_key_base64();
+
+    // 2. 改动清单原始字节：验签失败。
+    {
+        auto tampered = staged.value().journal;
+        tampered.manifest_raw += " ";
+        auto result = relayup::apply_journal(tampered, staged.value().journal_path, apply);
+        CHECK(!result.ok());
+        CHECK(!result.ok() && result.error().code == relayup::ErrorCode::SignatureInvalid);
+    }
+
+    // 3. 改动 journal 版本：与签名清单不一致。
+    {
+        auto tampered = staged.value().journal;
+        tampered.to_version = "9.9.9";
+        auto result = relayup::apply_journal(tampered, staged.value().journal_path, apply);
+        CHECK(!result.ok());
+        CHECK(!result.ok() && result.error().code == relayup::ErrorCode::InvalidJournal);
+    }
+
+    // 4. 改动 journal 产物哈希：与签名清单不一致。
+    {
+        auto tampered = staged.value().journal;
+        tampered.artifact_sha256 = std::string(64, '0');
+        auto result = relayup::apply_journal(tampered, staged.value().journal_path, apply);
+        CHECK(!result.ok());
+        CHECK(!result.ok() && result.error().code == relayup::ErrorCode::InvalidJournal);
+    }
+
+    // 5. 用另一把公钥：验签失败。
+    {
+        auto other_key = relayup::generate_ed25519_keypair();
+        CHECK(other_key.ok());
+        if (other_key.ok()) {
+            auto wrong = apply;
+            wrong.manifest_public_key = other_key.value().public_key_base64();
+            auto result =
+                relayup::apply_journal(staged.value().journal, staged.value().journal_path, wrong);
+            CHECK(!result.ok());
+            CHECK(!result.ok() &&
+                  result.error().code == relayup::ErrorCode::SignatureInvalid);
+        }
+    }
+
+    // 6. 正确的公钥：正常提交。
+    write_text(root / "health", "ok");
+    auto applied = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
+                                          apply);
+    if (!applied.ok())
+        std::cerr << "journal binding apply error: " << applied.error().message << "\n";
+    CHECK(applied.ok());
+    CHECK(std::filesystem::exists(install / "new.txt"));
+    CHECK(!std::filesystem::exists(install / "old.txt"));
+
+    remove_tree(root);
+}
+
 void test_platform_signature()
 {
     const auto root = make_temp("platform-signature");
@@ -2215,6 +2348,7 @@ int main()
         test_multi_cdn();
         test_channel_rollout();
         test_delta_update();
+        test_journal_manifest_binding();
         test_platform_signature();
         test_apply_platform_signature_rollback();
         test_resume_after_interruption();

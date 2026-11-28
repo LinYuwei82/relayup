@@ -37,6 +37,12 @@ struct Journal {
     bool require_platform_signature = false;
     bool require_notarization = false;
 
+    // journal 签名绑定：主程序把 check() 验过的清单原始字节与签名写进来，
+    // 更新器用 --public-key 再验一次，并核对版本/build/产物哈希。
+    // 为空表示旧 journal，不做绑定校验。
+    std::string manifest_raw;
+    std::string manifest_signature;
+
     std::string state = "prepared"; // prepared/applying/applied/committed/rolled_back
 };
 

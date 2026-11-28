@@ -46,7 +46,8 @@ public:
                          const std::filesystem::path &journal_path,
                          const std::filesystem::path &install_root,
                          const std::filesystem::path &lock_dir, std::uint64_t parent_pid,
-                         std::chrono::milliseconds ack_timeout);
+                         std::chrono::milliseconds ack_timeout,
+                         const std::string &manifest_public_key = {});
 
 private:
     std::filesystem::path work_root_;

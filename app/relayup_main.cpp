@@ -214,7 +214,8 @@ int main(int argc, char **argv)
                             args.wait_pid.value_or(relayup::current_pid());
                         auto handed = self.handoff(staged.value(), args.journal,
                                                    args.install_root, args.lock, parent,
-                                                   std::chrono::seconds{10});
+                                                   std::chrono::seconds{10},
+                                                   args.public_key);
                         if (handed && handed.value()) {
                             append_log(args.work, "new updater ready; old updater exits");
                             return 0;
@@ -231,6 +232,7 @@ int main(int argc, char **argv)
     options.expected_install_root = args.install_root;
     options.require_platform_signature = args.require_platform_signature;
     options.require_notarization = args.require_notarization;
+    options.manifest_public_key = args.public_key;
     auto applied = relayup::apply_journal(journal.take(), args.journal, options);
     if (!applied) {
         append_log(args.work, "apply failed at " + applied.error().stage + ": " +

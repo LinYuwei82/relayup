@@ -193,7 +193,8 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
                                   const std::filesystem::path &install_root,
                                   const std::filesystem::path &lock_dir,
                                   std::uint64_t parent_pid,
-                                  std::chrono::milliseconds ack_timeout)
+                                  std::chrono::milliseconds ack_timeout,
+                                  const std::string &manifest_public_key)
 {
     const std::string unique = std::to_string(parent_pid) + "-" +
                                std::to_string(std::chrono::steady_clock::now()
@@ -219,6 +220,11 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
     if (!install_root.empty()) {
         args.push_back("--install-root");
         args.push_back(install_root.string());
+    }
+    // journal 绑定校验用的公钥必须继续传给新更新器，否则交接后会拒绝执行。
+    if (!manifest_public_key.empty()) {
+        args.push_back("--public-key");
+        args.push_back(manifest_public_key);
     }
 
     auto spawned = spawn_detached(staged_exe, args, work_root_);

@@ -37,6 +37,11 @@ struct UpdateOptions {
     bool require_platform_signature = false;
     bool require_notarization = false;
 
+    // 用于更新器复核 journal 绑定的清单公钥（base64，32 字节）。
+    // 必须与创建 verifier 的公钥一致；非空时把 check() 验过的签名清单写进 journal，
+    // 并让更新器带上 --public-key；更新器缺少公钥或验签失败会拒绝执行。
+    std::string manifest_public_key;
+
     // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
     std::filesystem::path updater_manifest;
     std::string updater_version;
@@ -126,6 +131,12 @@ private:
     UpdateState state_ = UpdateState::Idle;
     // check() 传入的当前 build，增量更新用它判断 base_build 是否匹配。
     int current_build_ = 0;
+    // 最近一次验签通过的清单，用于写 journal 签名绑定。
+    std::string manifest_raw_;
+    std::string manifest_signature_;
+    std::string checked_version_;
+    int checked_build_ = 0;
+    bool have_manifest_binding_ = false;
 };
 
 } // namespace relayup
