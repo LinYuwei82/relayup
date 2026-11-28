@@ -57,6 +57,7 @@ std::string read_text(const std::filesystem::path &path)
 
 bool make_zip(const std::filesystem::path &source_file, const std::filesystem::path &archive)
 {
+    std::filesystem::create_directories(archive.parent_path());
 #ifdef _WIN32
     const std::string command = "tar.exe -a -cf \"" + archive.string() + "\" -C \"" +
                                 source_file.parent_path().string() + "\" \"" +
