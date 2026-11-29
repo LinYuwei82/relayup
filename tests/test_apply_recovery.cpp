@@ -412,6 +412,203 @@ void test_health_supervisor_reconnect()
 #endif
 }
 
+void test_apply_fault_points()
+{
+    // journal 刷盘失败：尚未写入任何事务状态，安装目录必须保持原样，重试可继续。
+    {
+        auto fixture = make_apply_fixture("apply-fault-journal-flush");
+        set_test_env("RELAYUP_TEST_FAIL_POINT", "journal_flush");
+        auto failed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_TEST_FAIL_POINT");
+        CHECK(!failed.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        CHECK(!std::filesystem::exists(fixture.install / "new.txt"));
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(recovered.ok());
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        remove_tree(fixture.root);
+    }
+    // 启动新进程失败：旧版恢复并进入 rolled_back；占用解除后重试同一更新必须真正执行，
+    // 不能被上一次尝试的终态静默吞掉。
+    {
+        auto fixture = make_apply_fixture("apply-fault-spawn");
+        set_test_env("RELAYUP_TEST_FAIL_POINT", "spawn");
+        auto failed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_TEST_FAIL_POINT");
+        CHECK(!failed.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        CHECK(!std::filesystem::exists(fixture.install / "new.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto retried = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(retried.ok());
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        auto committed = relayup::read_journal(fixture.journal_path);
+        CHECK(committed.ok() && committed.value().state == "committed");
+        remove_tree(fixture.root);
+    }
+}
+
+#ifndef _WIN32
+namespace {
+
+// 子进程在命中崩溃点时立即 _Exit(90)；父进程随后走正常恢复入口。
+int crash_apply_in_child(ApplyFixture &fixture, const char *point)
+{
+    const pid_t child = ::fork();
+    if (child < 0)
+        return -1;
+    if (child > 0) {
+        int status = 0;
+        if (::waitpid(child, &status, 0) != child)
+            return -1;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+    (void)::setenv("RELAYUP_TEST_CRASH_POINT", point, 1);
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto ignored = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    (void)ignored;
+    ::_Exit(91);
+}
+
+} // namespace
+#endif
+
+void test_apply_crash_points()
+{
+#ifndef _WIN32
+    // 物化中途崩溃：事务停在 materializing，旧安装未受影响；恢复必须重新复制并完成换入。
+    {
+        auto fixture = make_apply_fixture("apply-crash-copy");
+        CHECK(crash_apply_in_child(fixture, "copy") == 90);
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(recovered.ok());
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        remove_tree(fixture.root);
+    }
+    // 事务 journal 首次刷盘后、rename 前崩溃：只留下 .tmp，恢复按原状态重新开始。
+    {
+        auto fixture = make_apply_fixture("apply-crash-journal-flush");
+        CHECK(crash_apply_in_child(fixture, "journal_flush") == 90);
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(recovered.ok());
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        remove_tree(fixture.root);
+    }
+#endif
+}
+
+#ifdef _WIN32
+void test_apply_cross_volume()
+{
+    auto other = make_temp_on_other_volume("apply-cross-volume");
+    if (other.empty()) {
+        std::cout << "skip cross-volume test: no writable non-system volume\n";
+        return;
+    }
+    // 安装事务落在另一卷，payload 仍在本机临时卷：物化必须跨卷复制，
+    // 换入与回滚只在安装卷内 rename。
+    auto run = [&](const std::string &mode, bool expect_commit, const std::string &name) {
+        auto fixture = make_apply_fixture(name);
+        std::error_code ec;
+        const auto install = other / name / "install";
+        std::filesystem::create_directories(install.parent_path(), ec);
+        CHECK(!ec);
+        if (ec) {
+            remove_tree(fixture.root);
+            return;
+        }
+        std::filesystem::copy(fixture.install, install,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              ec);
+        CHECK(!ec);
+        if (ec) {
+            remove_tree(fixture.root);
+            return;
+        }
+        remove_tree(fixture.install);
+        fixture.install = install;
+        fixture.policy.install_root = install;
+        if (!expect_commit)
+            fixture.policy.health_timeout = std::chrono::milliseconds{300};
+        set_test_env("RELAYUP_FAKE_MODE", mode);
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok() == expect_commit);
+        if (expect_commit) {
+            CHECK(read_text(install / "new.txt") == "new");
+        } else {
+            CHECK(settle_rollback(fixture, std::chrono::seconds(5)));
+            CHECK(std::filesystem::exists(install / "old.txt"));
+            CHECK(!std::filesystem::exists(install / "new.txt"));
+        }
+        remove_tree(fixture.root);
+    };
+    run("ready", true, "cross-volume-commit");
+    run("early-exit", false, "cross-volume-rollback");
+    remove_tree(other);
+}
+
+void test_apply_locked_install_file()
+{
+    auto fixture = make_apply_fixture("apply-locked");
+    const auto locked = fixture.install / "old.txt";
+    // 只允许其他进程读取：rename 需要 DELETE 权限，能稳定阻塞换入且不影响测试读回内容。
+    HANDLE handle = CreateFileW(locked.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(handle != INVALID_HANDLE_VALUE);
+    if (handle == INVALID_HANDLE_VALUE) {
+        remove_tree(fixture.root);
+        return;
+    }
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto blocked = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
+    CHECK(!blocked.ok());
+    CHECK(blocked.error().code == relayup::ErrorCode::FileLocked);
+    CHECK(read_text(locked) == "old");
+    CHECK(!std::filesystem::exists(fixture.install / "new.txt"));
+    auto after_failure = relayup::read_journal(fixture.journal_path);
+    CHECK(after_failure.ok() && after_failure.value().state == "rolled_back");
+    CloseHandle(handle);
+
+    // 占用解除后重试同一更新必须真正执行，而不是把旧终态当作本次结果。
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto retried = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
+    CHECK(retried.ok());
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    auto journal = relayup::read_journal(fixture.journal_path);
+    CHECK(journal.ok() && journal.value().state == "committed");
+    remove_tree(fixture.root);
+}
+#endif
+
 void test_backup_cleanup()
 {
     for (const int keep : {0, 1, -1}) {

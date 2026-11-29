@@ -70,7 +70,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 | `health_passed` | ready 已验证并在 ack 前持久化 | 直接提交，处理 ack 丢失或 supervisor 崩溃窗口 |
 | `rollback_pending` | 需要恢复旧版，可能被仍存活的业务进程阻塞 | 可重试恢复；进程未协作退出时保持 pending，不强杀业务应用 |
 | `committed` | 新版本健康且提交完成 | 幂等；按策略清理旧实体 |
-| `rolled_back` | 旧版已恢复 | 终态；等待新的更新事务 |
+| `rolled_back` | 旧版已恢复 | 终态；同一更新的新交接 journal 会重新开始事务，不受旧终态屏蔽 |
 
 `prepared/materializing` 的 payload 可以来自不同文件系统。物化完成后，`ready` 之后的替换和回滚全部是安装卷内 rename。目录和单文件共享同一状态序列。
 

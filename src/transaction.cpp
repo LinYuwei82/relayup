@@ -196,7 +196,11 @@ Result<InstallTransaction> open_transaction(Journal journal,
         if (existing.value().update_id != journal.update_id ||
             existing.value().product != journal.product)
             return make_error(ErrorCode::InvalidJournal, "事务目录属于另一更新", "recover");
-        if (existing.value().revision > journal.revision)
+        // rolled_back 是上一次尝试的终态。新的交接 journal（prepared、revision 0）
+        // 代表用户的再次尝试，不能被旧终态覆盖，否则同一更新在失败后重试会被静默当作已完成。
+        const bool retry_after_rollback =
+            existing.value().state == "rolled_back" && !terminal(journal.state);
+        if (!retry_after_rollback && existing.value().revision > journal.revision)
             journal = existing.take();
     }
     transaction.journal = std::move(journal);
