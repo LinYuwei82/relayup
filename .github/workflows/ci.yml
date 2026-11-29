@@ -30,6 +30,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
 
+      - name: Linux systemd helper smoke
+        if: runner.os == 'Linux'
+        run: bash platform/linux/smoke-test.sh
+
   rust:
     name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
