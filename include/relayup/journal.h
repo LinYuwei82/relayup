@@ -24,10 +24,16 @@ struct Journal {
     std::string to_version;
     int to_build = 0;
 
-    std::string artifact_sha256; // 解包后的目录树哈希，Applier 用它校验 payload
+    std::string artifact_sha256; // tree: 目录树哈希；file: 单文件 SHA-256
     std::uint64_t artifact_size = 0;
     std::string archive_sha256; // 可选的原始归档哈希
     std::uint64_t archive_size = 0;
+
+    // 安装形态：tree=整目录替换；file=单文件覆盖。
+    // file 模式下 payload_file 是 staging_root 下的产物文件名，
+    // 更新器用它覆盖 install_root 中的 relaunch_exe。
+    std::string install_mode = "tree";
+    std::string payload_file;
 
     std::string relaunch_exe; // 绝对路径，或相对 install_root
     std::vector<std::string> relaunch_args;

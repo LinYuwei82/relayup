@@ -51,6 +51,9 @@ int main()
         test_bootstrap_recovers_after_backup();
         test_bootstrap_terminates_hanging_worker();
         test_bootstrap_recovers_stale_locks();
+        test_manager_single_file_stage();
+        test_apply_single_file_commit();
+        test_apply_single_file_rollback();
     } catch (const std::exception &error) {
         std::cerr << "unhandled exception: " << error.what() << "\n";
         return 99;

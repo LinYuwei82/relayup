@@ -104,9 +104,12 @@ inline bool make_zip(const std::filesystem::path &source_file, const std::filesy
     const std::string command = "tar.exe -a -cf \"" + archive.string() + "\" -C \"" +
                                 source_file.parent_path().string() + "\" \"" +
                                 source_file.filename().string() + "\"";
-#else
+#elif defined(__APPLE__)
     const std::string command = "/usr/bin/ditto -c -k --norsrc \"" + source_file.string() +
                                 "\" \"" + archive.string() + "\"";
+#else
+    const std::string command = "zip -q -j \"" + archive.string() + "\" \"" +
+                                source_file.string() + "\"";
 #endif
     return std::system(command.c_str()) == 0;
 }
@@ -369,5 +372,8 @@ void test_bootstrap_fallback_apply();
 void test_bootstrap_recovers_after_backup();
 void test_bootstrap_terminates_hanging_worker();
 void test_bootstrap_recovers_stale_locks();
+void test_manager_single_file_stage();
+void test_apply_single_file_commit();
+void test_apply_single_file_rollback();
 
 } // namespace relayup_tests

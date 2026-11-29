@@ -1,5 +1,7 @@
 #include "relayup/applier.h"
 
+#include "applier_internal.h"
+
 #include "relayup/isolation.h"
 
 #include "relayup/platform_signature.h"
@@ -14,7 +16,7 @@
 #include <vector>
 
 namespace relayup {
-namespace {
+namespace detail {
 
 Result<void> save_state(Journal &journal, const std::filesystem::path &path,
                         std::string_view state)
@@ -22,6 +24,12 @@ Result<void> save_state(Journal &journal, const std::filesystem::path &path,
     journal.state = std::string(state);
     return write_journal(journal, path);
 }
+
+} // namespace detail
+
+namespace {
+
+using detail::save_state;
 
 // journal 签名绑定：主程序把 check() 验过的签名清单写进 journal。
 // 更新器用受信公钥重新验签，并核对版本/build/产物哈希，防止本地篡改这些字段。
@@ -70,6 +78,10 @@ Result<void> verify_manifest_binding(const Journal &journal, const ApplyOptions 
     return {};
 }
 
+} // namespace
+
+namespace detail {
+
 std::filesystem::path resolve_relaunch(const Journal &journal)
 {
     const std::filesystem::path exe(journal.relaunch_exe);
@@ -87,6 +99,13 @@ std::filesystem::path health_path(const Journal &journal)
         return path;
     return std::filesystem::path(journal.install_root) / path;
 }
+
+} // namespace detail
+
+namespace {
+
+using detail::health_path;
+using detail::resolve_relaunch;
 
 // 旧版本的同一可执行文件：备份目录 + relaunch_exe 相对路径。
 std::filesystem::path reference_executable(const Journal &journal,
@@ -121,6 +140,10 @@ PlatformSignatureOptions signature_options_for(const Journal &journal,
     return result;
 }
 
+} // namespace
+
+namespace detail {
+
 Result<void> relaunch(const Journal &journal)
 {
     const auto exe = resolve_relaunch(journal);
@@ -130,6 +153,12 @@ Result<void> relaunch(const Journal &journal)
                ? Result<void>{}
                : Result<void>{make_error(ErrorCode::Internal, "重启程序失败", "apply")};
 }
+
+} // namespace detail
+
+namespace {
+
+using detail::relaunch;
 
 Result<void> rollback(Journal &journal, const std::filesystem::path &journal_path,
                       const std::filesystem::path &backup)
@@ -415,6 +444,10 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
     auto binding = verify_manifest_binding(journal, options);
     if (!binding)
         return binding.error();
+
+    // 单文件覆盖：Linux 常用，目标是 install_root 下的 relaunch_exe。
+    if (journal.install_mode == "file")
+        return apply_file_journal(std::move(journal), journal_path, options);
 
     // 已经提交：重复执行必须幂等，不碰安装目录，只顺带清理旧备份。
     if (journal.state == "committed") {

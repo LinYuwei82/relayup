@@ -7,8 +7,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../CMakeLists.txt");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os != "macos" && target_os != "windows" {
-        panic!("relayup 目前只支持 macOS 与 Windows");
+    if target_os != "macos" && target_os != "windows" && target_os != "linux" {
+        panic!("relayup 目前只支持 macOS、Windows 与 Linux");
     }
 
     // 复用仓库根目录的 CMake 构建，只编译核心静态库。
@@ -31,10 +31,14 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=objc");
         println!("cargo:rustc-link-lib=c++");
-    } else {
+    } else if target_os == "windows" {
         for lib in ["winhttp", "bcrypt", "wintrust", "crypt32", "advapi32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
+    } else {
+        // Linux：libcurl 由 CMake 的 CURL::libcurl 解析，Rust 侧需显式链接。
+        println!("cargo:rustc-link-lib=dylib=curl");
+        println!("cargo:rustc-link-lib=dylib=stdc++");
     }
 }
 

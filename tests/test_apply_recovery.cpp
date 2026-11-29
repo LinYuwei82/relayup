@@ -416,4 +416,172 @@ void test_backup_cleanup()
 }
 
 
+void test_manager_single_file_stage()
+{
+    const auto root = make_temp("single-file-stage");
+    const auto feed = root / "feed";
+    const auto install = root / "install";
+    const std::string content = "single-binary-payload";
+    write_text(feed / "app.bin", content);
+    std::filesystem::create_directories(install);
+    write_text(install / "app", "old");
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"app.bin","size":)" + std::to_string(content.size()) +
+        R"(,"sha256":")" + relayup::sha256_hex(content) +
+        R"(","signature":"test-signature"}})";
+    write_text(feed / "manifest.json", manifest);
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = root / "work";
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = "app";
+
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   std::make_shared<TestSignatureVerifier>());
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    if (!checked.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    auto staged = manager.download_and_stage(checked.value().info);
+    CHECK(staged.ok());
+    if (staged.ok()) {
+        CHECK(std::filesystem::is_regular_file(staged.value().payload));
+        CHECK(read_text(staged.value().payload) == content);
+        CHECK(staged.value().journal.install_mode == "file");
+        CHECK(staged.value().journal.payload_file == "app.bin");
+        CHECK(staged.value().journal.artifact_sha256 == relayup::sha256_hex(content));
+        CHECK(staged.value().journal.artifact_size == content.size());
+    }
+    remove_tree(root);
+}
+
+void test_apply_single_file_commit()
+{
+    const auto root = make_temp("apply-single-file");
+    const auto install = root / "install";
+    const auto staging = root / "staging";
+    const auto health = root / "health";
+    const std::string old_content = "#!/bin/sh\nexit 0\n";
+    write_text(install / "app", old_content);
+    std::error_code ec;
+    std::filesystem::permissions(install / "app", std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::add, ec);
+    CHECK(!ec);
+
+    const std::string new_content = "#!/bin/sh\ntouch '" + health.string() + "'\n";
+    write_text(staging / "app.new", new_content);
+    auto hash = relayup::sha256_file(staging / "app.new");
+    CHECK(hash.ok());
+    if (!hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    relayup::Journal journal;
+    journal.product = "demo";
+    journal.install_root = install.string();
+    journal.staging_root = staging.string();
+    journal.backup_root = (root / "backup-single").string();
+    journal.to_version = "1.1.0";
+    journal.to_build = 2;
+    journal.artifact_sha256 = hash.value();
+    journal.artifact_size = new_content.size();
+    journal.install_mode = "file";
+    journal.payload_file = "app.new";
+    journal.relaunch_exe = "app";
+    journal.health_file = health.string();
+    journal.state = "prepared";
+
+    const auto journal_path = root / "journal.json";
+    CHECK(relayup::write_journal(journal, journal_path).ok());
+
+    relayup::ApplyOptions options;
+    options.health_timeout = std::chrono::seconds(10);
+    options.poll_interval = std::chrono::milliseconds(20);
+    auto applied = relayup::apply_journal(journal, journal_path, options);
+    CHECK(applied.ok());
+    CHECK(read_text(install / "app") == new_content);
+    CHECK(std::filesystem::exists(health));
+    CHECK(std::filesystem::exists(root / "backup-single"));
+    CHECK(read_text(root / "backup-single") == old_content);
+
+    std::error_code status_ec;
+    const auto status = std::filesystem::status(install / "app", status_ec);
+    CHECK(!status_ec &&
+          (status.permissions() & std::filesystem::perms::owner_exec) !=
+              std::filesystem::perms::none);
+
+    auto reread = relayup::read_journal(journal_path);
+    CHECK(reread.ok() && reread.value().state == "committed");
+    remove_tree(root);
+}
+
+void test_apply_single_file_rollback()
+{
+    const auto root = make_temp("apply-single-file-rollback");
+    const auto install = root / "install";
+    const auto staging = root / "staging";
+    const auto old_marker = root / "old-ran";
+    const auto health = root / "health";
+    const std::string old_content = "#!/bin/sh\ntouch '" + old_marker.string() + "'\n";
+    write_text(install / "app", old_content);
+    std::error_code ec;
+    std::filesystem::permissions(install / "app", std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::add, ec);
+    CHECK(!ec);
+
+    const std::string new_content = "#!/bin/sh\nexit 0\n";
+    write_text(staging / "app.new", new_content);
+    auto hash = relayup::sha256_file(staging / "app.new");
+    CHECK(hash.ok());
+    if (!hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    relayup::Journal journal;
+    journal.product = "demo";
+    journal.install_root = install.string();
+    journal.staging_root = staging.string();
+    journal.backup_root = (root / "backup-single").string();
+    journal.to_version = "1.1.0";
+    journal.to_build = 2;
+    journal.artifact_sha256 = hash.value();
+    journal.artifact_size = new_content.size();
+    journal.install_mode = "file";
+    journal.payload_file = "app.new";
+    journal.relaunch_exe = "app";
+    journal.health_file = health.string();
+    journal.state = "prepared";
+
+    const auto journal_path = root / "journal.json";
+    CHECK(relayup::write_journal(journal, journal_path).ok());
+
+    relayup::ApplyOptions options;
+    options.health_timeout = std::chrono::milliseconds(300);
+    options.poll_interval = std::chrono::milliseconds(20);
+    auto applied = relayup::apply_journal(journal, journal_path, options);
+    CHECK(!applied.ok());
+    CHECK(!applied.ok() && applied.error().code == relayup::ErrorCode::Internal);
+    CHECK(read_text(install / "app") == old_content);
+    // 回滚后重启旧版本是异步的，等它写出标记。
+    for (int attempt = 0; attempt < 100 && !std::filesystem::exists(old_marker); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(std::filesystem::exists(old_marker));
+    CHECK(std::filesystem::exists(root / "backup-single"));
+    CHECK(read_text(root / "backup-single") == old_content);
+
+    auto reread = relayup::read_journal(journal_path);
+    CHECK(reread.ok() && reread.value().state == "rolled_back");
+    remove_tree(root);
+}
+
 } // namespace relayup_tests

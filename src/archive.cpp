@@ -138,9 +138,13 @@ std::string extract_command(const std::filesystem::path &archive,
 {
 #ifdef _WIN32
     return "tar.exe -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
-#else
+#elif defined(__APPLE__)
     if (ends_with_ci(archive.string(), ".zip"))
         return "/usr/bin/ditto -x -k " + shell_quote(archive) + " " + shell_quote(dest);
+    return "/usr/bin/tar -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
+#else
+    if (ends_with_ci(archive.string(), ".zip"))
+        return "/usr/bin/unzip -o -q " + shell_quote(archive) + " -d " + shell_quote(dest);
     return "/usr/bin/tar -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
 #endif
 }

@@ -105,17 +105,42 @@ std::filesystem::path prepare_staging_root(const std::filesystem::path &work_roo
     return root;
 }
 
-// staging 必须是目录；归档由 Provider 解包后统一落到 payload。
-Result<std::string> hash_staged_payload(const std::filesystem::path &payload)
+struct StagedPayload {
+    std::string sha256;
+    std::uint64_t size = 0;
+    bool is_file = false;
+};
+
+// 目录产物走整目录替换；普通文件产物走单文件覆盖（Linux 常用）。
+Result<StagedPayload> inspect_staged_payload(const std::filesystem::path &payload,
+                                             const UpdateOptions &options)
 {
     std::error_code ec;
-    if (!std::filesystem::is_directory(payload, ec))
-        return make_error(ErrorCode::InvalidManifest,
-                          "产物必须是目录；归档请在清单中声明 archive=true", "verify");
-    auto digest = sha256_tree(payload);
-    if (!digest)
-        return digest.error();
-    return digest.take();
+    StagedPayload result;
+    if (std::filesystem::is_directory(payload, ec)) {
+        auto digest = sha256_tree(payload);
+        if (!digest)
+            return digest.error();
+        result.sha256 = digest.take();
+        result.size = tree_size_bytes(payload);
+        return result;
+    }
+    if (std::filesystem::is_regular_file(payload, ec)) {
+        if (options.relaunch_exe.empty())
+            return make_error(ErrorCode::InvalidManifest,
+                              "单文件产物必须配置 relaunch_exe 作为覆盖目标", "verify");
+        auto digest = sha256_file(payload);
+        if (!digest)
+            return digest.error();
+        result.sha256 = digest.take();
+        result.size = static_cast<std::uint64_t>(std::filesystem::file_size(payload, ec));
+        if (ec)
+            return make_error(ErrorCode::Internal, "读取产物大小失败：" + ec.message(), "verify");
+        result.is_file = true;
+        return result;
+    }
+    return make_error(ErrorCode::InvalidManifest,
+                      "产物必须是目录或普通文件；归档请在清单中声明 archive=true", "verify");
 }
 
 // 只有来自最近一次验签清单的 info 才允许写入 journal 绑定。
@@ -127,7 +152,7 @@ struct ManifestBinding {
 
 Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
                       const std::filesystem::path &staging_root,
-                      const std::filesystem::path &payload, std::string_view tree_hash,
+                      const std::filesystem::path &payload, const StagedPayload &payload_info,
                       const ManifestBinding &binding)
 {
     Journal journal;
@@ -139,8 +164,10 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
     journal.from_build = 0;
     journal.to_version = info.version;
     journal.to_build = info.build;
-    journal.artifact_sha256 = std::string(tree_hash);
-    journal.artifact_size = tree_size_bytes(payload);
+    journal.artifact_sha256 = payload_info.sha256;
+    journal.artifact_size = payload_info.size;
+    journal.install_mode = payload_info.is_file ? "file" : "tree";
+    journal.payload_file = payload_info.is_file ? payload.filename().string() : "";
     journal.archive_sha256 = info.artifact.archive ? info.artifact.sha256 : "";
     journal.archive_size = info.artifact.archive ? info.artifact.size : 0;
     journal.relaunch_exe = options.relaunch_exe;
@@ -350,10 +377,10 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     if (!verifying)
         return verifying.error();
 
-    auto tree_hash = hash_staged_payload(staged.value());
-    if (!tree_hash) {
+    auto payload_info = inspect_staged_payload(staged.value(), options_);
+    if (!payload_info) {
         finish(UpdateState::Failed);
-        return tree_hash.error();
+        return payload_info.error();
     }
 
     // 只有配置了公钥、且 info 确实来自最近一次验签的清单时才写绑定。
@@ -366,7 +393,7 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     }
 
     Journal journal = build_journal(options_, info, staging_root, staged.value(),
-                                    tree_hash.value(), binding);
+                                    payload_info.value(), binding);
     auto update = finalize_staged(options_, info, staging_root, staged.take(),
                                   std::move(journal));
     if (!update) {

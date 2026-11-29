@@ -38,6 +38,10 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.archive_sha256 =
         root.find("archive_sha256") ? root.find("archive_sha256")->as_string() : "";
     journal.archive_size = root.find("archive_size") ? root.find("archive_size")->as_u64(0) : 0;
+    journal.install_mode =
+        root.find("install_mode") ? root.find("install_mode")->as_string("tree") : "tree";
+    journal.payload_file =
+        root.find("payload_file") ? root.find("payload_file")->as_string() : "";
     journal.relaunch_exe = root.find("relaunch_exe") ? root.find("relaunch_exe")->as_string() : "";
     journal.health_file = root.find("health_file") ? root.find("health_file")->as_string() : "";
     journal.require_platform_signature =
@@ -71,6 +75,12 @@ Result<Journal> parse_journal(std::string_view json_text)
         }
     }
 
+    if (journal.install_mode != "tree" && journal.install_mode != "file")
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal install_mode 必须是 tree 或 file", "journal");
+    if (journal.install_mode == "file" && journal.payload_file.empty())
+        return make_error(ErrorCode::InvalidJournal,
+                          "单文件 journal 缺少 payload_file", "journal");
     if (journal.install_root.empty() || journal.staging_root.empty() ||
         journal.to_version.empty() || journal.artifact_sha256.empty()) {
         return make_error(ErrorCode::InvalidJournal,
@@ -96,6 +106,8 @@ std::string serialize_journal(const Journal &journal)
     root.set("artifact_size", json::Value::make_number(static_cast<double>(journal.artifact_size)));
     root.set("archive_sha256", json::Value::make_string(journal.archive_sha256));
     root.set("archive_size", json::Value::make_number(static_cast<double>(journal.archive_size)));
+    root.set("install_mode", json::Value::make_string(journal.install_mode));
+    root.set("payload_file", json::Value::make_string(journal.payload_file));
     root.set("relaunch_exe", json::Value::make_string(journal.relaunch_exe));
     root.set("health_file", json::Value::make_string(journal.health_file));
     root.set("require_platform_signature",

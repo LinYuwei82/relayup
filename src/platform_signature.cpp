@@ -191,7 +191,7 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
     return {};
 }
 
-#else // macOS
+#elif defined(__APPLE__)
 
 namespace {
 
@@ -395,6 +395,24 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
                               "platform-signature");
     }
     return {};
+}
+
+#else // Linux
+
+// Linux 没有统一的系统级可执行文件签名校验机制。
+// 安全性由清单 Ed25519 签名与产物 SHA-256 保证；开启平台签名时按失败处理。
+Result<void> verify_platform_signature(const std::filesystem::path &target,
+                                       const PlatformSignatureOptions &options)
+{
+    if (!options.enabled)
+        return {};
+    if (!std::filesystem::is_regular_file(target))
+        return make_error(ErrorCode::NotFound,
+                          "平台签名校验目标不存在：" + target.string(),
+                          "platform-signature");
+    return make_error(ErrorCode::SignatureInvalid,
+                      "Linux 不支持平台签名校验；请使用清单 Ed25519 签名",
+                      "platform-signature");
 }
 
 #endif

@@ -3,9 +3,13 @@
 一个**进程隔离**的更新框架骨架：主程序只负责“检查 → 下载 → 校验 → 写 journal → 拉起更新器 → 退出”，
 更新器独立运行，负责“等主程序退出 → 备份 → 替换 → 健康检查 → 提交/回滚 → 重启”。
 
-> 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过，并由 GitHub Actions 在 `macos-latest` / `windows-latest` 上持续构建与跑测（`.github/workflows/ci.yml`），同时覆盖 Rust 的 `fmt`、`clippy`、`test` 与 examples 编译。
+> 当前骨架在 macOS（Apple clang 17）、Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）
+> 和 Linux（GCC + libcurl）上都已编译、单测通过，并由 GitHub Actions 在
+> `macos-latest` / `windows-latest` / `ubuntu-latest` 上持续构建与跑测（`.github/workflows/ci.yml`），
+> 同时覆盖 Rust 的 `fmt`、`clippy`、`test` 与 examples 编译。
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
+> Linux 支持两种安装形态：整目录替换，以及**单文件覆盖更新**（备份旧文件 → 原子 rename 覆盖 → 健康检查 → 失败回滚）。
 > 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。
 > 已支持多 CDN 故障转移、渠道/灰度、文件级与二进制增量、自动检查/跳过版本/Release Notes、
 > 最低系统版本与架构过滤、macOS codesign 与 Windows Authenticode 校验，以及沙盒/提权边界。
@@ -24,7 +28,7 @@
 
 **非目标（留给后续版本）**
 
-- Linux、完整安装器 UI、密钥轮换与多公钥兼容。
+- 完整安装器 UI、密钥轮换与多公钥兼容。
 - 真正的 XPC/Mach 服务与 Windows 提权安装器：本项目提供隔离边界、`--xpc-helper` 校验与权限探测，
   Mach service / LaunchDaemon / UAC manifest 由宿主应用按平台接入。
 
@@ -33,11 +37,13 @@
 ## 2. 语言与平台
 
 - **C++23 only**：`Result<T>` 直接使用 `std::expected`，不再维护 C++20 回退路径。
-- **macOS + Windows only**：CMake 在其他平台直接报错；暂不支持 Linux。
+- **macOS + Windows + Linux**：CMake 在其他平台直接报错。
 - HTTP 传输层：
   - macOS：`NSURLSession`，系统证书校验；
   - Windows：`WinHTTP`，系统证书校验；
+  - Linux：`libcurl`（构建需要 `libcurl` 开发包），使用系统 CA 校验；
   - 默认只允许 HTTPS；`http://` 仅在显式 `allow_insecure_localhost` 且 host 为 localhost/127.0.0.1/[::1] 时放行（仅测试用）。
+- 安装形态：macOS/Windows 默认整目录替换；Linux 额外支持单文件覆盖更新。
 
 ---
 
@@ -69,8 +75,11 @@ include/relayup/
   self_update.h       更新器自更新
 rust/relayup/         Rust crate：build.rs 调 CMake 构建核心，提供安全封装
 src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
+  applier.cpp         目录级备份/替换/回滚
+  applier_file.cpp    单文件覆盖/回滚/崩溃恢复
   http_transport_mac.mm   macOS NSURLSession
   http_transport_win.cpp  Windows WinHTTP
+  http_transport_linux.cpp Linux libcurl
 app/
   demo_main.cpp       主程序示例：check → stage → handoff
   integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
@@ -95,7 +104,7 @@ rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
   examples/update_demo.rs  可运行的 Rust 应用接入示例（CLI）
   examples/app_integration.rs 桌面应用接入示例（后台线程 + 事件通道）
 .github/workflows/
-  ci.yml              macOS + Windows 构建与 ctest
+  ci.yml              macOS / Windows / Linux 构建与 ctest
 ```
 
 ---
@@ -145,6 +154,8 @@ options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定�
 options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode
 options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
 options.require_signing_identity = true;   // 新包签名身份必须与旧版本一致（TeamID/证书指纹）
+// Linux 单文件：install_root 是安装目录，relaunch_exe 是要覆盖的文件名（如 "myapp"）；
+// 清单 artifact.archive=false 且产物是普通文件时自动进入单文件覆盖模式。
 
 // 公钥编译进客户端，绝不从清单动态获取
 auto key = relayup::Ed25519Verifier::from_base64(kPublicKeyBase64);
@@ -342,7 +353,8 @@ if checked.available {
 ```
 
 - 依赖方式：`relayup = { path = "../relayup/rust/relayup" }`。`build.rs` 会用 CMake 构建
-  `relayup_core`（Release；MSVC 多配置下也会强制 Release，避免 CRT 不匹配），因此构建机需要 CMake 与 C++ 编译器。
+  `relayup_core`（Release；MSVC 多配置下也会强制 Release，避免 CRT 不匹配），因此构建机需要 CMake 与 C++ 编译器；
+  Linux 还需要 `libcurl` 开发包。
 - `public_key` 必填，同时用于清单验签和 journal 绑定；Rust 侧不提供关闭签名校验的开关。
 - `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API。
 - `CheckResult` 除版本信息外还包含 `release_notes`、`release_notes_url` 与
@@ -350,7 +362,7 @@ if checked.available {
 - `cancel_token()` 返回可 `Clone` 的 `CancelToken`，可移动到任意线程在 check/download 中
   `cancel()`；token 持有管理器句柄所有权，不会因 drop 顺序产生悬垂指针。
 - `state()` 返回与 C++ 一致的状态；`journal_path()` 返回最近一次 stage 的 journal 路径。
-- 仅支持 macOS / Windows，安装形态为整目录或 `.app`；不支持单文件原地替换与 Linux。
+- 支持 macOS / Windows / Linux；目录产物走整目录或 `.app` 替换，普通文件产物走单文件覆盖。
 - C ABI 的字符串统一为 UTF-8；Windows 路径在库内转成宽字符路径。
 
 可直接运行的完整接入示例见
@@ -594,9 +606,12 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+Linux 需要 `libcurl` 开发包与 C++23 编译器（Ubuntu：`sudo apt-get install libcurl4-openssl-dev`，
+GCC 12+ 已验证）。`/etc/os-release` 的 `VERSION_ID` 用于 `minimum_os` 过滤。
+
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
 版本比较、防降级保护、跳过版本持久化、Release Notes 解析、自动检查调度、
-渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换提交、
+渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换与单文件覆盖提交、
 健康检查失败回滚、崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
 detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN 故障转移、附加请求头、
 206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级与二进制增量、多基线选择、
@@ -963,15 +978,24 @@ feed/
 - 替换前后都要处理 quarantine / App Translocation。
 - 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
 
-**Linux（暂不支持）**
+**Linux**
 
-- 当前 CMake 在非 macOS/Windows 平台直接 `FATAL_ERROR`。
-- 后续若支持，再按“版本目录 + `current` 符号链接 + 原子 rename”设计。
+- HTTP 使用 `libcurl`：构建机需要 `libcurl` 开发包（Ubuntu：`libcurl4-openssl-dev`）。
+- 支持**单文件覆盖更新**：清单 `artifact.archive` 为 false，产物是单个可执行文件；
+  `install_root` 是安装目录，`relaunch_exe` 是目录内的目标文件名。
+  更新器先备份旧文件，再把新文件复制到目标目录内并用 `rename` 原子覆盖；
+  健康检查失败时恢复备份。
+- 单文件模式同样支持崩溃恢复：journal 处于 `applying/applied` 时按备份与目标哈希判断继续安装或补做健康检查。
+- 平台签名：Linux 没有统一的系统级可执行文件签名校验，开启 `require_platform_signature`
+  会按失败处理；安全边界由清单 Ed25519 签名与产物 SHA-256 保证。
+- 完整接入步骤、清单示例、回滚/崩溃恢复与排障见
+  [docs/linux-single-file.md](docs/linux-single-file.md)。
 
 **所有平台**
 
 - 更新器用 `/MT`（Windows）或静态链接，减少目标机缺运行库的失败。
-- `staging_root` 和 `install_root` 必须在同一文件系统，否则 `rename` 会失败。
+- 目录模式要求 `staging_root` 和 `install_root` 在同一文件系统，否则 `rename` 会失败；
+  单文件模式会把产物复制到目标目录再 `rename`，可以跨文件系统。
 - 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
 - 系统级安装目录（macOS `/Applications`、Windows `Program Files`）通常不可写：
   `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制（LaunchDaemon/XPC、UAC）
@@ -991,7 +1015,7 @@ feed/
 
 ## 11. 已知限制 / TODO
 
-- **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`；已做条目路径预检，但仍建议后续替换为受控解包库。
+- **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`，Linux 用 `unzip`/`tar`；已做条目路径预检，但仍建议后续替换为受控解包库。
 - **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
 - **journal 签名绑定是“清单绑定”而非独立私钥签名**：主程序只持有公钥，无法在本地生成新的签名；
   因此 journal 携带已验签的清单，更新器重新验签并核对版本/build/产物哈希。它能阻止篡改这些字段，

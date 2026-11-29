@@ -26,6 +26,7 @@ add_library(relayup_core STATIC
   src/http_provider_download.cpp
   src/archive.cpp
   src/applier.cpp
+  src/applier_file.cpp
   src/ffi.cpp
   src/platform_signature.cpp
   src/platform_info.cpp
@@ -57,8 +58,15 @@ elseif(WIN32)
     src/http_transport_win.cpp
   )
   target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(CURL REQUIRED)
+  target_sources(relayup_core PRIVATE
+    src/process_posix.cpp
+    src/http_transport_linux.cpp
+  )
+  target_link_libraries(relayup_core PUBLIC CURL::libcurl)
 else()
-  message(FATAL_ERROR "relayup 目前只支持 macOS 与 Windows")
+  message(FATAL_ERROR "relayup 目前只支持 macOS、Windows 与 Linux")
 endif()
 
 target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweetnacl)

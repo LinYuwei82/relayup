@@ -198,6 +198,8 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
   失败会删除新目录、恢复 backup、写入 `rolled_back`，不会启动未签名程序。
 - journal 签名绑定：`manifest_raw` / `manifest_signature` 在进入状态机前验签；更新器即使被诱导执行
   被篡改的 journal，也无法把版本/build/产物哈希改成未签名清单之外的值。
+- 单文件模式（`journal.install_mode=file`）：`backup_root` 指向旧文件备份；替换使用目标目录内的
+  临时文件 + `rename`，因此可跨文件系统；`applying` 恢复时按目标文件哈希判断继续覆盖还是补做健康检查。
 
 ---
 

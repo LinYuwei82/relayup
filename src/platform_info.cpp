@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -15,8 +16,12 @@
 #endif
 #include <windows.h>
 #include <winternl.h>
-#else
+#elif defined(__APPLE__)
 #include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sys/utsname.h>
+
+#include <fstream>
 #endif
 
 namespace relayup {
@@ -60,11 +65,32 @@ std::string runtime_os_version()
         }
     }
     return "";
-#else
+#elif defined(__APPLE__)
     char buffer[64] = {};
     std::size_t size = sizeof(buffer);
     if (sysctlbyname("kern.osproductversion", buffer, &size, nullptr, 0) == 0)
         return std::string(buffer, strnlen(buffer, size));
+    return "";
+#elif defined(__linux__)
+    // Linux 发行版的版本号比内核版本更适合用于 minimum_os 过滤。
+    std::ifstream release("/etc/os-release");
+    std::string line;
+    while (std::getline(release, line)) {
+        constexpr std::string_view key = "VERSION_ID=";
+        if (line.rfind(key, 0) != 0)
+            continue;
+        std::string value = line.substr(key.size());
+        if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') &&
+            value.back() == value.front())
+            value = value.substr(1, value.size() - 2);
+        if (!value.empty())
+            return value;
+    }
+    struct utsname info {};
+    if (::uname(&info) == 0)
+        return info.release;
+    return "";
+#else
     return "";
 #endif
 }

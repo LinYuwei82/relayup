@@ -59,6 +59,8 @@ void test_journal()
     journal.to_build = 31;
     journal.artifact_sha256 = "abc";
     journal.artifact_size = 42;
+    journal.install_mode = "file";
+    journal.payload_file = "MyApp.bin";
     journal.relaunch_exe = "MyApp";
     journal.relaunch_args = {"--updated", "1.1.0"};
     journal.health_file = "update-health";
@@ -75,6 +77,8 @@ void test_journal()
     CHECK(parsed.value().relaunch_args.size() == 2);
     CHECK(parsed.value().relaunch_args[1] == "1.1.0");
     CHECK(parsed.value().health_file == "update-health");
+    CHECK(parsed.value().install_mode == "file");
+    CHECK(parsed.value().payload_file == "MyApp.bin");
     CHECK(parsed.value().require_platform_signature);
     CHECK(parsed.value().require_signing_identity);
     CHECK(!parsed.value().require_notarization);
