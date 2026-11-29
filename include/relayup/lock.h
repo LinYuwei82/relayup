@@ -3,20 +3,21 @@
 #include "relayup/result.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 
 namespace relayup {
 
-// 用“原子创建目录”实现的单实例锁。
-// 旧更新器持锁直到退出；新更新器在切换自更新时会等待这把锁。
+// 跨平台单实例锁：POSIX 用 flock，Windows 用独占句柄（FILE_SHARE_NONE）。
+// 进程退出/崩溃时内核自动释放，不再依赖目录存在性或 PID 存活探测。
 class ScopedLock {
 public:
-    static Result<ScopedLock> acquire(const std::filesystem::path &directory,
+    static Result<ScopedLock> acquire(const std::filesystem::path &path,
                                       std::chrono::milliseconds wait = std::chrono::milliseconds{0});
 
-    // 与 acquire 相同，但锁目录存在且其中 pid 已不存在时，视为陈旧锁并清理后重试。
+    // 保留旧接口：内核锁天然处理陈旧锁，等价于 acquire。
     static Result<ScopedLock> acquire_recovering_stale(
-        const std::filesystem::path &directory,
+        const std::filesystem::path &path,
         std::chrono::milliseconds wait = std::chrono::milliseconds{0});
 
     ScopedLock() = default;
@@ -29,7 +30,11 @@ public:
     bool held() const { return held_; }
 
 private:
-    std::filesystem::path directory_;
+    void release() noexcept;
+
+    std::filesystem::path path_;
+    // POSIX 为 fd，Windows 为 HANDLE；-1 表示未持有。
+    std::intptr_t handle_ = -1;
     bool held_ = false;
 };
 

@@ -7,6 +7,14 @@
 #include <thread>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <sys/event.h>
+#endif
+#if defined(__linux__)
+#include <poll.h>
+#include <sys/syscall.h>
+#endif
+
 namespace relayup {
 namespace {
 
@@ -105,18 +113,81 @@ Result<void> terminate_process(std::uint64_t pid)
     if (::kill(static_cast<pid_t>(pid), SIGKILL) != 0 && errno != ESRCH)
         return make_error(ErrorCode::Internal, "kill 失败", "terminate", false, errno);
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (!is_process_alive(pid))
-            return {};
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    auto waited = wait_for_exit(pid, std::chrono::seconds{5});
+    if (waited)
+        return {};
     return make_error(ErrorCode::Timeout, "等待进程结束超时（pid=" + std::to_string(pid) + "）",
                       "terminate", true);
 }
 
 Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
 {
+    if (timeout.count() <= 0) {
+        return is_process_alive(pid)
+                   ? Result<void>{make_error(ErrorCode::Timeout,
+                                             "等待进程退出超时（pid=" + std::to_string(pid) + "）",
+                                             "wait", true)}
+                   : Result<void>{};
+    }
+
+#if defined(__linux__) && defined(SYS_pidfd_open)
+    // Linux 5.3+：pidfd 可被 poll，进程退出时立即可读，无需轮询。
+    const int pidfd = static_cast<int>(::syscall(SYS_pidfd_open, static_cast<pid_t>(pid), 0));
+    if (pidfd >= 0) {
+        pollfd polled{pidfd, POLLIN, 0};
+        int ready = 0;
+        do {
+            ready = ::poll(&polled, 1, static_cast<int>(timeout.count()));
+        } while (ready < 0 && errno == EINTR);
+        ::close(pidfd);
+        if (ready > 0)
+            return {};
+        if (ready == 0)
+            return make_error(ErrorCode::Timeout,
+                              "等待进程退出超时（pid=" + std::to_string(pid) + "）", "wait",
+                              true);
+        // poll 失败（如不支持）时退回轮询。
+    } else if (errno == ESRCH) {
+        return {};
+    }
+#endif
+
+#if defined(__APPLE__)
+    // macOS：kqueue 的 EVFILT_PROC/NOTE_EXIT 在进程退出时唤醒，兼容非子进程。
+    const int queue = ::kqueue();
+    if (queue >= 0) {
+        struct kevent change {};
+        EV_SET(&change, static_cast<uintptr_t>(pid), EVFILT_PROC,
+               EV_ADD | EV_ENABLE | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+        if (::kevent(queue, &change, 1, nullptr, 0, nullptr) == 0) {
+            struct kevent event {};
+            struct timespec budget {};
+            budget.tv_sec = static_cast<time_t>(timeout.count() / 1000);
+            budget.tv_nsec = static_cast<long>((timeout.count() % 1000) * 1000000);
+            int ready = 0;
+            do {
+                ready = ::kevent(queue, nullptr, 0, &event, 1, &budget);
+            } while (ready < 0 && errno == EINTR);
+            const int error = ready < 0 ? errno : 0;
+            ::close(queue);
+            if (ready > 0)
+                return {};
+            if (ready == 0)
+                return make_error(ErrorCode::Timeout,
+                                  "等待进程退出超时（pid=" + std::to_string(pid) + "）",
+                                  "wait", true);
+            if (error == ESRCH)
+                return {};
+            // 其他错误退回轮询。
+        } else {
+            const int error = errno;
+            ::close(queue);
+            if (error == ESRCH)
+                return {};
+        }
+    }
+#endif
+
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (!is_process_alive(pid))

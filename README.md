@@ -598,7 +598,7 @@ cargo run --example app_integration
 | 新更新器启动后读 journal 失败 | 不写 ack，旧更新器超时继续 |
 | 旧更新器在 ack 后崩溃 | 新更新器等锁超时后退出，更新未执行（生产建议加 bootstrapper） |
 | 新更新器拿到锁后崩溃 | 旧更新器已退出，主程序仍是旧版；下次启动重新检查更新 |
-| 两个更新器同时启动 | 目录锁原子创建，只有一个成功 |
+| 两个更新器同时启动 | POSIX `flock` / Windows 独占句柄，只有一个成功 |
 
 ### 6.5 生产建议：bootstrapper + worker
 
@@ -1182,9 +1182,11 @@ sudo platform/linux/install-helper.sh \
 - **journal 签名绑定是“清单绑定”而非独立私钥签名**：主程序只持有公钥，无法在本地生成新的签名；
   因此 journal 携带已验签的清单，更新器重新验签并核对版本/build/产物哈希。它能阻止篡改这些字段，
   但不能证明 `install_root`/`relaunch_exe` 一定来自主程序，仍需 `--install-root` 白名单与权限隔离。
-- **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
-- **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
-- **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚，真实签名的发布 exe 仍需在签名流水线中验证。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
+- **单实例锁由内核释放**：POSIX 使用 `flock`，Windows 使用 `FILE_SHARE_NONE` 独占句柄；
+  进程崩溃后锁自动释放。旧的目录锁会由 `acquire_recovering_stale` 自动迁移。
+- **等待进程退出不是轮询**：macOS 使用 `kqueue`/`EVFILT_PROC`，Linux 使用 `pidfd_open` + `poll`；
+  不支持时退回 50ms 轮询。
+- **Windows 真机回归**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚。真实签名的发布 exe 由 release 流水线的 `signtool verify /pa` 步骤校验（需配置证书 secrets）。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **二进制补丁在内存中处理**：`create_binary_patch`/`apply_binary_patch` 会把旧文件读入内存做滚动哈希或复制；
   超大安装包应分文件生成补丁，或后续改为流式索引。

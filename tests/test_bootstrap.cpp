@@ -188,8 +188,11 @@ void test_bootstrap_recovers_stale_locks()
 
     CHECK(result.ok());
     CHECK(committed(fixture));
-    CHECK(!std::filesystem::exists(fixture.work / "apply.lock"));
-    CHECK(!std::filesystem::exists(fixture.work / "supervisor.lock"));
+    // 旧目录锁被清理，替换为可跨进程持有的锁文件；锁文件保留以避免 unlink 竞争。
+    CHECK(!std::filesystem::is_directory(apply_lock));
+    CHECK(!std::filesystem::is_directory(supervisor_lock));
+    CHECK(std::filesystem::is_regular_file(apply_lock));
+    CHECK(std::filesystem::is_regular_file(supervisor_lock));
     remove_tree(fixture.root);
 }
 
