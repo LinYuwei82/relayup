@@ -77,11 +77,20 @@ app/
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 tests/
-  test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、崩溃恢复、
-                      Ed25519、detached 签名、自更新、HTTP 续传、TLS、多 CDN、
-                      渠道/灰度、文件级与二进制增量、平台签名/过滤、隔离边界、
-                      journal 绑定、C ABI
+  test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
+  fake_http.h         假 HTTP 传输与本地测试服务器辅助
+  test_main.cpp       用例调度入口
+  test_core.cpp       SHA、JSON、journal、版本比较、锁、提交/回滚
+  test_manager.cpp    状态机、Ed25519、detached 签名、防降级
+  test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
+  test_http.cpp       清单解析、多 CDN、续传、TLS 策略
+  test_archive_delta.cpp 归档、文件级/二进制增量、多基线
+  test_platform_isolation.cpp 平台过滤、沙盒/提权/助手边界
+  test_security.cpp   journal 签名绑定、C ABI、自更新验签
+  test_apply_recovery.cpp 安装根校验、幂等、崩溃恢复、备份清理
 rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
+  src/{lib,error,types,ffi,manager}.rs
+  examples/update_demo.rs  可运行的 Rust 应用接入示例
 .github/workflows/
   ci.yml              macOS + Windows 构建与 ctest
 ```
@@ -246,6 +255,22 @@ if checked.available {
 - `state()` 返回与 C++ 一致的状态；`journal_path()` 返回最近一次 stage 的 journal 路径。
 - 仅支持 macOS / Windows，安装形态为整目录或 `.app`；不支持单文件原地替换与 Linux。
 - C ABI 的字符串统一为 UTF-8；Windows 路径在库内转成宽字符路径。
+
+可直接运行的完整接入示例见
+[examples/update_demo.rs](rust/relayup/examples/update_demo.rs)：支持本地目录或 HTTPS 清单、
+用户确认、进度回调、只暂存或暂存后立即交接。运行方式：
+
+```bash
+cd rust/relayup
+cargo run --example update_demo -- --help
+cargo run --example update_demo -- \
+  --source ./feed --install ./MyApp.app --work /tmp/myapp-update \
+  --updater ./MyApp.app/Contents/MacOS/relayup_app \
+  --relaunch Contents/MacOS/MyApp \
+  --version 1.0.0 --build 1 --public-key "$RELAYUP_PUBLIC_KEY" --apply
+```
+
+> 项目约定：单个源文件不超过 500 行；测试、Rust 模块与 HTTP 实现都按此约定拆分。
 
 ---
 

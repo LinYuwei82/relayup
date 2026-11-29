@@ -32,7 +32,7 @@ fn main() {
         println!("cargo:rustc-link-lib=objc");
         println!("cargo:rustc-link-lib=c++");
     } else {
-        for lib in ["winhttp", "bcrypt", "wintrust"] {
+        for lib in ["winhttp", "bcrypt", "wintrust", "crypt32", "advapi32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }

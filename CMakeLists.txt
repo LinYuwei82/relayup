@@ -23,6 +23,7 @@ add_library(relayup_core STATIC
   src/lock.cpp
   src/provider_file.cpp
   src/http_provider.cpp
+  src/http_provider_download.cpp
   src/archive.cpp
   src/applier.cpp
   src/ffi.cpp
@@ -30,6 +31,9 @@ add_library(relayup_core STATIC
   src/platform_info.cpp
   src/isolation.cpp
   src/update_manager.cpp
+  src/update_manager_stage.cpp
+  src/update_manager_apply.cpp
+  src/update_state.cpp
   src/auto_check.cpp
   src/ui.cpp
   src/self_update.cpp
@@ -71,7 +75,17 @@ add_executable(relayup_delta app/delta_main.cpp)
 target_link_libraries(relayup_delta PRIVATE relayup_core)
 
 enable_testing()
-add_executable(relayup_tests tests/test_main.cpp)
+add_executable(relayup_tests
+  tests/test_main.cpp
+  tests/test_core.cpp
+  tests/test_manager.cpp
+  tests/test_manager_features.cpp
+  tests/test_archive_delta.cpp
+  tests/test_http.cpp
+  tests/test_platform_isolation.cpp
+  tests/test_security.cpp
+  tests/test_apply_recovery.cpp
+)
 target_link_libraries(relayup_tests PRIVATE relayup_core)
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。

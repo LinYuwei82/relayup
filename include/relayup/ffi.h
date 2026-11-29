@@ -39,6 +39,7 @@ typedef enum relayup_error_code {
     RELAYUP_ERROR_ALREADY_RUNNING = 15,
     RELAYUP_ERROR_UNSUPPORTED = 16,
     RELAYUP_ERROR_INTERNAL = 17,
+    RELAYUP_ERROR_INVALID_PATCH = 18,
 } relayup_error_code;
 
 // 与 C++ UpdateState 的值保持一致。

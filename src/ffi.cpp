@@ -89,7 +89,10 @@ char *dup_cstr(std::string_view text)
     char *out = static_cast<char *>(std::malloc(text.size() + 1));
     if (!out)
         return nullptr;
-    std::memcpy(out, text.data(), text.size());
+    // 空 string_view 的 data() 可能是 nullptr；某些 CRT 的 memcpy 即使长度为 0
+    // 也会读取源地址，不能无条件调用。
+    if (!text.empty())
+        std::memcpy(out, text.data(), text.size());
     out[text.size()] = '\0';
     return out;
 }

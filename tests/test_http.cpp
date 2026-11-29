@@ -1,0 +1,420 @@
+#include "test_support.h"
+#include "fake_http.h"
+
+namespace relayup_tests {
+
+void test_http_provider()
+{
+    const auto root = make_temp("http-provider");
+    const std::string body = "0123456789";
+    const std::string artifact_hash = relayup::sha256_hex(body);
+    const std::string manifest_url = "https://example.com/manifest.json";
+    const std::string artifact_url = "https://example.com/pkg.bin";
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"pkg.bin","size":10,"sha256":")" +
+        artifact_hash +
+        R"(","signature":"test-signature"}})";
+
+    auto make_fake = [&] {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport::Resource manifest_resource;
+        manifest_resource.body = manifest;
+        manifest_resource.chunked = false;
+        fake->resources[manifest_url] = manifest_resource;
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        return fake;
+    };
+
+    // 完整下载 + 清单解析
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-full";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(bundle.ok() && bundle.value().info.version == "1.1.0");
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-full", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+        CHECK(raw->requests.size() >= 2);
+    }
+
+    // HTTP 归档：下载 zip 后解包为 payload
+    {
+        const std::string archived = "http-archived-app";
+        const auto payload_file = root / "http-app.bin";
+        write_text(payload_file, archived);
+        const auto archive = root / "http-app.zip";
+        CHECK(make_zip(payload_file, archive));
+        const std::string archive_bytes = read_text(archive);
+        auto archive_hash = relayup::sha256_file(archive);
+        CHECK(archive_hash.ok());
+        const std::uint64_t archive_size = archive_bytes.size();
+        const std::string archive_url = "https://example.com/pkg.zip";
+        const std::string archive_manifest =
+            R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+            R"("url":"pkg.zip","size":)" + std::to_string(archive_size) +
+            R"(,"sha256":")" + archive_hash.value() +
+            R"(","signature":"test-signature","archive":true}})";
+
+        auto fake = std::make_unique<FakeHttpTransport>();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{archive_manifest, "\"m\"", "date", false};
+        fake->resources[archive_url] = FakeHttpTransport::Resource{archive_bytes};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-archive";
+        relayup::HttpProvider provider(options, std::move(fake));
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-archive", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && staged.value().filename() == "payload");
+            CHECK(staged.ok() && read_text(staged.value() / "http-app.bin") == archived);
+        }
+    }
+
+    // detached 签名：签名资源由 signature_url 指向，内容覆盖 manifest 原始字节
+    {
+        const std::string detached_manifest =
+            R"({"version":"1.2.0","build":3,"signature_url":"manifest.sig","artifact":{)"
+            R"("url":"pkg.bin","size":10,"sha256":")" + artifact_hash +
+            R"(","signature":"ignored"}})";
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{detached_manifest, "\"m\"", "date", false};
+        fake->resources["https://example.com/manifest.sig"] =
+            FakeHttpTransport::Resource{"c2lnbmF0dXJl\n"};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-detached";
+        options.extra_headers = {{"Authorization", "Bearer test-token"},
+                                 {"X-Client", "relayup"}};
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(bundle.ok() && bundle.value().info.signature == "c2lnbmF0dXJl");
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-detached", {}, {});
+            CHECK(staged.ok());
+        }
+
+        bool saw_signature_request = false;
+        bool saw_artifact_request = false;
+        for (const auto &request : raw->requests) {
+            // 附加头必须出现在清单、签名、产物三类请求里。
+            CHECK(request_header(request, "Authorization") == "Bearer test-token");
+            CHECK(request_header(request, "X-Client") == "relayup");
+            if (request.url == "https://example.com/manifest.sig")
+                saw_signature_request = true;
+            if (request.url == artifact_url)
+                saw_artifact_request = true;
+        }
+        CHECK(saw_signature_request);
+        CHECK(saw_artifact_request);
+        CHECK(raw->requests.size() >= 3);
+    }
+
+    // 206 分块续传：manifest + 3 段 range
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        fake->chunk_size = 4;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-resume";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-resume", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+
+        bool saw_4 = false;
+        bool saw_8 = false;
+        for (const auto &request : raw->requests) {
+            if (request_header(request, "Range") == "bytes=4-")
+                saw_4 = true;
+            if (request_header(request, "Range") == "bytes=8-")
+                saw_8 = true;
+        }
+        CHECK(saw_4);
+        CHECK(saw_8);
+    }
+
+    // 416 后清空 .part 并从头重试
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-416";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        raw->force_416_once = true;
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-416", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+    }
+
+    // 哈希不匹配
+    {
+        auto fake = make_fake();
+        fake->resources[artifact_url].body = "wrongwrong";
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-bad-hash";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-bad-hash", {}, {});
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() &&
+                  staged.error().code == relayup::ErrorCode::HashMismatch);
+        }
+    }
+
+    // 默认拒绝 http
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "http://example.com/manifest.json";
+        options.cache_root = root / "cache-http";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok());
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(raw->requests.empty());
+    }
+
+    // 本地测试允许 http://127.0.0.1
+    {
+        auto fake = make_fake();
+        fake->resources["http://127.0.0.1/manifest.json"] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = "http://127.0.0.1/manifest.json";
+        options.cache_root = root / "cache-local";
+        options.tls.allow_insecure_localhost = true;
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+    }
+
+    // 网络错误重试
+    {
+        auto fake = make_fake();
+        FakeHttpTransport *raw = fake.get();
+        fake->fail_first = true;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-retry";
+        options.max_attempts = 2;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(raw->requests.size() == 2);
+    }
+
+    remove_tree(root);
+}
+
+void test_multi_cdn()
+{
+    const auto root = make_temp("multi-cdn");
+    const std::string body = "0123456789";
+    const std::string artifact_hash = relayup::sha256_hex(body);
+    const std::string manifest_url = "https://example.com/manifest.json";
+    const std::string artifact_url = "https://example.com/pkg.bin";
+    const std::string mirror_url = "https://mirror.example.com/pkg.bin";
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        R"("url":"pkg.bin","size":10,"sha256":")" +
+        artifact_hash + R"(","signature":"test-signature","mirrors":[")" + mirror_url +
+        R"("]}})";
+
+    // 清单解析：mirrors 与 urls 都按顺序进入 Artifact::mirrors。
+    {
+        auto parsed = relayup::parse_manifest(manifest);
+        CHECK(parsed.ok());
+        CHECK(parsed.ok() && parsed.value().info.artifact.mirrors.size() == 1);
+        CHECK(parsed.ok() && parsed.value().info.artifact.mirrors[0] == mirror_url);
+
+        auto parsed_urls = relayup::parse_manifest(
+            R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+            R"("url":"pkg.bin","urls":["https://a/pkg.bin","https://b/pkg.bin"],)"
+            R"("size":10,"sha256":")" +
+            artifact_hash + R"("}})");
+        CHECK(parsed_urls.ok());
+        CHECK(parsed_urls.ok() && parsed_urls.value().info.artifact.mirrors.size() == 2);
+    }
+
+    // 主 URL 哈希不对：自动切到镜像。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{"wrongwrong"};
+        fake->resources[mirror_url] = FakeHttpTransport::Resource{body};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-mirror";
+        options.max_attempts = 1;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-mirror", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+        bool saw_primary = false;
+        bool saw_mirror = false;
+        for (const auto &request : raw->requests) {
+            if (request.url == artifact_url)
+                saw_primary = true;
+            if (request.url == mirror_url)
+                saw_mirror = true;
+        }
+        CHECK(saw_primary);
+        CHECK(saw_mirror);
+    }
+
+    // 主 URL 正常时不应当请求镜像。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        fake->resources[mirror_url] = FakeHttpTransport::Resource{body};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-primary";
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-primary", {}, {});
+            CHECK(staged.ok());
+        }
+        bool saw_mirror = false;
+        for (const auto &request : raw->requests) {
+            if (request.url == mirror_url)
+                saw_mirror = true;
+        }
+        CHECK(!saw_mirror);
+    }
+
+    // 清单主地址不可用：回退到备用清单地址，并以其为相对产物基址。
+    {
+        const std::string backup_manifest_url = "https://cdn2.example.com/feed/manifest.json";
+        const std::string backup_manifest =
+            R"({"version":"1.2.0","build":3,"signature":"test-signature","artifact":{)"
+            R"("url":"payload.bin","size":10,"sha256":")" +
+            artifact_hash + R"(","signature":"test-signature"}})";
+
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[backup_manifest_url] =
+            FakeHttpTransport::Resource{backup_manifest, "\"m2\"", "date", false};
+        fake->resources["https://cdn2.example.com/feed/payload.bin"] =
+            FakeHttpTransport::Resource{body};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url; // 没有资源 -> NotFound
+        options.manifest_urls = {backup_manifest_url};
+        options.cache_root = root / "cache-failover";
+        options.max_attempts = 1;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(bundle.ok() && bundle.value().info.version == "1.2.0");
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-failover", {}, {});
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value()) == body);
+        }
+        CHECK(!raw->requests.empty() && raw->requests.front().url == manifest_url);
+    }
+
+    // 所有地址都失败：返回最后一个错误，不假装成功。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{"wrongwrong"};
+
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-all-fail";
+        options.max_attempts = 1;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-all-fail", {}, {});
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::NotFound);
+        }
+    }
+
+    remove_tree(root);
+}
+
+
+} // namespace relayup_tests
