@@ -37,6 +37,7 @@ int main()
         test_installer_flow();
         test_helper_protocol();
         test_archive_extraction();
+        test_archive_preserves_executable_bit();
         test_archive_security();
         test_manager_archive_journal();
         test_http_provider();

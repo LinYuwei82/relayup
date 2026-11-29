@@ -6,11 +6,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace relayup {
 namespace {
@@ -221,6 +226,25 @@ bool ratio_exceeded(std::uint64_t output, std::uint64_t compressed, std::uint64_
     return quotient > limit || (quotient == limit && output % compressed != 0);
 }
 
+Result<void> apply_entry_permissions(const std::filesystem::path &path, archive_entry *entry)
+{
+#if defined(_WIN32)
+    (void)path;
+    (void)entry;
+    return {};
+#else
+    const auto perm = archive_entry_perm(entry);
+    if (perm < 0)
+        return {};
+    // 只恢复 rwx 权限位，并确保所有者仍可读写，避免解包结果不可用。
+    const mode_t mode = static_cast<mode_t>((perm & 0777) | S_IRUSR | S_IWUSR);
+    if (::chmod(path.c_str(), mode) != 0)
+        return make_error(ErrorCode::PermissionDenied, "恢复归档文件权限失败：" + path.string(),
+                          "extract", false, errno);
+    return {};
+#endif
+}
+
 Result<void> write_file_data(archive *reader, const std::filesystem::path &path,
                              const ExtractLimits &limits, std::uint64_t compressed_size,
                              std::uint64_t &file_size, std::uint64_t &total_size)
@@ -358,6 +382,9 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
                                            file_size, result.expanded_size);
             if (!written)
                 return fail(written.error());
+            auto restored = apply_entry_permissions(output_path, entry);
+            if (!restored)
+                return fail(restored.error());
         }
         entries.emplace(key, !directory);
     }

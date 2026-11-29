@@ -23,6 +23,8 @@ void le32(std::string &out, std::uint32_t value)
 
 std::uint32_t file_mode(const TestArchiveEntry &entry)
 {
+    if (entry.mode != 0)
+        return 0100000u | (entry.mode & 0777u);
     switch (entry.type) {
     case '2': return 0120777;
     case '5': return 040755;
@@ -79,7 +81,8 @@ std::string tar_block(const TestArchiveEntry &entry)
 {
     std::array<char, 512> header{};
     tar_string(header.data(), 100, entry.path);
-    octal_field(header.data() + 100, 8, entry.type == '5' ? 0755 : 0644);
+    octal_field(header.data() + 100, 8,
+                entry.mode != 0 ? entry.mode : (entry.type == '5' ? 0755 : 0644));
     octal_field(header.data() + 108, 8, 0);
     octal_field(header.data() + 116, 8, 0);
     octal_field(header.data() + 124, 12,
