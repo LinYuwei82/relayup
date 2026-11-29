@@ -15,17 +15,20 @@ jobs:
     env:
       # 未配置证书时跳过签名，产出未签名产物。
       HAS_SIGNING_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+      # 公证需要 Apple ID、Team ID 与 App 专用密码三者齐全。
+      HAS_NOTARY_CREDS: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_TEAM_ID != '' && secrets.MACOS_NOTARY_PASSWORD != '' }}
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve version
+      - name: Resolve version and arch
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
             echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
           else
             echo "VERSION=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           fi
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
 
       - name: Configure
         run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
@@ -56,6 +59,7 @@ jobs:
           for bin in relayup_app relayup_demo relayup_sign relayup_delta relayup_integration; do
             codesign --force --options runtime --timestamp \
               --sign "$SIGN_IDENTITY" "build-release/$bin"
+            codesign --verify --strict --verbose=2 "build-release/$bin"
           done
 
       - name: Note unsigned build
@@ -64,12 +68,44 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p dist
-          cp README.md LICENSE dist/
-          arch="$(uname -m)"
-          tar -C build-release -czf "dist/relayup-${VERSION}-macos-${arch}.tar.gz" \
-            relayup_app relayup_demo relayup_sign relayup_delta relayup_integration
-          (cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS-macos.txt)
+          stage="$RUNNER_TEMP/relayup-${VERSION}-macos-${ARCH}"
+          mkdir -p dist "$stage"
+          cp README.md LICENSE "$stage/"
+          cp build-release/relayup_app build-release/relayup_demo \
+             build-release/relayup_sign build-release/relayup_delta \
+             build-release/relayup_integration "$stage/"
+          tar -C "$RUNNER_TEMP" -czf \
+            "dist/relayup-${VERSION}-macos-${ARCH}.tar.gz" \
+            "relayup-${VERSION}-macos-${ARCH}"
+          hdiutil create -volname "relayup ${VERSION}" -srcfolder "$stage" \
+            -ov -format UDZO \
+            "dist/relayup-${VERSION}-macos-${ARCH}.dmg"
+
+      - name: Notarize and staple (optional)
+        if: env.HAS_SIGNING_CERT == 'true' && env.HAS_NOTARY_CREDS == 'true'
+        env:
+          APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: |
+          dmg="dist/relayup-${VERSION}-macos-${ARCH}.dmg"
+          xcrun notarytool submit "$dmg" \
+            --apple-id "$APPLE_ID" --team-id "$TEAM_ID" \
+            --password "$NOTARY_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+
+      - name: Note notarization skipped
+        if: env.HAS_NOTARY_CREDS != 'true'
+        run: echo "未配置 MACOS_NOTARY_*，本次不做公证与装订。"
+
+      - name: Warn notary without certificate
+        if: env.HAS_NOTARY_CREDS == 'true' && env.HAS_SIGNING_CERT != 'true'
+        run: echo "::warning::已配置公证凭据但缺少 MACOS_CERT_P12，跳过公证。"
+
+      - name: Checksums
+        run: |
+          (cd dist && shasum -a 256 ./*.tar.gz ./*.dmg > SHA256SUMS-macos.txt)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -79,9 +115,12 @@ jobs:
 
   package-windows:
     name: package (windows)
-    runs-on: windows-latest
+    # EV 硬件令牌需要自托管 runner：把仓库变量 WINDOWS_RUNNER 设为该 runner 的自定义标签。
+    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
     env:
-      HAS_SIGNING_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+      HAS_PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+      HAS_EV_TOKEN: ${{ secrets.WINDOWS_EV_CERT_THUMBPRINT != '' }}
+      HAS_AZURE_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_SIGNING_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_SIGNING_PROFILE != '' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -101,8 +140,45 @@ jobs:
       - name: Build
         run: cmake --build build-release --config Release --parallel 4
 
-      - name: Sign (optional)
-        if: env.HAS_SIGNING_CERT == 'true'
+      - name: Sign with Azure Artifact Signing (optional)
+        if: env.HAS_AZURE_SIGNING == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\build-release\Release\relayup_app.exe
+            ${{ github.workspace }}\build-release\Release\relayup_demo.exe
+            ${{ github.workspace }}\build-release\Release\relayup_sign.exe
+            ${{ github.workspace }}\build-release\Release\relayup_delta.exe
+            ${{ github.workspace }}\build-release\Release\relayup_integration.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign with EV hardware token (optional)
+        if: env.HAS_EV_TOKEN == 'true' && env.HAS_AZURE_SIGNING != 'true'
+        shell: pwsh
+        env:
+          THUMBPRINT: ${{ secrets.WINDOWS_EV_CERT_THUMBPRINT }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+            ForEach-Object { "build-release\Release\$_.exe" }
+          foreach ($file in $files) {
+            & $signtool.FullName sign /sha1 $env:THUMBPRINT /fd SHA256 `
+              /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "sign failed: $file" }
+          }
+
+      - name: Sign with PFX certificate (optional)
+        if: env.HAS_PFX == 'true' && env.HAS_EV_TOKEN != 'true' && env.HAS_AZURE_SIGNING != 'true'
         shell: pwsh
         env:
           CERT_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
@@ -122,8 +198,8 @@ jobs:
           }
 
       - name: Note unsigned build
-        if: env.HAS_SIGNING_CERT != 'true'
-        run: echo "未配置 WINDOWS_CERT_PFX_BASE64，本次产出未签名二进制。"
+        if: env.HAS_PFX != 'true' && env.HAS_EV_TOKEN != 'true' && env.HAS_AZURE_SIGNING != 'true'
+        run: echo "未配置任何 Windows 签名凭据，本次产出未签名二进制。"
 
       - name: Package
         shell: pwsh

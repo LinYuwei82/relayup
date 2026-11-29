@@ -667,24 +667,90 @@ C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
 [.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 或手动
 `workflow_dispatch` 时构建并打包：
 
-- macOS：`relayup-<version>-macos-<arch>.tar.gz`（`relayup_app` / `relayup_demo` /
-  `relayup_sign` / `relayup_delta` / `relayup_integration`）。
+- macOS：`relayup-<version>-macos-<arch>.tar.gz` 与同名 `.dmg`（`relayup_app` /
+  `relayup_demo` / `relayup_sign` / `relayup_delta` / `relayup_integration`）。
 - Windows：`relayup-<version>-windows-x64.zip`（同名 `.exe`）。
 - 两个平台都会附带 `README.md`、`LICENSE` 与 `SHA256SUMS-<platform>.txt`。
 - 推送 tag 时自动创建/更新 GitHub Release；手动运行只上传 Actions artifacts。
 
-默认**不签名**：未配置证书时日志会明确提示“产出未签名二进制”。配置以下 secrets 后自动签名：
+默认**不签名**：未配置证书时日志会明确提示“产出未签名二进制”。
+
+#### macOS：签名与公证
 
 | Secret | 用途 |
 | --- | --- |
-| `MACOS_CERT_P12` | base64 编码的 `.p12` 开发者证书 |
+| `MACOS_CERT_P12` | base64 编码的 Developer ID Application `.p12` |
 | `MACOS_CERT_PASSWORD` | `.p12` 密码 |
-| `MACOS_SIGN_IDENTITY` | `codesign` 使用的证书标识（如 `Developer ID Application: ...`） |
-| `WINDOWS_CERT_PFX_BASE64` | base64 编码的 `.pfx` 代码签名证书 |
-| `WINDOWS_CERT_PASSWORD` | `.pfx` 密码 |
+| `MACOS_SIGN_IDENTITY` | 证书标识，如 `Developer ID Application: Example Inc. (TEAMID)` |
+| `MACOS_NOTARY_APPLE_ID` | Apple ID 邮箱 |
+| `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
+| `MACOS_NOTARY_PASSWORD` | App 专用密码（在 appleid.apple.com 生成） |
 
-macOS 签名使用 hardened runtime；Windows 使用 `signtool` + SHA-256 时间戳。
-公证（notarytool）与 Windows EV 证书的硬件令牌签名尚未接入，需要在签名流水线中补齐。
+流水线行为：
+
+1. `codesign --options runtime --timestamp` 签 5 个可执行文件并 `--verify`；
+2. 生成 `relayup-<version>-macos-<arch>.dmg`；
+3. `notarytool submit --wait` 提交 DMG，成功后 `stapler staple` 装订；
+4. 最后统一生成 SHA256。
+
+注意：
+
+- 公证只对 `.app` / `.dmg` / `.pkg` 生效，裸 Mach-O 无法装订，因此流水线额外产出 DMG；
+  `tar.gz` 内的二进制由 Gatekeeper 在线校验。
+- 公证耗时通常几分钟，`--wait` 会阻塞到出结果；失败时 job 直接失败并保留日志。
+- 本地验证：
+
+```bash
+xcrun notarytool submit app.dmg --apple-id "$APPLE_ID" --team-id "$TEAM_ID" \
+  --password "$APP_PASSWORD" --wait
+xcrun stapler staple app.dmg
+xcrun stapler validate app.dmg
+spctl --assess --type open --context context:primary-signature -v app.dmg
+```
+
+#### Windows：PFX / Azure 云签名 / EV 硬件令牌
+
+流水线按优先级选择一种方式：
+
+1. **Azure Artifact Signing（推荐，云端 EV/HSM）**
+
+   | Secret | 用途 |
+   | --- | --- |
+   | `AZURE_TENANT_ID` | Azure 租户 ID |
+   | `AZURE_CLIENT_ID` | App Registration 客户端 ID |
+   | `AZURE_CLIENT_SECRET` | 客户端密钥 |
+   | `AZURE_SIGNING_ENDPOINT` | 如 `https://eus.codesigning.azure.net/` |
+   | `AZURE_SIGNING_ACCOUNT` | Artifact Signing 账户名 |
+   | `AZURE_SIGNING_PROFILE` | 证书配置文件名 |
+
+   App Registration 需要 “Artifact Signing Certificate Profile Signer” 角色。工作流调用
+   `azure/artifact-signing-action@v2`，支持 GitHub 托管 runner；也可以改用 OIDC 免密钥。
+
+2. **EV 硬件令牌（自托管 runner）**
+
+   硬件令牌（SafeNet、YubiKey 等）中的证书不能导出为 PFX，必须在插有令牌的 Windows
+   runner 上签名：
+
+   1. 在 runner 安装令牌厂商的 CSP/KSP 驱动、中间证书与根证书；
+   2. 将代码签名证书导入 `LocalMachine\My`，确认 runner 服务账号可访问私钥；
+   3. 给 runner 打自定义标签（如 `windows-ev`），并设置仓库变量
+      `WINDOWS_RUNNER=windows-ev`，让 release job 跑在该 runner 上；
+   4. 设置 secret `WINDOWS_EV_CERT_THUMBPRINT`（证书 SHA-1 指纹，去除空格）；
+   5. 流水线会执行
+      `signtool sign /sha1 <thumbprint> /fd SHA256 /tr <RFC3161> /td SHA256`。
+
+   本地验证：`signtool verify /pa /all /v relayup_app.exe`。
+
+3. **PFX 证书（兼容路径）**
+
+   | Secret | 用途 |
+   | --- | --- |
+   | `WINDOWS_CERT_PFX_BASE64` | base64 编码的 `.pfx` |
+   | `WINDOWS_CERT_PASSWORD` | `.pfx` 密码 |
+
+   仅适用于可导出证书；多数 EV 证书不可导出，应使用上面两种方式。
+
+macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 时间戳。
 
 本地复现打包（macOS）：
 
