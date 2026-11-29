@@ -107,8 +107,10 @@ void test_lock()
         CHECK(!second.ok());
         CHECK(!second.ok() && second.error().code == relayup::ErrorCode::AlreadyRunning);
     }
-    auto again = relayup::ScopedLock::acquire(dir / "apply.lock");
-    CHECK(again.ok());
+    {
+        auto again = relayup::ScopedLock::acquire(dir / "apply.lock");
+        CHECK(again.ok());
+    }
     std::filesystem::remove_all(dir);
 }
 
