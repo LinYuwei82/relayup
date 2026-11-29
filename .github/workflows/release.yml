@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-macos:
+    name: package (macos)
+    runs-on: macos-latest
+    env:
+      # 未配置证书时跳过签名，产出未签名产物。
+      HAS_SIGNING_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure
+        run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-release --parallel 4
+
+      - name: Import signing certificate (optional)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain \
+            -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k actions build.keychain
+
+      - name: Codesign (optional)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          for bin in relayup_app relayup_demo relayup_sign relayup_delta relayup_integration; do
+            codesign --force --options runtime --timestamp \
+              --sign "$SIGN_IDENTITY" "build-release/$bin"
+          done
+
+      - name: Note unsigned build
+        if: env.HAS_SIGNING_CERT != 'true'
+        run: echo "未配置 MACOS_CERT_P12，本次产出未签名二进制。"
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp README.md LICENSE dist/
+          arch="$(uname -m)"
+          tar -C build-release -czf "dist/relayup-${VERSION}-macos-${arch}.tar.gz" \
+            relayup_app relayup_demo relayup_sign relayup_delta relayup_integration
+          (cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS-macos.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relayup-macos
+          path: dist/*
+          if-no-files-found: error
+
+  package-windows:
+    name: package (windows)
+    runs-on: windows-latest
+    env:
+      HAS_SIGNING_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure
+        run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-release --config Release --parallel 4
+
+      - name: Sign (optional)
+        if: env.HAS_SIGNING_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+            ForEach-Object { "build-release\Release\$_.exe" }
+          foreach ($file in $files) {
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD `
+              /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "sign failed: $file" }
+          }
+
+      - name: Note unsigned build
+        if: env.HAS_SIGNING_CERT != 'true'
+        run: echo "未配置 WINDOWS_CERT_PFX_BASE64，本次产出未签名二进制。"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item README.md, LICENSE -Destination dist/
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+            ForEach-Object { "build-release\Release\$_.exe" }
+          Compress-Archive -Path $files `
+            -DestinationPath "dist\relayup-$env:VERSION-windows-x64.zip" -Force
+          Get-FileHash "dist\relayup-$env:VERSION-windows-x64.zip" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii "dist\SHA256SUMS-windows.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relayup-windows
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish (tag only)
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [package-macos, package-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+          fi

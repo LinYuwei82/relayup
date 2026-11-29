@@ -662,6 +662,41 @@ C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
 发布时把 `patch_sha256`/`patch_size` 填到 `sha256`/`size`，`result_sha256`/`result_size` 照抄，
 `base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时整个增量更新失败，不会产生半成品。
 
+### 发布打包与签名流水线
+
+[.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 或手动
+`workflow_dispatch` 时构建并打包：
+
+- macOS：`relayup-<version>-macos-<arch>.tar.gz`（`relayup_app` / `relayup_demo` /
+  `relayup_sign` / `relayup_delta` / `relayup_integration`）。
+- Windows：`relayup-<version>-windows-x64.zip`（同名 `.exe`）。
+- 两个平台都会附带 `README.md`、`LICENSE` 与 `SHA256SUMS-<platform>.txt`。
+- 推送 tag 时自动创建/更新 GitHub Release；手动运行只上传 Actions artifacts。
+
+默认**不签名**：未配置证书时日志会明确提示“产出未签名二进制”。配置以下 secrets 后自动签名：
+
+| Secret | 用途 |
+| --- | --- |
+| `MACOS_CERT_P12` | base64 编码的 `.p12` 开发者证书 |
+| `MACOS_CERT_PASSWORD` | `.p12` 密码 |
+| `MACOS_SIGN_IDENTITY` | `codesign` 使用的证书标识（如 `Developer ID Application: ...`） |
+| `WINDOWS_CERT_PFX_BASE64` | base64 编码的 `.pfx` 代码签名证书 |
+| `WINDOWS_CERT_PASSWORD` | `.pfx` 密码 |
+
+macOS 签名使用 hardened runtime；Windows 使用 `signtool` + SHA-256 时间戳。
+公证（notarytool）与 Windows EV 证书的硬件令牌签名尚未接入，需要在签名流水线中补齐。
+
+本地复现打包（macOS）：
+
+```bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release --parallel 4
+mkdir -p dist && cp README.md LICENSE dist/
+tar -C build-release -czf "dist/relayup-$(git describe --tags --always)-macos-$(uname -m).tar.gz" \
+  relayup_app relayup_demo relayup_sign relayup_delta relayup_integration
+(cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS-macos.txt)
+```
+
 ### 本地文件源 demo
 
 `FileSystemProvider` 约定：
