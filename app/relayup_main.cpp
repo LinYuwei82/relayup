@@ -127,6 +127,116 @@ Args parse_args(int argc, char **argv, bool &ok)
     return args;
 }
 
+// XPC/特权助手模式：只接受带签名绑定的 journal + 预配置安装根，
+// 避免被沙盒内应用借用助手写入任意目录。
+bool validate_xpc_helper(const Args &args, const relayup::Journal &journal)
+{
+    if (!args.xpc_helper)
+        return true;
+    if (args.install_root.empty() || args.public_key.empty()) {
+        append_log(args.work, "xpc-helper rejected: missing --install-root or --public-key");
+        return false;
+    }
+    if (journal.manifest_raw.empty()) {
+        append_log(args.work, "xpc-helper rejected: journal has no signed manifest binding");
+        return false;
+    }
+    return true;
+}
+
+// 自更新交接：新更新器先写 ack，证明自己已成功启动。
+void write_ready_marker(const std::filesystem::path &ack)
+{
+    if (ack.empty())
+        return;
+    std::error_code ec;
+    std::filesystem::create_directories(ack.parent_path(), ec);
+    std::ofstream output(ack);
+    output << "ready";
+}
+
+// 新更新器需要等旧更新器释放锁；普通启动不等待。
+bool wait_for_parent(const Args &args)
+{
+    if (!args.wait_pid)
+        return true;
+    auto waited = relayup::wait_for_exit(*args.wait_pid, std::chrono::seconds{60});
+    if (!waited) {
+        append_log(args.work, "wait pid failed: " + waited.error().message);
+        return false;
+    }
+    append_log(args.work, "parent exited; continue");
+    return true;
+}
+
+// 返回非空退出码表示 main 应直接返回；nullopt 表示继续执行本次更新。
+std::optional<int> run_self_update(const Args &args)
+{
+    if (args.no_self_update || args.updater_manifest.empty())
+        return std::nullopt;
+
+    // 自更新必须用编译期/部署时固定的 Ed25519 公钥验签；没有公钥就不升级更新器。
+    if (args.public_key.empty()) {
+        append_log(args.work, "self-update skipped: missing --public-key (never trust unsigned)");
+        return std::nullopt;
+    }
+
+    auto parsed_key = relayup::Ed25519Verifier::from_base64(args.public_key);
+    if (!parsed_key) {
+        append_log(args.work,
+                   "self-update skipped: invalid public key: " + parsed_key.error().message);
+        return std::nullopt;
+    }
+
+    auto verifier = std::make_shared<relayup::Ed25519Verifier>(parsed_key.take());
+    relayup::SelfUpdater self(args.work, verifier);
+    auto release = self.check(args.updater_manifest, args.current_updater_build);
+    if (!release) {
+        append_log(args.work, "self-update check failed: " + release.error().message);
+        return std::nullopt;
+    }
+    if (!release.value())
+        return std::nullopt;
+
+    append_log(args.work, "updater self-update available: " + release.value()->version);
+    auto staged = self.stage(*release.value());
+    if (!staged) {
+        append_log(args.work, "self-update stage failed: " + staged.error().message);
+        return std::nullopt;
+    }
+
+    const std::uint64_t parent = args.wait_pid.value_or(relayup::current_pid());
+    auto handed = self.handoff(staged.value(), args.journal, args.install_root, args.lock,
+                               parent, std::chrono::seconds{10}, args.public_key);
+    if (handed && handed.value()) {
+        append_log(args.work, "new updater ready; old updater exits");
+        return 0;
+    }
+    append_log(args.work, "self-update handoff failed; continue with old updater");
+    return std::nullopt;
+}
+
+int apply_and_log(const Args &args, relayup::Journal journal)
+{
+    relayup::ApplyOptions options;
+    options.expected_install_root = args.install_root;
+    options.require_platform_signature = args.require_platform_signature;
+    options.require_notarization = args.require_notarization;
+    options.require_signing_identity = args.require_signing_identity;
+    options.manifest_public_key = args.public_key;
+    options.enforce_helper_boundary = args.xpc_helper;
+
+    auto applied = relayup::apply_journal(std::move(journal), args.journal, options);
+    if (!applied) {
+        append_log(args.work, "apply failed at " + applied.error().stage + ": " +
+                                  applied.error().message);
+        return 1;
+    }
+
+    append_log(args.work, "apply committed");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -159,13 +269,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // 自更新交接：新更新器先写 ack，证明自己已成功启动。
-    if (!args.ack.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(args.ack.parent_path(), ec);
-        std::ofstream ack(args.ack);
-        ack << "ready";
-    }
+    write_ready_marker(args.ack);
 
     // 新更新器需要等旧更新器释放锁；普通启动不等待。
     const auto lock_wait = args.ack.empty() ? std::chrono::milliseconds{0}
@@ -182,88 +286,14 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // XPC/特权助手模式：只接受带签名绑定的 journal + 预配置安装根，
-    // 避免被沙盒内应用借用助手写入任意目录。
-    if (args.xpc_helper) {
-        if (args.install_root.empty() || args.public_key.empty()) {
-            append_log(args.work,
-                       "xpc-helper rejected: missing --install-root or --public-key");
-            return 6;
-        }
-        if (journal.value().manifest_raw.empty()) {
-            append_log(args.work,
-                       "xpc-helper rejected: journal has no signed manifest binding");
-            return 6;
-        }
-    }
+    if (!validate_xpc_helper(args, journal.value()))
+        return 6;
 
-    if (args.wait_pid) {
-        auto waited = relayup::wait_for_exit(*args.wait_pid, std::chrono::seconds{60});
-        if (!waited) {
-            append_log(args.work, "wait pid failed: " + waited.error().message);
-            return 4;
-        }
-        append_log(args.work, "parent exited; continue");
-    }
+    if (!wait_for_parent(args))
+        return 4;
 
-    if (!args.no_self_update && !args.updater_manifest.empty()) {
-        // 自更新必须用编译期/部署时固定的 Ed25519 公钥验签；没有公钥就不升级更新器。
-        if (args.public_key.empty()) {
-            append_log(args.work,
-                       "self-update skipped: missing --public-key (never trust unsigned)");
-        } else {
-            auto parsed_key = relayup::Ed25519Verifier::from_base64(args.public_key);
-            if (!parsed_key) {
-                append_log(args.work, "self-update skipped: invalid public key: " +
-                                          parsed_key.error().message);
-            } else {
-                auto verifier =
-                    std::make_shared<relayup::Ed25519Verifier>(parsed_key.take());
-                relayup::SelfUpdater self(args.work, verifier);
-                auto release = self.check(args.updater_manifest, args.current_updater_build);
-                if (!release) {
-                    append_log(args.work,
-                               "self-update check failed: " + release.error().message);
-                } else if (release.value()) {
-                    append_log(args.work, "updater self-update available: " +
-                                              release.value()->version);
-                    auto staged = self.stage(*release.value());
-                    if (!staged) {
-                        append_log(args.work,
-                                   "self-update stage failed: " + staged.error().message);
-                    } else {
-                        const std::uint64_t parent =
-                            args.wait_pid.value_or(relayup::current_pid());
-                        auto handed = self.handoff(staged.value(), args.journal,
-                                                   args.install_root, args.lock, parent,
-                                                   std::chrono::seconds{10},
-                                                   args.public_key);
-                        if (handed && handed.value()) {
-                            append_log(args.work, "new updater ready; old updater exits");
-                            return 0;
-                        }
-                        append_log(args.work,
-                                   "self-update handoff failed; continue with old updater");
-                    }
-                }
-            }
-        }
-    }
+    if (auto code = run_self_update(args))
+        return *code;
 
-    relayup::ApplyOptions options;
-    options.expected_install_root = args.install_root;
-    options.require_platform_signature = args.require_platform_signature;
-    options.require_notarization = args.require_notarization;
-    options.require_signing_identity = args.require_signing_identity;
-    options.manifest_public_key = args.public_key;
-    options.enforce_helper_boundary = args.xpc_helper;
-    auto applied = relayup::apply_journal(journal.take(), args.journal, options);
-    if (!applied) {
-        append_log(args.work, "apply failed at " + applied.error().stage + ": " +
-                                  applied.error().message);
-        return 1;
-    }
-
-    append_log(args.work, "apply committed");
-    return 0;
+    return apply_and_log(args, journal.take());
 }

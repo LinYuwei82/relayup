@@ -271,15 +271,10 @@ Result<void> finish_install(Journal &journal, const std::filesystem::path &journ
     return {};
 }
 
-} // namespace
-
-Result<void> apply_journal(Journal journal, const std::filesystem::path &journal_path,
-                           const ApplyOptions &options)
+// 目录边界：绝对路径、非根目录、特权助手模式不得越出预配置安装根。
+Result<void> validate_apply_targets(const Journal &journal, const ApplyOptions &options)
 {
     const std::filesystem::path install_root(journal.install_root);
-    const std::filesystem::path staging_root(journal.staging_root);
-    const std::filesystem::path payload = staging_root / "payload";
-
     if (journal.install_root.empty() || !install_root.is_absolute())
         return make_error(ErrorCode::InvalidJournal, "install_root 必须是绝对路径", "apply");
     if (install_root == install_root.root_path())
@@ -297,59 +292,66 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
                           "journal install_root 与预期安装目录不一致：" +
                               install_root.string(),
                           "apply");
+    return {};
+}
 
-    // 已经提交：重复执行必须幂等，不碰安装目录，只顺带清理旧备份。
-    if (journal.state == "committed") {
-        auto binding = verify_manifest_binding(journal, options);
-        if (!binding)
-            return binding.error();
-        cleanup_backups(journal, options.keep_backups);
-        return {};
-    }
+// 返回 true 表示崩溃恢复已处理完；false 表示应按正常流程继续。
+Result<bool> recover_interrupted(Journal &journal, const std::filesystem::path &journal_path,
+                                 const ApplyOptions &options)
+{
+    // journal 停在 applying/applied，说明上次更新在换目录或健康检查时中断。
+    if (journal.state != "applying" && journal.state != "applied")
+        return false;
 
-    auto binding = verify_manifest_binding(journal, options);
-    if (!binding)
-        return binding.error();
-
-    std::filesystem::path backup = backup_candidate(journal);
     std::error_code ec;
+    const std::filesystem::path install_root(journal.install_root);
+    const std::filesystem::path payload =
+        std::filesystem::path(journal.staging_root) / "payload";
+    const std::filesystem::path backup = backup_candidate(journal);
 
-    // 崩溃恢复：journal 停在 applying/applied，说明上次更新在换目录或健康检查时中断。
-    const bool recovering = journal.state == "applying" || journal.state == "applied";
-    if (recovering) {
-        if (!std::filesystem::is_directory(install_root)) {
-            // 旧目录已移走、新目录还没换入：把 payload 换进来。
-            if (std::filesystem::is_directory(backup) &&
-                std::filesystem::is_directory(payload)) {
-                auto digest = sha256_tree(payload);
-                if (!digest)
-                    return digest.error();
-                if (digest.value() != journal.artifact_sha256)
-                    return make_error(ErrorCode::HashMismatch,
-                                      "崩溃恢复复核 payload 哈希失败", "recover");
-                std::filesystem::rename(payload, install_root, ec);
-                if (ec)
-                    return make_error(ErrorCode::Internal,
-                                      "崩溃恢复：换入新目录失败（" + ec.message() + "）",
-                                      "recover", false, ec.value());
-            } else {
+    if (!std::filesystem::is_directory(install_root)) {
+        // 旧目录已移走、新目录还没换入：把 payload 换进来。
+        if (std::filesystem::is_directory(backup) &&
+            std::filesystem::is_directory(payload)) {
+            auto digest = sha256_tree(payload);
+            if (!digest)
+                return digest.error();
+            if (digest.value() != journal.artifact_sha256)
+                return make_error(ErrorCode::HashMismatch, "崩溃恢复复核 payload 哈希失败",
+                                  "recover");
+            std::filesystem::rename(payload, install_root, ec);
+            if (ec)
                 return make_error(ErrorCode::Internal,
-                                  "崩溃恢复失败：安装目录与备份均不可用", "recover");
-            }
+                                  "崩溃恢复：换入新目录失败（" + ec.message() + "）",
+                                  "recover", false, ec.value());
+        } else {
+            return make_error(ErrorCode::Internal,
+                              "崩溃恢复失败：安装目录与备份均不可用", "recover");
         }
-
-        // 备份仍在（或状态已是 applied）：安装目录里是新版本，补做启动与健康检查。
-        if (std::filesystem::is_directory(backup) || journal.state == "applied") {
-            auto finished = finish_install(
-                journal, journal_path, backup, options,
-                signature_options_for(journal, backup, options), true);
-            if (!finished)
-                return finished;
-            cleanup_backups(journal, options.keep_backups);
-            return {};
-        }
-        // applying 且没有备份：崩溃发生在换目录之前，按正常流程继续。
     }
+
+    // 备份仍在（或状态已是 applied）：安装目录里是新版本，补做启动与健康检查。
+    if (std::filesystem::is_directory(backup) || journal.state == "applied") {
+        auto finished = finish_install(
+            journal, journal_path, backup, options,
+            signature_options_for(journal, backup, options), true);
+        if (!finished)
+            return finished.error();
+        cleanup_backups(journal, options.keep_backups);
+        return true;
+    }
+    // applying 且没有备份：崩溃发生在换目录之前，按正常流程继续。
+    return false;
+}
+
+// 正常提交流程：复核 payload、备份旧目录、换入新目录、启动并做健康检查。
+Result<void> commit_install(Journal &journal, const std::filesystem::path &journal_path,
+                            const ApplyOptions &options)
+{
+    const std::filesystem::path install_root(journal.install_root);
+    const std::filesystem::path payload =
+        std::filesystem::path(journal.staging_root) / "payload";
+    std::error_code ec;
 
     if (!std::filesystem::is_directory(payload))
         return make_error(ErrorCode::NotFound, "payload 不存在：" + payload.string(), "apply");
@@ -361,6 +363,7 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
         return make_error(ErrorCode::HashMismatch, "更新器复核 payload 哈希失败", "apply");
 
     // 备份目录已存在时追加序号，并把最终路径写回 journal，崩溃恢复才能找到它。
+    std::filesystem::path backup = backup_candidate(journal);
     if (std::filesystem::exists(backup, ec)) {
         int index = 1;
         std::filesystem::path candidate = backup;
@@ -398,6 +401,34 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
     cleanup_backups(journal, options.keep_backups);
     return {};
+}
+
+} // namespace
+
+Result<void> apply_journal(Journal journal, const std::filesystem::path &journal_path,
+                           const ApplyOptions &options)
+{
+    auto validated = validate_apply_targets(journal, options);
+    if (!validated)
+        return validated.error();
+
+    auto binding = verify_manifest_binding(journal, options);
+    if (!binding)
+        return binding.error();
+
+    // 已经提交：重复执行必须幂等，不碰安装目录，只顺带清理旧备份。
+    if (journal.state == "committed") {
+        cleanup_backups(journal, options.keep_backups);
+        return {};
+    }
+
+    auto recovered = recover_interrupted(journal, journal_path, options);
+    if (!recovered)
+        return recovered.error();
+    if (recovered.value())
+        return {};
+
+    return commit_install(journal, journal_path, options);
 }
 
 } // namespace relayup

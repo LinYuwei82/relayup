@@ -168,6 +168,76 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
     return artifact;
 }
 
+// Release Notes 支持 release_notes / notes 两种字段名，缺失时为空。
+void fill_release_notes(UpdateInfo &info, const json::Value &root)
+{
+    if (const json::Value *notes = root.find("release_notes"); notes) {
+        if (notes->is_string())
+            info.release_notes = notes->string;
+    } else if (const json::Value *notes = root.find("notes"); notes && notes->is_string()) {
+        info.release_notes = notes->string;
+    }
+    if (const json::Value *url = root.find("release_notes_url"); url && url->is_string())
+        info.release_notes_url = url->string;
+}
+
+// 平台过滤字段；minimum_system_version / supported_architectures 为别名（对齐 Sparkle）。
+void fill_platform_filter(UpdateInfo &info, const json::Value &root)
+{
+    const json::Value *minimum = root.find("minimum_os");
+    if (!minimum)
+        minimum = root.find("minimum_system_version");
+    if (minimum && minimum->is_string())
+        info.minimum_os = minimum->string;
+
+    const json::Value *architectures = root.find("architectures");
+    if (!architectures)
+        architectures = root.find("supported_architectures");
+    if (architectures && architectures->is_array()) {
+        for (const auto &entry : architectures->children) {
+            if (entry.is_string() && !entry.string.empty())
+                info.architectures.push_back(entry.string);
+        }
+    }
+}
+
+// rollout 支持数字或 {"percentage": n}，超出 0-100 时截断。
+void fill_rollout(UpdateInfo &info, const json::Value &root)
+{
+    info.rollout = 100;
+    const json::Value *rollout = root.find("rollout");
+    if (!rollout)
+        return;
+    const json::Value *percentage =
+        rollout->is_object() ? rollout->find("percentage") : rollout;
+    if (!percentage)
+        return;
+    const double value = percentage->as_number(100.0);
+    info.rollout = static_cast<int>(value < 0 ? 0 : (value > 100 ? 100 : value));
+}
+
+// updater 段可选；存在但字段不完整时忽略，解析错误仍然上报。
+Result<std::optional<UpdaterInfo>> parse_updater(const json::Value &root)
+{
+    const json::Value *updater = root.find("updater");
+    if (!updater || !updater->is_object())
+        return std::optional<UpdaterInfo>{};
+
+    UpdaterInfo info;
+    info.version = updater->find("version") ? updater->find("version")->as_string() : "";
+    info.build =
+        updater->find("build") ? static_cast<int>(updater->find("build")->as_u64(0)) : 0;
+    if (const json::Value *artifact = updater->find("artifact")) {
+        auto parsed = parse_artifact(*artifact, "check");
+        if (!parsed)
+            return parsed.error();
+        info.artifact = parsed.take();
+    }
+    if (info.version.empty() || info.build <= 0 || info.artifact.url.empty())
+        return std::optional<UpdaterInfo>{};
+    return std::optional<UpdaterInfo>{std::move(info)};
+}
+
 Result<void> copy_tree(const std::filesystem::path &source, const std::filesystem::path &dest)
 {
     std::error_code ec;
@@ -235,70 +305,28 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
     bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
-    // Release Notes 支持 release_notes / notes 两种字段名，缺失时为空。
-    if (const json::Value *notes = root.find("release_notes"); notes) {
-        if (notes->is_string())
-            bundle.info.release_notes = notes->string;
-    } else if (const json::Value *notes = root.find("notes"); notes && notes->is_string()) {
-        bundle.info.release_notes = notes->string;
-    }
-    if (const json::Value *url = root.find("release_notes_url"); url && url->is_string())
-        bundle.info.release_notes_url = url->string;
-    // 平台过滤字段；minimum_system_version / supported_architectures 为别名（对齐 Sparkle）。
-    const json::Value *minimum = root.find("minimum_os");
-    if (!minimum)
-        minimum = root.find("minimum_system_version");
-    if (minimum && minimum->is_string())
-        bundle.info.minimum_os = minimum->string;
-    const json::Value *architectures = root.find("architectures");
-    if (!architectures)
-        architectures = root.find("supported_architectures");
-    if (architectures && architectures->is_array()) {
-        for (const auto &entry : architectures->children) {
-            if (entry.is_string() && !entry.string.empty())
-                bundle.info.architectures.push_back(entry.string);
-        }
-    }
-    // rollout 支持数字或 {"percentage": n}，超出 0-100 时截断。
-    bundle.info.rollout = 100;
-    if (const json::Value *rollout = root.find("rollout")) {
-        const json::Value *percentage = rollout->is_object() ? rollout->find("percentage")
-                                                             : rollout;
-        if (percentage) {
-            const double value = percentage->as_number(100.0);
-            bundle.info.rollout = static_cast<int>(value < 0 ? 0 : (value > 100 ? 100 : value));
-        }
-    }
+    fill_release_notes(bundle.info, root);
+    fill_platform_filter(bundle.info, root);
+    fill_rollout(bundle.info, root);
     bundle.signature_url =
         root.find("signature_url") ? root.find("signature_url")->as_string() : "";
 
     if (bundle.info.version.empty() || bundle.info.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "清单缺少 version/build", "check");
 
-    if (const json::Value *artifact = root.find("artifact")) {
-        auto parsed_artifact = parse_artifact(*artifact, "check");
-        if (!parsed_artifact)
-            return parsed_artifact.error();
-        bundle.info.artifact = parsed_artifact.take();
-    } else {
+    const json::Value *artifact = root.find("artifact");
+    if (!artifact)
         return make_error(ErrorCode::InvalidManifest, "清单缺少 artifact", "check");
-    }
+    auto parsed_artifact = parse_artifact(*artifact, "check");
+    if (!parsed_artifact)
+        return parsed_artifact.error();
+    bundle.info.artifact = parsed_artifact.take();
 
-    if (const json::Value *updater = root.find("updater"); updater && updater->is_object()) {
-        UpdaterInfo info;
-        info.version = updater->find("version") ? updater->find("version")->as_string() : "";
-        info.build = updater->find("build")
-                         ? static_cast<int>(updater->find("build")->as_u64(0))
-                         : 0;
-        if (const json::Value *artifact = updater->find("artifact")) {
-            auto parsed_artifact = parse_artifact(*artifact, "check");
-            if (!parsed_artifact)
-                return parsed_artifact.error();
-            info.artifact = parsed_artifact.take();
-        }
-        if (!info.version.empty() && info.build > 0 && !info.artifact.url.empty())
-            bundle.info.updater = std::move(info);
-    }
+    auto updater = parse_updater(root);
+    if (!updater)
+        return updater.error();
+    if (updater.value())
+        bundle.info.updater = std::move(*updater.value());
 
     return bundle;
 }

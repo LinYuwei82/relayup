@@ -126,7 +126,118 @@ int rollout_bucket(std::string_view device_id, const UpdateInfo &info)
     return static_cast<int>(value % 100);
 }
 
-// 增量更新的基础：把旧安装目录整棵复制到 payload，拒绝符号链接。
+struct VerifiedManifest {
+    UpdateInfo info;
+    std::string raw;
+    std::string signature;
+};
+
+// 拉取清单并验签；只有验签通过才把 raw/signature 交给调用方做 journal 绑定。
+Result<VerifiedManifest> fetch_verified_manifest(UpdateProvider &provider,
+                                                 const SignatureVerifier &verifier,
+                                                 std::stop_token token)
+{
+    auto bundle = provider.fetch_manifest(token);
+    if (!bundle)
+        return bundle.error();
+    auto verified = verifier.verify(bundle.value().raw, bundle.value().info.signature);
+    if (!verified)
+        return verified.error();
+
+    VerifiedManifest manifest;
+    manifest.raw = bundle.value().raw;
+    manifest.signature = bundle.value().info.signature;
+    manifest.info = bundle.take().info;
+    return manifest;
+}
+
+// 防降级：已见最高 build 取“本地状态”和“当前版本”的较大值。
+// 只拒绝“比当前新、但比已见最高旧”的重放；低于等于当前版本仍按 UpToDate 处理。
+Result<detail::DowngradeState> record_seen_build(const std::filesystem::path &state_path,
+                                                 int current_build,
+                                                 std::string_view current_version,
+                                                 const UpdateInfo &info)
+{
+    auto state = read_downgrade_state(state_path);
+    if (!state)
+        return state.error();
+
+    const int highest_seen = std::max(state.value().highest_build, current_build);
+    if (info.build > current_build && info.build < highest_seen) {
+        return make_error(ErrorCode::DowngradeRejected,
+                          "拒绝降级：清单 build " + std::to_string(info.build) +
+                              " 低于已见最高 build " + std::to_string(highest_seen),
+                          "check");
+    }
+
+    if (info.build > state.value().highest_build) {
+        auto saved = write_downgrade_state(state_path, info.build, info.version,
+                                           state.value().skipped_build,
+                                           state.value().skipped_version);
+        if (!saved)
+            return saved.error();
+    } else if (state.value().highest_build < current_build) {
+        // 首次运行或状态丢失：用当前版本建立基线，避免之后被回放到旧 build。
+        auto saved = write_downgrade_state(state_path, current_build, current_version,
+                                           state.value().skipped_build,
+                                           state.value().skipped_version);
+        if (!saved)
+            return saved.error();
+    }
+    return state.take();
+}
+
+// 渠道只影响“本次是否下发”，签名与防降级已在调用前完成。
+void apply_channel_gate(const UpdateOptions &options, CheckResult &result)
+{
+    if (!result.available)
+        return;
+    const bool channel_allowed = options.channel.empty() || result.info.channel.empty() ||
+                                 result.info.channel == options.channel;
+    if (!channel_allowed) {
+        result.available = false;
+        result.unavailable_reason = "该版本不在当前渠道（" + options.channel + "）";
+    }
+}
+
+// 灰度：同一设备访问同一版本必须落进同一桶。
+Result<void> apply_rollout_gate(const UpdateOptions &options, CheckResult &result)
+{
+    if (!result.available || result.info.rollout >= 100)
+        return {};
+
+    auto device_id = resolve_device_id(options);
+    if (!device_id)
+        return device_id.error();
+    if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout) {
+        result.available = false;
+        result.unavailable_reason = "未进入本版本的灰度范围";
+    }
+    return {};
+}
+
+// 用户主动跳过的是“这一个 build”；清单出现更高 build 时照常提示。
+void apply_skip_gate(const detail::DowngradeState &state, CheckResult &result)
+{
+    if (result.available && state.skipped_build > 0 &&
+        result.info.build == state.skipped_build) {
+        result.available = false;
+        result.unavailable_reason = "已跳过该版本";
+    }
+}
+
+// 最低系统版本 / 架构过滤：不满足时静默不下发，但给出原因。
+void apply_platform_gate(CheckResult &result)
+{
+    if (!result.available)
+        return;
+    std::string reason;
+    if (!platform_supports(result.info, &reason)) {
+        result.available = false;
+        result.unavailable_reason = reason;
+    }
+}
+
 } // namespace
 
 bool is_newer_version(std::string_view candidate_version, int candidate_build,
@@ -238,103 +349,39 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
         return make_error(ErrorCode::Internal, "provider/verifier 未初始化", "check");
     }
 
-    auto bundle = provider_->fetch_manifest(token);
-    if (!bundle) {
-        finish(bundle.error().code == ErrorCode::Cancelled ? UpdateState::Cancelled
-                                                           : UpdateState::Failed);
-        return bundle.error();
-    }
-
-    auto verified = verifier_->verify(bundle.value().raw, bundle.value().info.signature);
-    if (!verified) {
-        finish(UpdateState::Failed);
-        return verified.error();
+    auto manifest = fetch_verified_manifest(*provider_, *verifier_, token);
+    if (!manifest) {
+        finish(manifest.error().code == ErrorCode::Cancelled ? UpdateState::Cancelled
+                                                             : UpdateState::Failed);
+        return manifest.error();
     }
 
     CheckResult result;
-    // 先保存验签通过的原始清单，bundle.take() 之后这些字段就失效了。
-    const std::string binding_raw = bundle.value().raw;
-    const std::string binding_signature = bundle.value().info.signature;
-    result.info = bundle.take().info;
-    manifest_raw_ = binding_raw;
-    manifest_signature_ = binding_signature;
+    // 先保存验签通过的原始清单，字段随后会移交给 result/绑定状态。
+    manifest_raw_ = std::move(manifest.value().raw);
+    manifest_signature_ = std::move(manifest.value().signature);
+    result.info = std::move(manifest.value().info);
     checked_version_ = result.info.version;
     checked_build_ = result.info.build;
     have_manifest_binding_ = true;
     result.available = is_newer_version(result.info.version, result.info.build,
                                         current_version, current_build);
 
-    // 防降级：已见最高 build 取“本地状态”和“当前版本”的较大值。
-    // 只拒绝“比当前新、但比已见最高旧”的重放；低于等于当前版本仍按 UpToDate 处理。
     const std::filesystem::path state_path = state_file_path(options_);
-    auto state = read_downgrade_state(state_path);
+    auto state = record_seen_build(state_path, current_build, current_version, result.info);
     if (!state) {
         finish(UpdateState::Failed);
         return state.error();
     }
-    const int highest_seen = std::max(state.value().highest_build, current_build);
-    if (result.info.build > current_build && result.info.build < highest_seen) {
+
+    apply_channel_gate(options_, result);
+    auto rollout = apply_rollout_gate(options_, result);
+    if (!rollout) {
         finish(UpdateState::Failed);
-        return make_error(ErrorCode::DowngradeRejected,
-                          "拒绝降级：清单 build " + std::to_string(result.info.build) +
-                              " 低于已见最高 build " + std::to_string(highest_seen),
-                          "check");
+        return rollout.error();
     }
-
-    if (result.info.build > state.value().highest_build) {
-        auto saved = write_downgrade_state(state_path, result.info.build, result.info.version,
-                                           state.value().skipped_build,
-                                           state.value().skipped_version);
-        if (!saved) {
-            finish(UpdateState::Failed);
-            return saved.error();
-        }
-    } else if (state.value().highest_build < current_build) {
-        // 首次运行或状态丢失：用当前版本建立基线，避免之后被回放到旧 build。
-        auto saved = write_downgrade_state(state_path, current_build, current_version,
-                                           state.value().skipped_build,
-                                           state.value().skipped_version);
-        if (!saved) {
-            finish(UpdateState::Failed);
-            return saved.error();
-        }
-    }
-
-    // 渠道与灰度：只影响“本次是否下发”，签名与防降级已在上方完成。
-    const bool channel_allowed = options_.channel.empty() || result.info.channel.empty() ||
-                                 result.info.channel == options_.channel;
-    if (result.available && !channel_allowed) {
-        result.available = false;
-        result.unavailable_reason = "该版本不在当前渠道（" + options_.channel + "）";
-    }
-
-    if (result.available && result.info.rollout < 100) {
-        auto device_id = resolve_device_id(options_);
-        if (!device_id) {
-            finish(UpdateState::Failed);
-            return device_id.error();
-        }
-        if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout) {
-            result.available = false;
-            result.unavailable_reason = "未进入本版本的灰度范围";
-        }
-    }
-
-    // 用户主动跳过的是“这一个 build”；清单出现更高 build 时照常提示。
-    if (result.available && state.value().skipped_build > 0 &&
-        result.info.build == state.value().skipped_build) {
-        result.available = false;
-        result.unavailable_reason = "已跳过该版本";
-    }
-
-    // 最低系统版本 / 架构过滤：不满足时静默不下发，但给出原因。
-    if (result.available) {
-        std::string reason;
-        if (!platform_supports(result.info, &reason)) {
-            result.available = false;
-            result.unavailable_reason = reason;
-        }
-    }
+    apply_skip_gate(state.value(), result);
+    apply_platform_gate(result);
 
     finish(result.available ? UpdateState::Available : UpdateState::UpToDate);
     return result;

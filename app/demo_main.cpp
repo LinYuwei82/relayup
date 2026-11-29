@@ -95,16 +95,8 @@ bool parse(int argc, char **argv, Args &args)
            !args.updater.empty();
 }
 
-} // namespace
-
-int main(int argc, char **argv)
+relayup::UpdateOptions make_options(const Args &args)
 {
-    Args args;
-    if (!parse(argc, argv, args)) {
-        usage();
-        return 2;
-    }
-
     relayup::UpdateOptions options;
     options.product = "demo";
     options.work_root = args.work;
@@ -117,20 +109,70 @@ int main(int argc, char **argv)
     options.updater_build = args.updater_build;
     // 写 journal 签名绑定，并让更新器带上同一个公钥复核。
     options.manifest_public_key = args.public_key;
+    return options;
+}
 
-    std::shared_ptr<const relayup::SignatureVerifier> verifier;
-    if (args.public_key.empty()) {
+std::shared_ptr<const relayup::SignatureVerifier> make_verifier(const std::string &public_key)
+{
+    if (public_key.empty()) {
         std::cerr << "missing --public-key; refusing to run without Ed25519 verification\n";
-        return 2;
+        return nullptr;
     }
-    auto ed25519 = relayup::Ed25519Verifier::from_base64(args.public_key);
+    auto ed25519 = relayup::Ed25519Verifier::from_base64(public_key);
     if (!ed25519) {
         std::cerr << "invalid public key: " << ed25519.error().message << '\n';
+        return nullptr;
+    }
+    return std::make_shared<relayup::Ed25519Verifier>(ed25519.take());
+}
+
+int stage_and_apply(relayup::UpdateManager &manager, const relayup::CheckResult &checked,
+                    bool apply)
+{
+    const auto &info = checked.info;
+    std::cout << "update available: " << info.version << " build " << info.build << '\n';
+
+    auto staged = manager.download_and_stage(
+        info, {}, [](std::uint64_t done, std::uint64_t total) {
+            std::cout << "  staged " << done << "/" << total << " bytes\n";
+        });
+    if (!staged) {
+        std::cerr << "stage failed: " << staged.error().message << '\n';
+        return 1;
+    }
+    std::cout << "journal: " << staged.value().journal_path << '\n';
+    std::cout << "payload: " << staged.value().payload << '\n';
+
+    if (!apply) {
+        std::cout << "dry run; pass --apply to hand off to the updater\n";
+        return 0;
+    }
+
+    auto receipt = manager.apply_and_relaunch(staged.value());
+    if (!receipt) {
+        std::cerr << "handoff failed: " << receipt.error().message << '\n';
+        return 1;
+    }
+    std::cout << "updater launched pid=" << receipt.value().updater_pid
+              << "; this process must exit now\n";
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    Args args;
+    if (!parse(argc, argv, args)) {
+        usage();
         return 2;
     }
-    verifier = std::make_shared<relayup::Ed25519Verifier>(ed25519.take());
 
-    relayup::UpdateManager manager(options,
+    auto verifier = make_verifier(args.public_key);
+    if (!verifier)
+        return 2;
+
+    relayup::UpdateManager manager(make_options(args),
                                    std::make_unique<relayup::FileSystemProvider>(args.source),
                                    verifier);
 
@@ -145,31 +187,5 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    const auto &info = checked.value().info;
-    std::cout << "update available: " << info.version << " build " << info.build << '\n';
-
-    auto staged = manager.download_and_stage(
-        info, {}, [](std::uint64_t done, std::uint64_t total) {
-            std::cout << "  staged " << done << "/" << total << " bytes\n";
-        });
-    if (!staged) {
-        std::cerr << "stage failed: " << staged.error().message << '\n';
-        return 1;
-    }
-    std::cout << "journal: " << staged.value().journal_path << '\n';
-    std::cout << "payload: " << staged.value().payload << '\n';
-
-    if (!args.apply) {
-        std::cout << "dry run; pass --apply to hand off to the updater\n";
-        return 0;
-    }
-
-    auto receipt = manager.apply_and_relaunch(staged.value());
-    if (!receipt) {
-        std::cerr << "handoff failed: " << receipt.error().message << '\n';
-        return 1;
-    }
-    std::cout << "updater launched pid=" << receipt.value().updater_pid
-              << "; this process must exit now\n";
-    return 0;
+    return stage_and_apply(manager, checked.value(), args.apply);
 }

@@ -45,45 +45,43 @@ bool write_text(const std::filesystem::path &path, const std::string &text)
     return static_cast<bool>(output);
 }
 
-} // namespace
-
-int main(int argc, char **argv)
+int keygen_command(int argc, char **argv)
 {
-    if (argc < 2)
-        return usage();
-    const std::string command = argv[1];
-
-    if (command == "keygen") {
-        std::filesystem::path prefix = "relayup-signing-key";
-        for (int i = 2; i < argc; ++i) {
-            const std::string flag = argv[i];
-            if (flag == "--out" && i + 1 < argc)
-                prefix = argv[++i];
-            else
-                return usage();
-        }
-        auto key = relayup::generate_ed25519_keypair();
-        if (!key)
-            return 1;
-        const std::filesystem::path public_path = prefix.string() + ".public";
-        const std::filesystem::path secret_path = prefix.string() + ".secret";
-        if (!write_text(public_path, key.value().public_key_base64() + "\n") ||
-            !write_text(secret_path, key.value().secret_key_base64() + "\n")) {
-            std::cerr << "failed to write key files\n";
-            return 1;
-        }
-        std::cout << "public_key=" << key.value().public_key_base64() << "\n";
-        std::cout << "public_file=" << public_path.string() << "\n";
-        std::cout << "secret_file=" << secret_path.string() << "\n";
-        return 0;
+    std::filesystem::path prefix = "relayup-signing-key";
+    for (int i = 2; i < argc; ++i) {
+        const std::string flag = argv[i];
+        if (flag == "--out" && i + 1 < argc)
+            prefix = argv[++i];
+        else
+            return usage();
     }
 
+    auto key = relayup::generate_ed25519_keypair();
+    if (!key)
+        return 1;
+    const std::filesystem::path public_path = prefix.string() + ".public";
+    const std::filesystem::path secret_path = prefix.string() + ".secret";
+    if (!write_text(public_path, key.value().public_key_base64() + "\n") ||
+        !write_text(secret_path, key.value().secret_key_base64() + "\n")) {
+        std::cerr << "failed to write key files\n";
+        return 1;
+    }
+    std::cout << "public_key=" << key.value().public_key_base64() << "\n";
+    std::cout << "public_file=" << public_path.string() << "\n";
+    std::cout << "secret_file=" << secret_path.string() << "\n";
+    return 0;
+}
+
+struct SignArgs {
     std::filesystem::path key_path;
     std::filesystem::path input_path;
     std::filesystem::path output_path;
     std::string public_key;
     std::filesystem::path signature_path;
+};
 
+bool parse_sign_args(int argc, char **argv, SignArgs &args)
+{
     for (int i = 2; i < argc; ++i) {
         const std::string flag = argv[i];
         auto next = [&](std::filesystem::path &out) {
@@ -93,69 +91,87 @@ int main(int argc, char **argv)
             return true;
         };
         if (flag == "--key") {
-            if (!next(key_path))
-                return usage();
+            if (!next(args.key_path))
+                return false;
         } else if (flag == "--input") {
-            if (!next(input_path))
-                return usage();
+            if (!next(args.input_path))
+                return false;
         } else if (flag == "--output") {
-            if (!next(output_path))
-                return usage();
+            if (!next(args.output_path))
+                return false;
         } else if (flag == "--signature") {
-            if (!next(signature_path))
-                return usage();
+            if (!next(args.signature_path))
+                return false;
         } else if (flag == "--public-key") {
             if (i + 1 >= argc)
-                return usage();
-            public_key = argv[++i];
+                return false;
+            args.public_key = argv[++i];
         } else {
-            return usage();
+            return false;
         }
     }
+    return true;
+}
 
-    if (input_path.empty())
+int sign_command(const SignArgs &args)
+{
+    if (args.key_path.empty())
         return usage();
-    const std::string message = read_text(input_path);
 
-    if (command == "sign") {
-        if (key_path.empty())
-            return usage();
-        auto key = relayup::ed25519_keypair_from_secret_base64(trim(read_text(key_path)));
-        if (!key) {
-            std::cerr << "invalid secret key: " << key.error().message << "\n";
-            return 1;
-        }
-        auto signature = relayup::ed25519_sign(key.value(), message);
-        if (!signature) {
-            std::cerr << "sign failed: " << signature.error().message << "\n";
-            return 1;
-        }
-        if (output_path.empty()) {
-            std::cout << signature.value() << "\n";
-        } else if (!write_text(output_path, signature.value() + "\n")) {
-            std::cerr << "failed to write signature\n";
-            return 1;
-        }
-        return 0;
+    const std::string message = read_text(args.input_path);
+    auto key = relayup::ed25519_keypair_from_secret_base64(trim(read_text(args.key_path)));
+    if (!key) {
+        std::cerr << "invalid secret key: " << key.error().message << "\n";
+        return 1;
     }
-
-    if (command == "verify") {
-        if (public_key.empty() || signature_path.empty())
-            return usage();
-        auto verifier = relayup::Ed25519Verifier::from_base64(public_key);
-        if (!verifier) {
-            std::cerr << "invalid public key: " << verifier.error().message << "\n";
-            return 1;
-        }
-        auto verified =
-            verifier.value().verify(message, trim(read_text(signature_path)));
-        if (!verified) {
-            std::cerr << "signature invalid: " << verified.error().message << "\n";
-            return 1;
-        }
-        std::cout << "signature ok\n";
-        return 0;
+    auto signature = relayup::ed25519_sign(key.value(), message);
+    if (!signature) {
+        std::cerr << "sign failed: " << signature.error().message << "\n";
+        return 1;
     }
+    if (args.output_path.empty()) {
+        std::cout << signature.value() << "\n";
+    } else if (!write_text(args.output_path, signature.value() + "\n")) {
+        std::cerr << "failed to write signature\n";
+        return 1;
+    }
+    return 0;
+}
 
-    return usage();
+int verify_command(const SignArgs &args)
+{
+    if (args.public_key.empty() || args.signature_path.empty())
+        return usage();
+
+    const std::string message = read_text(args.input_path);
+    auto verifier = relayup::Ed25519Verifier::from_base64(args.public_key);
+    if (!verifier) {
+        std::cerr << "invalid public key: " << verifier.error().message << "\n";
+        return 1;
+    }
+    auto verified = verifier.value().verify(message, trim(read_text(args.signature_path)));
+    if (!verified) {
+        std::cerr << "signature invalid: " << verified.error().message << "\n";
+        return 1;
+    }
+    std::cout << "signature ok\n";
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc < 2)
+        return usage();
+    const std::string command = argv[1];
+    if (command == "keygen")
+        return keygen_command(argc, argv);
+    if (command != "sign" && command != "verify")
+        return usage();
+
+    SignArgs args;
+    if (!parse_sign_args(argc, argv, args) || args.input_path.empty())
+        return usage();
+    return command == "sign" ? sign_command(args) : verify_command(args);
 }

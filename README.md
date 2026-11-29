@@ -270,7 +270,8 @@ cargo run --example update_demo -- \
   --version 1.0.0 --build 1 --public-key "$RELAYUP_PUBLIC_KEY" --apply
 ```
 
-> 项目约定：单个源文件不超过 500 行；测试、Rust 模块与 HTTP 实现都按此约定拆分。
+> 项目约定：单个源文件不超过 500 行；每个函数只承担单一职责，避免“上帝函数”，
+> 编排函数只做流程串联，细节下沉到匿名命名空间的小函数。测试、Rust 模块与 HTTP 实现都按此约定拆分。
 
 ---
 
