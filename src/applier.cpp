@@ -155,12 +155,15 @@ PlatformSignatureOptions signature_options_for(const Journal &journal,
 
 namespace detail {
 
-Result<void> relaunch(const Journal &journal)
+Result<void> relaunch(const Journal &journal, const ApplyOptions &options)
 {
     const auto exe = resolve_relaunch(journal);
     if (!std::filesystem::exists(exe))
         return make_error(ErrorCode::NotFound, "重启目标不存在：" + exe.string(), "apply");
-    return spawn_detached(exe, journal.relaunch_args, journal.install_root).ok()
+    SpawnCredentials credentials;
+    credentials.uid = options.relaunch_uid;
+    credentials.gid = options.relaunch_gid;
+    return spawn_detached(exe, journal.relaunch_args, journal.install_root, credentials).ok()
                ? Result<void>{}
                : Result<void>{make_error(ErrorCode::Internal, "重启程序失败", "apply")};
 }
@@ -172,7 +175,7 @@ namespace {
 using detail::relaunch;
 
 Result<void> rollback(Journal &journal, const std::filesystem::path &journal_path,
-                      const std::filesystem::path &backup)
+                      const std::filesystem::path &backup, const ApplyOptions &options)
 {
     std::error_code ec;
     const std::filesystem::path install_root(journal.install_root);
@@ -194,7 +197,7 @@ Result<void> rollback(Journal &journal, const std::filesystem::path &journal_pat
     }
 
     (void)save_state(journal, journal_path, "rolled_back");
-    (void)relaunch(journal);
+    (void)relaunch(journal, options);
     return make_error(ErrorCode::Internal, "新版本健康检查失败，已回滚旧版本", "rollback");
 }
 
@@ -280,16 +283,16 @@ Result<void> finish_install(Journal &journal, const std::filesystem::path &journ
         auto verified =
             verify_platform_signature(resolve_relaunch(journal), signature_options);
         if (!verified) {
-            auto rolled = rollback(journal, journal_path, backup);
+            auto rolled = rollback(journal, journal_path, backup, options);
             if (journal.state == "rollback_blocked")
                 return rolled.error();
             return verified.error();
         }
     }
 
-    auto started = relaunch(journal);
+    auto started = relaunch(journal, options);
     if (!started)
-        return rollback(journal, journal_path, backup);
+        return rollback(journal, journal_path, backup, options);
 
     if (ready.empty()) {
         (void)save_state(journal, journal_path, "committed");
@@ -305,7 +308,7 @@ Result<void> finish_install(Journal &journal, const std::filesystem::path &journ
     }
 
     if (!std::filesystem::exists(ready, ec))
-        return rollback(journal, journal_path, backup);
+        return rollback(journal, journal_path, backup, options);
 
     (void)save_state(journal, journal_path, "committed");
     return {};

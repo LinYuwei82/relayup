@@ -56,8 +56,13 @@ std::uint64_t current_pid()
 
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
                                      const std::vector<std::string> &args,
-                                     const std::filesystem::path &working_dir)
+                                     const std::filesystem::path &working_dir,
+                                     const SpawnCredentials &credentials)
 {
+    if (credentials.uid || credentials.gid)
+        return make_error(ErrorCode::Unsupported,
+                          "Windows 不支持 POSIX uid/gid 重启凭据", "spawn");
+
     const std::filesystem::path absolute_exe = std::filesystem::absolute(exe);
     if (!std::filesystem::is_regular_file(absolute_exe))
         return make_error(ErrorCode::NotFound, "更新器不存在：" + absolute_exe.string(), "spawn");

@@ -158,7 +158,7 @@ PlatformSignatureOptions file_signature_options(const Journal &journal,
 
 Result<void> rollback_file(Journal &journal, const std::filesystem::path &journal_path,
                            const std::filesystem::path &target,
-                           const std::filesystem::path &backup)
+                           const std::filesystem::path &backup, const ApplyOptions &options)
 {
     std::error_code ec;
     if (std::filesystem::is_regular_file(backup, ec)) {
@@ -180,7 +180,7 @@ Result<void> rollback_file(Journal &journal, const std::filesystem::path &journa
     }
 
     (void)save_state(journal, journal_path, "rolled_back");
-    (void)relaunch(journal);
+    (void)relaunch(journal, options);
     return make_error(ErrorCode::Internal, "新版本健康检查失败，已回滚旧版本", "rollback");
 }
 
@@ -198,16 +198,16 @@ Result<void> finish_file(Journal &journal, const std::filesystem::path &journal_
     if (signature.enabled) {
         auto verified = verify_platform_signature(target, signature);
         if (!verified) {
-            auto rolled = rollback_file(journal, journal_path, target, backup);
+            auto rolled = rollback_file(journal, journal_path, target, backup, options);
             if (journal.state == "rollback_blocked")
                 return rolled.error();
             return verified.error();
         }
     }
 
-    auto started = relaunch(journal);
+    auto started = relaunch(journal, options);
     if (!started)
-        return rollback_file(journal, journal_path, target, backup);
+        return rollback_file(journal, journal_path, target, backup, options);
 
     if (ready.empty()) {
         (void)save_state(journal, journal_path, "committed");
@@ -221,7 +221,7 @@ Result<void> finish_file(Journal &journal, const std::filesystem::path &journal_
         std::this_thread::sleep_for(options.poll_interval);
     }
     if (!std::filesystem::exists(ready, ec))
-        return rollback_file(journal, journal_path, target, backup);
+        return rollback_file(journal, journal_path, target, backup, options);
 
     (void)save_state(journal, journal_path, "committed");
     return {};

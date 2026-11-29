@@ -29,9 +29,8 @@
 
 **非目标（留给后续版本）**
 
-- 真正的 XPC/Mach 服务、Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、
-  `--xpc-helper` 校验与权限探测，Mach service / LaunchDaemon / UAC manifest / systemd unit
-  由宿主应用按平台接入。
+- Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、`--xpc-helper` 校验与权限探测；
+  macOS 的 XPC/LaunchDaemon 助手已内置（见第 9 节），Windows/Linux 服务由后续批次与宿主接入。
 
 ---
 
@@ -65,6 +64,7 @@ include/relayup/
   binary_delta.h      RLDP1 二进制补丁生成与应用
   platform_info.h     运行时系统版本/架构与最低版本过滤
   isolation.h         沙盒/提权检测与 XPC 助手边界
+  helper_protocol.h   特权助手 JSON 协议、配置校验与 XPC 客户端
   auto_check.h        后台定时检查（interval / jitter / trigger）
   ui.h                最小更新流程：check → 询问 → 安装/跳过/稍后
   webview_ui.h        WebView 安装器：快照/消息协议与事件驱动流程
@@ -86,10 +86,12 @@ app/
   demo_main.cpp       主程序示例：check → stage → handoff
   integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
+  helper_main.cpp     macOS 特权助手：XPC Mach service 入口
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
+platform/macos/       LaunchDaemon plist 模板与特权助手安装/卸载脚本
 tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
@@ -98,6 +100,7 @@ tests/
   test_manager.cpp    状态机、Ed25519、detached 签名、防降级
   test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
   test_webview_ui.cpp WebView 安装器协议、页面状态与流程转换
+  test_helper_protocol.cpp 特权助手协议、配置校验与 journal 边界
   test_http.cpp       清单解析、多 CDN、续传、TLS 策略
   test_archive_delta.cpp 归档、文件级/二进制增量、多基线
   test_platform_isolation.cpp 平台过滤、沙盒/提权/助手边界
@@ -206,6 +209,8 @@ if (checked && checked.value().available) {
   `console_update_prompt` 是可直接运行的控制台实现。
 - WebView 安装器：`InstallerUi` + `InstallerFlow` 提供与最小 UI 相同的状态机，页面资源在
   `assets/installer/`，宿主用 WKWebView / WebView2 加载并通过 JSON 协议驱动；详见 5.1 末节。
+- 特权助手（macOS）：`relayup_helper` 提供真实 XPC Mach service，按客户端签名、安装根与
+  journal 签名绑定复核请求；`platform/macos/` 提供 LaunchDaemon 安装/卸载脚本。详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
   （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。
 - 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
@@ -1050,6 +1055,33 @@ feed/
 - 替换前后都要处理 quarantine / App Translocation。
 - 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
 
+**macOS 特权助手（XPC + LaunchDaemon）**
+
+`relayup_helper` 是常驻的 Mach service，用于系统级安装目录（如 `/Applications`）：
+
+```bash
+sudo platform/macos/install-helper.sh \
+  --helper ./build/relayup_helper \
+  --install-root /Applications/MyApp.app \
+  --public-key "$RELAYUP_PUBLIC_KEY" \
+  --client-identifier com.example.myapp \
+  --client-team-id ABCDE12345
+```
+
+- 脚本先 `codesign --verify --strict`，再执行 `relayup_helper --check` 自检配置，
+  然后复制到 `/Library/PrivilegedHelperTools/com.relayup.helper`，渲染
+  `/Library/LaunchDaemons/com.relayup.helper.plist` 并 `launchctl bootstrap`。
+- plist 的 `MachServices` 注册服务名；`--relaunch-uid/gid` 由脚本按 `/dev/console`
+  登录用户生成，避免助手以 root 身份启动 GUI。root 运行助手、普通用户运行应用。
+- 每个 XPC 连接先用 Security 框架校验客户端 `identifier` / Team ID
+  （`anchor apple generic`），再校验 journal 的安装根、启动路径与签名清单绑定，
+  最后调用 `apply_journal`。任一校验失败都拒绝，不执行 install_root 之外的写入。
+- 更新器侧无需 setuid：`relayup_app --apply <journal> --helper-service com.relayup.helper`
+  把 journal 交给助手；助手完成替换后按配置的登录用户重启应用。
+- 生产签名：`codesign --sign "Developer ID Application: ..." --options runtime --timestamp
+  relayup_helper`，并对 helper 公证；宿主 App 与 helper 使用同一 Team ID。
+- 卸载：`sudo platform/macos/uninstall-helper.sh`。
+
 **Linux**
 
 - HTTP 使用 `libcurl`：构建机需要 `libcurl` 开发包（Ubuntu：`libcurl4-openssl-dev`）。
@@ -1071,7 +1103,8 @@ feed/
 - 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
 - 系统级安装目录（macOS `/Applications`、Windows `Program Files`）通常不可写：
   `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制（LaunchDaemon/XPC、UAC）
-  或改用用户级安装。特权助手可用 `--xpc-helper`，它只接受带签名清单绑定的 journal 和预配置安装根。
+  或改用用户级安装。macOS 可直接使用第 9 节的 `relayup_helper`；`--xpc-helper` 仍保留给
+  由宿主自行拉起的特权进程，它只接受带签名清单绑定的 journal 和预配置安装根。
 
 ---
 

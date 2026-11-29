@@ -37,7 +37,8 @@ std::uint64_t current_pid()
 
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
                                      const std::vector<std::string> &args,
-                                     const std::filesystem::path &working_dir)
+                                     const std::filesystem::path &working_dir,
+                                     const SpawnCredentials &credentials)
 {
     const std::filesystem::path absolute_exe = std::filesystem::absolute(exe);
     if (!std::filesystem::is_regular_file(absolute_exe))
@@ -52,6 +53,12 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
 
         if (!working_dir.empty())
             (void)::chdir(working_dir.c_str());
+
+        // 特权助手是 root：重启用户应用前先降权，避免以 root 身份运行 GUI。
+        if (credentials.gid && ::setgid(static_cast<gid_t>(*credentials.gid)) != 0)
+            ::_exit(126);
+        if (credentials.uid && ::setuid(static_cast<uid_t>(*credentials.uid)) != 0)
+            ::_exit(126);
 
         const int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {

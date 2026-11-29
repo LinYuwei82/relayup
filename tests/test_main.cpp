@@ -26,6 +26,7 @@ int main()
         test_update_flow();
         test_installer_protocol();
         test_installer_flow();
+        test_helper_protocol();
         test_archive_extraction();
         test_manager_archive_journal();
         test_http_provider();

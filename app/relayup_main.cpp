@@ -1,4 +1,5 @@
 #include "relayup/applier.h"
+#include "relayup/helper_protocol.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/process.h"
@@ -26,6 +27,8 @@ struct Args {
     std::filesystem::path updater_manifest;
     std::vector<std::string> public_keys;
     std::filesystem::path install_root;
+    std::string helper_service;
+    std::chrono::milliseconds helper_timeout{120000};
     std::string current_updater_version;
     int current_updater_build = 0;
     std::optional<std::uint64_t> wait_pid;
@@ -94,6 +97,13 @@ Args parse_args(int argc, char **argv, bool &ok)
             if (!next(value))
                 return args;
             args.install_root = value;
+        } else if (flag == "--helper-service") {
+            if (!next(args.helper_service))
+                return args;
+        } else if (flag == "--helper-timeout-ms") {
+            if (!next(value))
+                return args;
+            args.helper_timeout = std::chrono::milliseconds(std::stoll(value));
         } else if (flag == "--current-updater-version") {
             if (!next(args.current_updater_version))
                 return args;
@@ -249,7 +259,8 @@ int main(int argc, char **argv)
         std::cerr << "usage: relayup_updater --apply <journal> [--wait-pid <pid>] "
                      "[--work <dir>] [--lock <dir>] [--ack <file>] [--abort <file>] "
                      "[--updater-manifest <file>] [--public-key <base64|id=base64>]... "
-                     "[--install-root <dir>] "
+                     "[--install-root <dir>] [--helper-service <mach-service>] "
+                     "[--helper-timeout-ms <n>] "
                      "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update] "
                      "[--require-platform-signature] [--require-notarization] "
@@ -297,6 +308,23 @@ int main(int argc, char **argv)
 
     if (auto code = run_self_update(args))
         return *code;
+
+    // 已安装特权服务时，由助手完成替换：更新器保持普通用户身份，不直接写安装目录。
+    if (!args.helper_service.empty()) {
+        auto reply = submit_journal_to_helper(args.helper_service, args.journal,
+                                              args.helper_timeout);
+        if (!reply) {
+            append_log(args.work, "helper request failed: " + reply.error().message);
+            return 7;
+        }
+        if (!reply.value().ok) {
+            append_log(args.work, "helper rejected update: " + reply.value().code + " " +
+                                      reply.value().message);
+            return 8;
+        }
+        append_log(args.work, "helper applied update via " + args.helper_service);
+        return 0;
+    }
 
     return apply_and_log(args, journal.take());
 }

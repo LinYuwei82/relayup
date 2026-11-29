@@ -31,6 +31,7 @@ add_library(relayup_core STATIC
   src/platform_signature.cpp
   src/platform_info.cpp
   src/isolation.cpp
+  src/helper_protocol.cpp
   src/update_manager.cpp
   src/update_manager_stage.cpp
   src/update_manager_apply.cpp
@@ -49,14 +50,18 @@ if(APPLE)
   target_sources(relayup_core PRIVATE
     src/process_posix.cpp
     src/http_transport_mac.mm
+    src/helper_client_mac.mm
   )
-  set_source_files_properties(src/http_transport_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  find_library(SECURITY_FRAMEWORK Security REQUIRED)
+  set_source_files_properties(src/http_transport_mac.mm src/helper_client_mac.mm
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
   target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK})
 elseif(WIN32)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
     src/http_transport_win.cpp
+    src/helper_client_stub.cpp
   )
   target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -64,6 +69,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(relayup_core PRIVATE
     src/process_posix.cpp
     src/http_transport_linux.cpp
+    src/helper_client_stub.cpp
   )
   target_link_libraries(relayup_core PUBLIC CURL::libcurl)
 else()
@@ -91,6 +97,12 @@ target_link_libraries(relayup_sign PRIVATE relayup_core)
 add_executable(relayup_delta app/delta_main.cpp)
 target_link_libraries(relayup_delta PRIVATE relayup_core)
 
+if(APPLE)
+  # 特权助手：LaunchDaemon 以 root 启动，提供 Mach service（XPC）。
+  add_executable(relayup_helper app/helper_main.cpp)
+  target_link_libraries(relayup_helper PRIVATE relayup_core ${SECURITY_FRAMEWORK})
+endif()
+
 enable_testing()
 add_executable(relayup_fake_worker tests/fake_worker.cpp)
 target_link_libraries(relayup_fake_worker PRIVATE relayup_core)
@@ -105,6 +117,7 @@ add_executable(relayup_tests
   tests/test_platform_isolation.cpp
   tests/test_security.cpp
   tests/test_webview_ui.cpp
+  tests/test_helper_protocol.cpp
   tests/test_apply_recovery.cpp
   tests/test_bootstrap.cpp
 )

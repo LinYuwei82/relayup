@@ -5,6 +5,7 @@
 #include "relayup/base64.h"
 #include "relayup/binary_delta.h"
 #include "relayup/ffi.h"
+#include "relayup/helper_protocol.h"
 #include "relayup/http.h"
 #include "relayup/isolation.h"
 #include "relayup/journal.h"
@@ -348,6 +349,7 @@ void test_auto_check();
 void test_update_flow();
 void test_installer_protocol();
 void test_installer_flow();
+void test_helper_protocol();
 void test_archive_extraction();
 void test_manager_archive_journal();
 void test_http_provider();

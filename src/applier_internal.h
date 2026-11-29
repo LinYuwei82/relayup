@@ -13,7 +13,7 @@ Result<void> save_state(Journal &journal, const std::filesystem::path &path,
                         std::string_view state);
 std::filesystem::path resolve_relaunch(const Journal &journal);
 std::filesystem::path health_path(const Journal &journal);
-Result<void> relaunch(const Journal &journal);
+Result<void> relaunch(const Journal &journal, const ApplyOptions &options);
 
 } // namespace detail
 

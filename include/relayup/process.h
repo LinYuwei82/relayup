@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,10 +13,18 @@ namespace relayup {
 
 std::uint64_t current_pid();
 
+// 特权助手以 root 运行、但需要以登录用户身份重启应用时使用。
+// uid/gid 为空表示沿用当前进程身份；POSIX 在 exec 前 setgid/setuid。
+struct SpawnCredentials {
+    std::optional<std::uint32_t> uid;
+    std::optional<std::uint32_t> gid;
+};
+
 // 启动一个脱离父进程的更新器。父进程随后应尽快退出。
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
                                      const std::vector<std::string> &args,
-                                     const std::filesystem::path &working_dir = {});
+                                     const std::filesystem::path &working_dir = {},
+                                     const SpawnCredentials &credentials = {});
 
 // 等待目标进程退出。POSIX 骨架用 kill(pid,0) 轮询；生产环境建议改用
 // 匿名管道 EOF、pidfd 或（Windows）OpenProcess(SYNCHRONIZE)。

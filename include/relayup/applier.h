@@ -4,7 +4,9 @@
 #include "relayup/result.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,9 @@ struct ApplyOptions {
     // 特权助手/XPC 模式：要求 install_root 与 expected_install_root 一致，
     // 且 relaunch_exe / health_file 不越出安装目录。由 --xpc-helper 开启。
     bool enforce_helper_boundary = false;
+    // 特权服务以 root 运行时，用这组 uid/gid 重启应用；为空表示沿用当前身份。
+    std::optional<std::uint32_t> relaunch_uid;
+    std::optional<std::uint32_t> relaunch_gid;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序
