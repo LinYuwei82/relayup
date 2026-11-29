@@ -10,6 +10,7 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -165,6 +166,11 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
     std::filesystem::create_directories(transaction.new_path, ec);
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建事务 new 目录失败", "materialize");
+#ifndef _WIN32
+    // new 最终会成为安装根。显式模式避免继承更新进程的 umask：root helper
+    // 常带 UMask=0077，0700 的安装根会让降权应用无法进入。
+    (void)::chmod(transaction.new_path.c_str(), 0755);
+#endif
     std::uint64_t files = 0;
     std::uint64_t bytes = 0;
     for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
@@ -181,6 +187,9 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
             if (ec)
                 return make_error(ErrorCode::PermissionDenied, "创建 payload 子目录失败",
                                   "materialize", false, ec.value());
+#ifndef _WIN32
+            (void)::chmod(target.c_str(), 0755);
+#endif
             continue;
         }
         if (!it->is_regular_file(ec))
@@ -197,6 +206,18 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
         if (ec)
             return make_error(ErrorCode::Internal, "流式物化文件失败：" + ec.message(),
                               "materialize", false, ec.value());
+#ifndef _WIN32
+        // copy_file 生成的权限受更新进程 umask 影响；显式保留可执行位，
+        // 避免 root helper（UMask=0077）产出的应用无法被降权进程执行。
+        struct stat source_status {};
+        const mode_t target_mode =
+            (::stat(it->path().c_str(), &source_status) == 0 &&
+             (source_status.st_mode & 0111) != 0) ? 0755 : 0644;
+        if (::chmod(target.c_str(), target_mode) != 0)
+            return make_error(ErrorCode::PermissionDenied,
+                              "设置安装文件权限失败：" + target.string(), "materialize", false,
+                              errno);
+#endif
         auto flushed = flush_file(target);
         if (!flushed)
             return flushed.error();

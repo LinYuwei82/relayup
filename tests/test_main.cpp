@@ -67,6 +67,7 @@ int main()
         test_backup_cleanup();
         test_apply_fault_points();
         test_apply_crash_points();
+        test_apply_materialize_permissions();
 #ifdef _WIN32
         test_apply_cross_volume();
         test_apply_locked_install_file();

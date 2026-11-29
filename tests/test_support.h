@@ -63,6 +63,7 @@
 #include <csignal>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -662,6 +663,7 @@ void test_health_supervisor_reconnect();
 void test_backup_cleanup();
 void test_apply_fault_points();
 void test_apply_crash_points();
+void test_apply_materialize_permissions();
 void test_apply_cross_volume();
 void test_apply_locked_install_file();
 void test_bootstrap_fallback_apply();

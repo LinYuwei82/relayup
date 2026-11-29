@@ -13,9 +13,15 @@ ROOT="$(mktemp -d "${ROOT_DIR}/.linux-helper-smoke.XXXXXX")"
 SUCCESS_ROOT="/opt/relayup-helper-smoke-$$"
 PRODUCT="linux-helper-smoke"
 cleanup() {
+  local status=$?
   sudo "${ROOT_DIR}/platform/linux/uninstall-helper.sh" >/dev/null 2>&1 || true
-  sudo rm -rf "$SUCCESS_ROOT"
-  rm -rf "$ROOT"
+  if [[ "${RELAYUP_SMOKE_KEEP:-0}" == "1" ]]; then
+    echo "保留调试目录：$SUCCESS_ROOT 与 $ROOT" >&2
+  else
+    sudo rm -rf "$SUCCESS_ROOT"
+    rm -rf "$ROOT"
+  fi
+  return "$status"
 }
 trap cleanup EXIT
 
@@ -159,11 +165,20 @@ PY
 write_journal "$ROOT/journal-ok.json" "$(cat "$ROOT/feed/manifest.json")" \
   "$(cat "$ROOT/feed/manifest.sig")"
 
+set +e
 "${ROOT_DIR}/build/relayup_app" --apply "$ROOT/journal-ok.json" --work "$ROOT/work-ok" \
   --product "$PRODUCT" --install-root "$SUCCESS_ROOT/install" \
   --payload "$SUCCESS_ROOT/payload" \
   --relaunch-exe app --public-key "$KEY" --no-self-update \
   --helper-service /run/relayup/helper.sock --helper-timeout-ms 60000
+code=$?
+set -e
+if [[ $code -ne 0 ]]; then
+  cat "$ROOT/work-ok/relayup.log" 2>/dev/null || true
+  sudo journalctl -u relayup-helper -n 80 --no-pager || true
+  echo "有效的更新被助手拒绝（exit $code）" >&2
+  exit 1
+fi
 
 for _ in $(seq 1 60); do
   grep -qs '"state": "committed"' "$SUCCESS_ROOT"/.relayup-*/journal/journal.json && break

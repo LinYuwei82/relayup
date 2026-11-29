@@ -483,6 +483,45 @@ int crash_apply_in_child(ApplyFixture &fixture, const char *point)
 } // namespace
 #endif
 
+#ifndef _WIN32
+namespace {
+
+struct UmaskGuard {
+    explicit UmaskGuard(mode_t mask) : previous_(::umask(mask)) {}
+    ~UmaskGuard() { ::umask(previous_); }
+    UmaskGuard(const UmaskGuard &) = delete;
+    UmaskGuard &operator=(const UmaskGuard &) = delete;
+
+  private:
+    mode_t previous_;
+};
+
+} // namespace
+#endif
+
+void test_apply_materialize_permissions()
+{
+#ifndef _WIN32
+    // root helper 常带 UMask=0077；物化结果必须让降权进程可以进入目录并执行应用。
+    UmaskGuard guard(0077);
+    auto fixture = make_apply_fixture("apply-umask-permissions");
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
+    CHECK(applied.ok());
+    struct stat info {};
+    CHECK(::stat(fixture.install.c_str(), &info) == 0);
+    CHECK((info.st_mode & 0005) == 0005);
+    CHECK(::stat((fixture.install / fake_relaunch_name()).c_str(), &info) == 0);
+    CHECK((info.st_mode & 0001) == 0001);
+    CHECK(::stat((fixture.install / "new.txt").c_str(), &info) == 0);
+    CHECK((info.st_mode & 0004) == 0004);
+    CHECK((info.st_mode & 0011) == 0);
+    remove_tree(fixture.root);
+#endif
+}
+
 void test_apply_crash_points()
 {
 #ifndef _WIN32
