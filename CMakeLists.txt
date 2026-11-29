@@ -37,6 +37,7 @@ add_library(relayup_core STATIC
   src/update_state.cpp
   src/auto_check.cpp
   src/ui.cpp
+  src/webview_ui.cpp
   src/self_update.cpp
   src/bootstrap.cpp
 )
@@ -103,6 +104,7 @@ add_executable(relayup_tests
   tests/test_http.cpp
   tests/test_platform_isolation.cpp
   tests/test_security.cpp
+  tests/test_webview_ui.cpp
   tests/test_apply_recovery.cpp
   tests/test_bootstrap.cpp
 )
@@ -115,3 +117,12 @@ if(WIN32)
   target_link_libraries(relayup_tests PRIVATE ws2_32)
 endif()
 add_test(NAME relayup_tests COMMAND relayup_tests)
+set_tests_properties(relayup_tests PROPERTIES
+  ENVIRONMENT "RELAYUP_INSTALLER_ASSETS=${CMAKE_CURRENT_SOURCE_DIR}/assets/installer")
+
+# 安装器 WebView 资源随构建产物分发；宿主把 installer-ui 目录装进 WKWebView/WebView2。
+add_custom_command(TARGET relayup_core POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/assets/installer"
+          "$<TARGET_FILE_DIR:relayup_core>/installer-ui"
+  COMMENT "Copying installer UI assets")

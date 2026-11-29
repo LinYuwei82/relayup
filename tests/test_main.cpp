@@ -24,6 +24,8 @@ int main()
         test_skip_version();
         test_auto_check();
         test_update_flow();
+        test_installer_protocol();
+        test_installer_flow();
         test_archive_extraction();
         test_manager_archive_journal();
         test_http_provider();

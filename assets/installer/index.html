@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; style-src 'self' file:; script-src 'self' file:; img-src 'self' file: data:;">
+  <title>软件更新</title>
+  <link rel="stylesheet" href="installer.css">
+</head>
+<body data-page="checking">
+  <main class="installer" role="dialog" aria-modal="true" aria-labelledby="title" aria-describedby="subtitle">
+    <header class="head">
+      <div class="mark" id="mark" aria-hidden="true">
+        <span class="mark-arrow">↑</span>
+        <span class="mark-check">✓</span>
+        <span class="mark-alert">!</span>
+      </div>
+      <div class="heading">
+        <h1 id="title">软件更新</h1>
+        <p id="subtitle" class="subtitle">正在检查更新…</p>
+      </div>
+    </header>
+
+    <section class="versions" id="versions" hidden>
+      <span class="chip" id="currentVersion"></span>
+      <span class="arrow" aria-hidden="true">→</span>
+      <span class="chip chip-new" id="newVersion"></span>
+      <span class="channel" id="channel"></span>
+    </section>
+
+    <section class="notes" id="notesSection" hidden>
+      <h2>更新说明</h2>
+      <div class="notes-body" id="notes"></div>
+      <button class="link" id="notesLink" type="button" hidden>查看完整说明</button>
+    </section>
+
+    <section class="progress" id="progressSection" hidden>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+           id="progressBar">
+        <div class="fill" id="progressFill"></div>
+      </div>
+      <p class="progress-text"><span id="progressPercent">0%</span><span id="progressBytes"></span></p>
+    </section>
+
+    <p class="message" id="message" role="status" hidden></p>
+
+    <footer class="actions">
+      <button class="btn btn-ghost" id="tertiary" type="button" hidden></button>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost" id="secondary" type="button" hidden></button>
+      <button class="btn btn-primary" id="primary" type="button" hidden></button>
+    </footer>
+  </main>
+  <script src="installer.js"></script>
+</body>
+</html>

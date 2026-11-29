@@ -1,0 +1,332 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --card: #ffffff;
+  --text: #17191f;
+  --muted: #6b7280;
+  --line: #e3e6eb;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #ffffff;
+  --success: #15803d;
+  --success-soft: #e8f5ec;
+  --danger: #b91c1c;
+  --danger-soft: #fdecec;
+  --info-soft: #e8efff;
+  --shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
+  --radius: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101216;
+    --card: #1a1d23;
+    --text: #f1f3f6;
+    --muted: #9aa3af;
+    --line: #2b3037;
+    --accent: #4f83ff;
+    --accent-hover: #6a96ff;
+    --success: #4ade80;
+    --success-soft: rgba(74, 222, 128, 0.12);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.12);
+    --info-soft: rgba(79, 131, 255, 0.14);
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.installer {
+  width: min(520px, 100%);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 30px 30px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.head {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.mark {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: var(--info-soft);
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.mark span {
+  grid-area: 1 / 1;
+  display: none;
+}
+
+.mark-arrow {
+  display: block;
+}
+
+body[data-page="up-to-date"] .mark,
+body[data-page="ready-to-install"] .mark,
+body[data-page="installed"] .mark,
+body[data-page="skipped"] .mark,
+body[data-page="deferred"] .mark {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+body[data-page="failed"] .mark {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+body[data-page="up-to-date"] .mark-arrow,
+body[data-page="ready-to-install"] .mark-arrow,
+body[data-page="installed"] .mark-arrow,
+body[data-page="skipped"] .mark-arrow,
+body[data-page="deferred"] .mark-arrow,
+body[data-page="failed"] .mark-arrow {
+  display: none;
+}
+
+body[data-page="up-to-date"] .mark-check,
+body[data-page="ready-to-install"] .mark-check,
+body[data-page="installed"] .mark-check,
+body[data-page="skipped"] .mark-check,
+body[data-page="deferred"] .mark-check {
+  display: block;
+}
+
+body[data-page="failed"] .mark-alert {
+  display: block;
+}
+
+.heading {
+  min-width: 0;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.versions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+.chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--line);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.chip-new {
+  background: var(--info-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.arrow {
+  color: var(--muted);
+}
+
+.channel {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notes h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.notes-body {
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.link {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #8b5cf6));
+  transition: width 160ms ease-out;
+}
+
+.progress-text {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.message {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+  word-break: break-word;
+  user-select: text;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.btn {
+  min-width: 96px;
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.btn-ghost:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.btn[hidden] {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  body {
+    padding: 12px;
+  }
+
+  .installer {
+    padding: 24px 20px 18px;
+  }
+
+  .actions {
+    flex-wrap: wrap;
+  }
+
+  .btn {
+    flex: 1 1 auto;
+  }
+
+  .spacer {
+    display: none;
+  }
+}

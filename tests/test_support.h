@@ -19,6 +19,7 @@
 #include "relayup/ui.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
+#include "relayup/webview_ui.h"
 
 #include <algorithm>
 #include <atomic>
@@ -345,6 +346,8 @@ void test_release_notes();
 void test_skip_version();
 void test_auto_check();
 void test_update_flow();
+void test_installer_protocol();
+void test_installer_flow();
 void test_archive_extraction();
 void test_manager_archive_journal();
 void test_http_provider();

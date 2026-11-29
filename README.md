@@ -29,7 +29,6 @@
 
 **非目标（留给后续版本）**
 
-- 完整安装器 UI。
 - 真正的 XPC/Mach 服务、Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、
   `--xpc-helper` 校验与权限探测，Mach service / LaunchDaemon / UAC manifest / systemd unit
   由宿主应用按平台接入。
@@ -68,6 +67,7 @@ include/relayup/
   isolation.h         沙盒/提权检测与 XPC 助手边界
   auto_check.h        后台定时检查（interval / jitter / trigger）
   ui.h                最小更新流程：check → 询问 → 安装/跳过/稍后
+  webview_ui.h        WebView 安装器：快照/消息协议与事件驱动流程
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚/崩溃恢复
@@ -89,6 +89,7 @@ app/
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
+assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
 tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
@@ -96,6 +97,7 @@ tests/
   test_core.cpp       SHA、JSON、journal、版本比较、锁、提交/回滚
   test_manager.cpp    状态机、Ed25519、detached 签名、防降级
   test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
+  test_webview_ui.cpp WebView 安装器协议、页面状态与流程转换
   test_http.cpp       清单解析、多 CDN、续传、TLS 策略
   test_archive_delta.cpp 归档、文件级/二进制增量、多基线
   test_platform_isolation.cpp 平台过滤、沙盒/提权/助手边界
@@ -202,6 +204,8 @@ if (checked && checked.value().available) {
 - 自动检查：`AutoCheckScheduler` 按 `interval ± jitter` 在后台触发回调，支持 `check_on_start` 与手动 `trigger()`。
 - 最小 UI：`run_update_flow(manager, version, build, prompt)` 串起 check → 询问 → 安装/跳过/稍后；
   `console_update_prompt` 是可直接运行的控制台实现。
+- WebView 安装器：`InstallerUi` + `InstallerFlow` 提供与最小 UI 相同的状态机，页面资源在
+  `assets/installer/`，宿主用 WKWebView / WebView2 加载并通过 JSON 协议驱动；详见 5.1 末节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
   （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。
 - 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
@@ -287,6 +291,63 @@ scheduler.start();
 // 用户点击“检查更新”：scheduler.trigger();
 // 退出顺序：scheduler.stop(); 工作线程 request_stop + join; manager.shutdown();
 ```
+
+#### WebView 安装器（完整 UI）
+
+需要完整安装器窗口时，不必自己写原生界面：`assets/installer/` 提供本地 HTML/CSS/JS，
+宿主用 WKWebView（macOS）或 WebView2（Windows）加载 `installer-ui/index.html` 即可。
+页面不访问网络，CSP 只允许同目录样式与脚本。
+
+- 资源目录：构建时自动复制到可执行文件旁 `installer-ui/`；macOS 打包放到
+  `MyApp.app/Contents/Resources/installer-ui`。`InstallerUi::assets_directory(exe)` 按
+  `RELAYUP_INSTALLER_ASSETS` → `Contents/Resources/installer-ui` → `exe 目录/installer-ui` 解析。
+- 核心：`InstallerUi` 负责快照序列化与消息解析；`InstallerFlow` 复用与 `run_update_flow`
+  相同的状态机：check → available → 下载/暂存 → ready-to-install → apply。
+- 页面 → 宿主（`ready|install|apply|skip|later|cancel|retry|open-notes|dismiss`）：
+  `{"relayup":1,"action":"install","locale":"zh-CN"}`；协议版本不匹配会直接拒绝。
+- 宿主 → 页面：`window.relayupInstaller.render(<快照 JSON>)`。
+- 页面内置演示模式：浏览器直接打开 `index.html?demo=1` 可预览全部状态与按钮。
+
+```cpp
+#include "relayup/webview_ui.h"
+
+// UI 线程：注册消息处理器 relayupInstaller（页面已按平台自动选择
+// WKWebView / WebView2 / relayupInstallerHost 三个通道发送 JSON 字符串）。
+relayup::InstallerUi ui([webView](std::string script) {
+    // ObjC++：sink 可能来自工作线程，切回主线程再执行
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [webView evaluateJavaScript:@(script.c_str()) completionHandler:nil];
+    });
+});
+
+const auto assets = relayup::InstallerUi::assets_directory(exe_path);
+// ObjC++：
+// NSURL *page = [NSURL fileURLWithPath:@((assets / "index.html").c_str())];
+// [webView loadFileURL:page
+//   allowingReadAccessToURL:[NSURL fileURLWithPath:@(assets.c_str())]];
+
+// 页面消息回调（UI 线程）：只解析与渲染，不阻塞界面。
+auto message = ui.receive(json_from_webview);
+if (!message) {
+    // 非法消息：记录日志并忽略
+    return;
+}
+
+// 工作线程：start()/dispatch() 内部会做网络与磁盘 IO，并通过 ui 的 sink 回推进度。
+relayup::InstallerFlow flow(manager, "1.0.0", 1, ui);
+flow.start();
+// 收到 install / skip / later / retry 后：flow.dispatch(*message);
+// 收到 apply 后：
+auto staged = flow.take_staged();
+if (staged) {
+    auto receipt = manager.apply_and_relaunch(*staged);
+    if (receipt)
+        std::exit(0); // 更新器已接管安装
+}
+```
+
+`InstallerUi` 的 sink 可能在工作线程触发，宿主必须切回 UI 线程再执行 JS；
+Windows 侧把 `WebMessageReceived` 的 JSON 字符串直接交给 `ui.receive()`。
 
 #### CMake 接入
 
