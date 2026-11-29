@@ -180,18 +180,25 @@ if [[ $code -ne 0 ]]; then
   exit 1
 fi
 
+# 事务目录与 helper work 根由 root 创建（0700），非 root 运行脚本时
+# glob 无法展开，必须在 root 下检查。
+journal_committed() {
+  sudo bash -c 'grep -qs "\"state\": \"committed\"" "$1"/.relayup-*/journal/journal.json' _ "$SUCCESS_ROOT"
+}
+
 for _ in $(seq 1 60); do
-  grep -qs '"state": "committed"' "$SUCCESS_ROOT"/.relayup-*/journal/journal.json && break
+  journal_committed && break
   sleep 0.5
 done
-if ! grep -qs '"state": "committed"' "$SUCCESS_ROOT"/.relayup-*/journal/journal.json; then
+if ! journal_committed; then
   sudo journalctl -u relayup-helper -n 80 --no-pager || true
+  sudo bash -c 'cat "$1"/.relayup-*/journal/journal.json' _ "$SUCCESS_ROOT" 2>/dev/null || true
   echo "helper 未提交事务" >&2
   exit 1
 fi
 [[ -f "$SUCCESS_ROOT/install/new.txt" ]] || { echo "缺少新版本文件" >&2; exit 1; }
 [[ -f "$SUCCESS_ROOT/install/app" ]] || { echo "缺少新版本可执行文件" >&2; exit 1; }
 [[ ! -f "$SUCCESS_ROOT/install/old.txt" ]] || { echo "旧版本文件残留" >&2; exit 1; }
-grep -qs '"state": "committed"' "$SUCCESS_ROOT"/helper-work/journal-*.json ||
+sudo bash -c 'grep -qs "\"state\": \"committed\"" "$1"/helper-work/journal-*.json' _ "$SUCCESS_ROOT" ||
   { echo "交接 journal 未提交" >&2; exit 1; }
 echo "LINUX_SYSTEMD_HELPER_OK"
