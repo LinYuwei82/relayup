@@ -36,6 +36,8 @@ struct UpdateOptions {
     // 平台签名：写入 journal，更新器在替换安装目录后校验 relaunch_exe。
     bool require_platform_signature = false;
     bool require_notarization = false;
+    // 要求新包签名身份与当前安装一致（macOS Identifier/Team，Windows 证书指纹）。
+    bool require_signing_identity = false;
 
     // 用于更新器复核 journal 绑定的清单公钥（base64，32 字节）。
     // 必须与创建 verifier 的公钥一致；非空时把 check() 验过的签名清单写进 journal，

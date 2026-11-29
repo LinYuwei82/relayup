@@ -193,6 +193,7 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
         cpp.device_id = copy_string(options->device_id);
         cpp.require_platform_signature = options->require_platform_signature != 0;
         cpp.require_notarization = options->require_notarization != 0;
+        cpp.require_signing_identity = options->require_signing_identity != 0;
         // FFI 始终开启 journal 绑定：公钥同时用于清单验签与更新器复核。
         cpp.manifest_public_key = public_key_base64;
 

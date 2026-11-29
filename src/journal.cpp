@@ -47,6 +47,10 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.require_notarization = root.find("require_notarization")
                                        ? root.find("require_notarization")->as_bool(false)
                                        : false;
+    journal.require_signing_identity =
+        root.find("require_signing_identity")
+            ? root.find("require_signing_identity")->as_bool(false)
+            : false;
     journal.manifest_raw = root.find("manifest_raw") ? root.find("manifest_raw")->as_string() : "";
     journal.manifest_signature = root.find("manifest_signature")
                                      ? root.find("manifest_signature")->as_string()
@@ -97,6 +101,8 @@ std::string serialize_journal(const Journal &journal)
     root.set("require_platform_signature",
              json::Value::make_bool(journal.require_platform_signature));
     root.set("require_notarization", json::Value::make_bool(journal.require_notarization));
+    root.set("require_signing_identity",
+             json::Value::make_bool(journal.require_signing_identity));
     root.set("manifest_raw", json::Value::make_string(journal.manifest_raw));
     root.set("manifest_signature", json::Value::make_string(journal.manifest_signature));
     root.set("state", json::Value::make_string(journal.state));

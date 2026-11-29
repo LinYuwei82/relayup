@@ -470,6 +470,7 @@ void test_journal()
     journal.relaunch_args = {"--updated", "1.1.0"};
     journal.health_file = "update-health";
     journal.require_platform_signature = true;
+    journal.require_signing_identity = true;
     journal.state = "prepared";
 
     auto parsed = relayup::parse_journal(relayup::serialize_journal(journal));
@@ -482,6 +483,7 @@ void test_journal()
     CHECK(parsed.value().relaunch_args[1] == "1.1.0");
     CHECK(parsed.value().health_file == "update-health");
     CHECK(parsed.value().require_platform_signature);
+    CHECK(parsed.value().require_signing_identity);
     CHECK(!parsed.value().require_notarization);
 
     const auto bad = relayup::parse_journal(R"({"version":"1.1.0"})");
@@ -1890,7 +1892,48 @@ void test_platform_signature()
         notarized.enabled = true;
         notarized.require_notarization = true;
         CHECK(!relayup::verify_platform_signature(signed_copy, notarized).ok());
+
+        // 身份一致性：同一 Identifier 的 ad-hoc 副本通过，不同 Identifier 失败。
+        const auto reference = root / "signed-reference";
+        const auto same = root / "signed-same";
+        const auto other = root / "signed-other";
+        std::filesystem::copy_file(system_binary, reference,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(system_binary, same,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(system_binary, other,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        auto sign_with = [&](const std::filesystem::path &path, const std::string &identifier) {
+            const std::string command = "/usr/bin/codesign --force --sign - --identifier " +
+                                        identifier + " \"" + path.string() +
+                                        "\" >/dev/null 2>&1";
+            return std::system(command.c_str()) == 0;
+        };
+        CHECK(sign_with(reference, "com.relayup.identity"));
+        CHECK(sign_with(same, "com.relayup.identity"));
+        CHECK(sign_with(other, "com.relayup.other"));
+
+        relayup::PlatformSignatureOptions identity;
+        identity.enabled = true;
+        identity.require_identity_match = true;
+        identity.reference = reference;
+        CHECK(relayup::verify_platform_signature(same, identity).ok());
+        CHECK(!relayup::verify_platform_signature(other, identity).ok());
+        CHECK(!relayup::verify_platform_signature(plain, identity).ok());
+
+        auto missing_reference = identity;
+        missing_reference.reference = root / "does-not-exist";
+        CHECK(!relayup::verify_platform_signature(same, missing_reference).ok());
     }
+#elif defined(_WIN32)
+    relayup::PlatformSignatureOptions identity;
+    identity.enabled = true;
+    identity.require_identity_match = true;
+    identity.reference = plain; // 未签名文件无法提取签名身份，必须失败
+    auto identity_result = relayup::verify_platform_signature(plain, identity);
+    CHECK(!identity_result.ok());
+    CHECK(!identity_result.ok() &&
+          identity_result.error().code == relayup::ErrorCode::SignatureInvalid);
 #endif
 
     remove_tree(root);
@@ -1923,6 +1966,7 @@ void test_apply_platform_signature_rollback()
     journal.artifact_sha256 = tree_hash.value();
     journal.relaunch_exe = "unsigned-app";
     journal.require_platform_signature = true;
+    journal.require_signing_identity = true;
     journal.health_file = (root / "health").string();
     journal.state = "prepared";
 

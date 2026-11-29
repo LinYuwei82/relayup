@@ -36,6 +36,8 @@ struct Journal {
     // 平台签名策略：更新器在换目录后、重启前校验 relaunch_exe。
     bool require_platform_signature = false;
     bool require_notarization = false;
+    // 要求新包签名身份与备份中的旧版本一致。
+    bool require_signing_identity = false;
 
     // journal 签名绑定：主程序把 check() 验过的清单原始字节与签名写进来，
     // 更新器用 --public-key 再验一次，并核对版本/build/产物哈希。

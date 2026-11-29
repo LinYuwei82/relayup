@@ -36,7 +36,7 @@ use std::os::raw::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +161,7 @@ pub struct UpdateOptions {
     pub device_id: String,
     pub require_platform_signature: bool,
     pub require_notarization: bool,
+    pub require_signing_identity: bool,
 }
 
 impl Default for UpdateOptions {
@@ -181,6 +182,7 @@ impl Default for UpdateOptions {
             device_id: String::new(),
             require_platform_signature: false,
             require_notarization: false,
+            require_signing_identity: false,
         }
     }
 }
@@ -252,6 +254,7 @@ struct RawOptions {
     device_id: *const c_char,
     require_platform_signature: i32,
     require_notarization: i32,
+    require_signing_identity: i32,
 }
 
 #[repr(C)]
@@ -439,6 +442,7 @@ fn make_raw_options(options: &UpdateOptions, keep: &mut KeepAlive) -> Result<Raw
         device_id,
         require_platform_signature: i32::from(options.require_platform_signature),
         require_notarization: i32::from(options.require_notarization),
+        require_signing_identity: i32::from(options.require_signing_identity),
     })
 }
 

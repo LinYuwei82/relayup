@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define RELAYUP_ABI_VERSION 1
+#define RELAYUP_ABI_VERSION 2
 
 // 与 C++ ErrorCode 的值保持一致；新增值只能追加。
 typedef enum relayup_error_code {
@@ -123,6 +123,7 @@ typedef struct relayup_options {
 
     int32_t require_platform_signature; // 0/1
     int32_t require_notarization;       // 0/1，仅 macOS
+    int32_t require_signing_identity;   // 0/1，要求新包签名身份与当前安装一致
 } relayup_options;
 
 typedef struct relayup_manager relayup_manager;

@@ -32,6 +32,7 @@ struct Args {
     bool no_self_update = false;
     bool require_platform_signature = false;
     bool require_notarization = false;
+    bool require_signing_identity = false;
 };
 
 void append_log(const std::filesystem::path &work, const std::string &message)
@@ -107,6 +108,8 @@ Args parse_args(int argc, char **argv, bool &ok)
             args.require_platform_signature = true;
         } else if (flag == "--require-notarization") {
             args.require_notarization = true;
+        } else if (flag == "--require-signing-identity") {
+            args.require_signing_identity = true;
         } else {
             ok = false;
             return args;
@@ -134,7 +137,8 @@ int main(int argc, char **argv)
                      "[--install-root <dir>] "
                      "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update] "
-                     "[--require-platform-signature] [--require-notarization]\n";
+                     "[--require-platform-signature] [--require-notarization] "
+                     "[--require-signing-identity]\n";
         return 2;
     }
 
@@ -232,6 +236,7 @@ int main(int argc, char **argv)
     options.expected_install_root = args.install_root;
     options.require_platform_signature = args.require_platform_signature;
     options.require_notarization = args.require_notarization;
+    options.require_signing_identity = args.require_signing_identity;
     options.manifest_public_key = args.public_key;
     auto applied = relayup::apply_journal(journal.take(), args.journal, options);
     if (!applied) {

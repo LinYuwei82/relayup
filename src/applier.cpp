@@ -86,6 +86,39 @@ std::filesystem::path health_path(const Journal &journal)
     return std::filesystem::path(journal.install_root) / path;
 }
 
+// 旧版本的同一可执行文件：备份目录 + relaunch_exe 相对路径。
+std::filesystem::path reference_executable(const Journal &journal,
+                                           const std::filesystem::path &backup)
+{
+    const std::filesystem::path exe(journal.relaunch_exe);
+    if (exe.empty())
+        return {};
+    if (!exe.is_absolute())
+        return backup / exe;
+
+    std::error_code ec;
+    const auto relative = std::filesystem::relative(exe, journal.install_root, ec);
+    if (ec || relative.empty() || *relative.begin() == std::filesystem::path(".."))
+        return {};
+    return backup / relative;
+}
+
+PlatformSignatureOptions signature_options_for(const Journal &journal,
+                                               const std::filesystem::path &backup,
+                                               const ApplyOptions &options)
+{
+    PlatformSignatureOptions result;
+    result.require_identity_match =
+        options.require_signing_identity || journal.require_signing_identity;
+    result.enabled = options.require_platform_signature ||
+                     journal.require_platform_signature || result.require_identity_match;
+    result.require_notarization =
+        options.require_notarization || journal.require_notarization;
+    if (result.require_identity_match)
+        result.reference = reference_executable(journal, backup);
+    return result;
+}
+
 Result<void> relaunch(const Journal &journal)
 {
     const auto exe = resolve_relaunch(journal);
@@ -273,10 +306,6 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
     std::filesystem::path backup = backup_candidate(journal);
     std::error_code ec;
 
-    const PlatformSignatureOptions signature_options{
-        options.require_platform_signature || journal.require_platform_signature,
-        options.require_notarization || journal.require_notarization};
-
     // 崩溃恢复：journal 停在 applying/applied，说明上次更新在换目录或健康检查时中断。
     const bool recovering = journal.state == "applying" || journal.state == "applied";
     if (recovering) {
@@ -303,8 +332,9 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
         // 备份仍在（或状态已是 applied）：安装目录里是新版本，补做启动与健康检查。
         if (std::filesystem::is_directory(backup) || journal.state == "applied") {
-            auto finished =
-                finish_install(journal, journal_path, backup, options, signature_options, true);
+            auto finished = finish_install(
+                journal, journal_path, backup, options,
+                signature_options_for(journal, backup, options), true);
             if (!finished)
                 return finished;
             cleanup_backups(journal, options.keep_backups);
@@ -353,8 +383,8 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
 
     (void)save_state(journal, journal_path, "applied");
 
-    auto finished = finish_install(journal, journal_path, backup, options, signature_options,
-                                   false);
+    auto finished = finish_install(journal, journal_path, backup, options,
+                                   signature_options_for(journal, backup, options), false);
     if (!finished)
         return finished;
 

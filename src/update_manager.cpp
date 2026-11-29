@@ -565,6 +565,7 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     journal.health_file = options_.health_file;
     journal.require_platform_signature = options_.require_platform_signature;
     journal.require_notarization = options_.require_notarization;
+    journal.require_signing_identity = options_.require_signing_identity;
     // 只有配置了公钥、且 info 确实来自最近一次验签的清单时才写绑定。
     if (!options_.manifest_public_key.empty() && have_manifest_binding_ &&
         info.version == checked_version_ && info.build == checked_build_) {
