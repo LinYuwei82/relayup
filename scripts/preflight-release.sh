@@ -12,6 +12,7 @@ usage() {
   --allow-unpushed  允许本地 HEAD 领先远端 main（默认失败）
   --offline         跳过所有远端查询（离线场景）
   --require-notes   要求 docs/release-notes/v<版本>.md 必须存在（默认仅警告）
+  --skip-signing    跳过 macOS 签名证书与 notarytool profile 检查
 
 检查项:
   1. 工作区是否干净、当前分支是否 main
@@ -20,6 +21,7 @@ usage() {
   4. 发行说明 docs/release-notes/v<版本>.md 是否存在
   5. tag v<版本> 是否已存在，以及是否指向 HEAD
   6. origin（Gitee）与 github（GitHub）的 main、tag 是否与本地一致
+  7. macOS 本机签名证书与 notarytool Keychain profile（默认 notary-shared）
 
 退出码: 0 通过；1 存在失败项；2 参数或环境错误。
 EOF
@@ -29,12 +31,14 @@ ALLOW_DIRTY=0
 ALLOW_UNPUSHED=0
 OFFLINE=0
 REQUIRE_NOTES=0
+SKIP_SIGNING=0
 for arg in "$@"; do
   case "$arg" in
     --allow-dirty) ALLOW_DIRTY=1 ;;
     --allow-unpushed) ALLOW_UNPUSHED=1 ;;
     --offline) OFFLINE=1 ;;
     --require-notes) REQUIRE_NOTES=1 ;;
+    --skip-signing) SKIP_SIGNING=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $arg" >&2; usage >&2; exit 2 ;;
   esac
@@ -201,6 +205,47 @@ for r in "${REMOTES[@]}"; do
     fi
   fi
 done
+
+section "签名与公证"
+if [ "$SKIP_SIGNING" = 1 ]; then
+  warn "已跳过签名/公证检查（--skip-signing）"
+elif [ "$(uname -s)" != "Darwin" ]; then
+  ok "非 macOS，跳过本机签名/公证检查（CI 由 secrets 提供凭据）"
+else
+  SIGN_TOOLS_OK=1
+  for c in codesign xcrun hdiutil security; do
+    if command -v "$c" >/dev/null 2>&1; then
+      ok "工具 $c"
+    else
+      fail "缺少工具 $c"
+      SIGN_TOOLS_OK=0
+    fi
+  done
+
+  SIGN_IDENTITY="${RELAYUP_SIGN_IDENTITY:-}"
+  if [ -z "$SIGN_IDENTITY" ]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+      | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+  fi
+  if [ -n "$SIGN_IDENTITY" ]; then
+    if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_IDENTITY"; then
+      ok "签名证书 $SIGN_IDENTITY"
+    else
+      fail "签名证书不可用: $SIGN_IDENTITY"
+    fi
+  elif [ "$SIGN_TOOLS_OK" = 1 ]; then
+    fail "未找到 Developer ID Application 证书；用 security find-identity -v -p codesigning 查看"
+  fi
+
+  NOTARY_PROFILE="${RELAYUP_NOTARY_PROFILE:-notary-shared}"
+  if [ "$OFFLINE" = 1 ]; then
+    warn "离线模式，未验证 notarytool profile $NOTARY_PROFILE"
+  elif xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    ok "notarytool profile $NOTARY_PROFILE 可用"
+  else
+    fail "notarytool profile $NOTARY_PROFILE 不可用；配置: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <AppleID> --team-id <TEAMID> --password <App专用密码>"
+  fi
+fi
 
 section "结果"
 printf '失败 %d 项，警告 %d 项\n' "$FAILURES" "$WARNINGS"
