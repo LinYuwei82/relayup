@@ -1,3 +1,0 @@
-// 将 UAC requireAdministrator manifest 嵌入 relayup_helper.exe。
-// 24 是 RT_MANIFEST 的资源类型。
-1 24 "relayup_helper.manifest"

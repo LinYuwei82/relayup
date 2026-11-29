@@ -58,7 +58,6 @@ if(APPLE)
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
   target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK})
 elseif(WIN32)
-  enable_language(RC)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
     src/http_transport_win.cpp
@@ -103,12 +102,11 @@ if(APPLE)
   add_executable(relayup_helper app/helper_main.cpp)
   target_link_libraries(relayup_helper PRIVATE relayup_core ${SECURITY_FRAMEWORK})
 elseif(WIN32)
-  # 一次性提权安装器：requireAdministrator manifest，由更新器通过 UAC 拉起。
-  add_executable(relayup_helper app/helper_main_win.cpp
-    platform/windows/relayup_helper.rc)
+  # 一次性提权安装器：UAC 由链接器生成的 manifest 声明 requireAdministrator。
+  add_executable(relayup_helper app/helper_main_win.cpp)
   target_link_libraries(relayup_helper PRIVATE relayup_core)
-  # rc.exe 需要找到同目录的 manifest。
-  target_include_directories(relayup_helper PRIVATE platform/windows)
+  target_link_options(relayup_helper PRIVATE
+    "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # systemd 服务：root 运行，监听 Unix domain socket。
   add_executable(relayup_helper app/helper_main_linux.cpp)
