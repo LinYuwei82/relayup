@@ -851,8 +851,20 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
 3. `notarytool submit --wait` 提交 DMG，成功后 `stapler staple` 装订；
 4. 最后统一生成 SHA256。
 
-本机发布流程：先运行 `scripts/preflight-release.sh`（版本/tag/双远端，以及证书、notary profile 与工具检查），
-再用 `scripts/package-macos.sh` 打包；默认使用 Keychain profile `notary-shared`，可用 `RELAYUP_NOTARY_PROFILE` 覆盖。
+本机发布流程（唯一入口）：
+
+```bash
+export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
+scripts/release-local.sh --tag v0.2.5           # 正式发布
+scripts/release-local.sh --tag v0.2.5 --dry-run # 只打印，不构建/不发布
+```
+
+流程：创建并推送 annotated tag（推 tag 不再触发 CI）→ 预检 → Windows（`D:/build/relayup-<tag>`）
+与 Debian 13（`~/build/relayup-<tag>`）并行全新构建 + 本机 macOS 签名公证打包 → 回拉产物到
+`dist/<tag>/` → 统一命名与 SHA256 → 发行说明 → GitHub draft 上传校验后 publish →
+Gitee 删同名附件后上传（校验 HTTP 201）→ 两端下载比对 SHA256。SSH 只走密钥（BatchMode），
+支持 `--resume` 断点续跑。默认使用 Keychain profile `notary-shared`，可用 `RELAYUP_NOTARY_PROFILE` 覆盖。
+CI 的 Release 工作流已改为仅手动触发，推 tag 不再自动发布；`ci.yml` 构建检查不变。
 
 从零接入：
 
