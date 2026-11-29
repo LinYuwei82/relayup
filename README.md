@@ -235,6 +235,52 @@ RELAYUP_PUBLIC_KEY="$RELAYUP_PUBLIC_KEY" ./build/relayup_integration
 
 `RELAYUP_APPLY=0` 只暂存、不交接；`RELAYUP_SKIP=1` 发现更新后直接调用 `manager.skip()`。
 
+#### 最小接入（约 20 行）
+
+如果只需要“启动时检查 + 让用户选择安装/跳过/稍后”，直接复用 `run_update_flow`：
+
+```cpp
+#include "relayup/ui.h"
+
+auto flow = relayup::run_update_flow(manager, "1.0.0", 1,
+                                     relayup::console_update_prompt);
+if (!flow) {
+    // flow.error()：区分可重试 / 需要用户处理 / 已取消
+} else if (flow.value().outcome == relayup::UpdateFlowOutcome::Staged) {
+    auto receipt = manager.apply_and_relaunch(flow.value().staged.value());
+    if (receipt)
+        std::exit(0); // 更新器已接管安装，业务进程必须退出
+}
+```
+
+`console_update_prompt` 可以替换成任意 `UpdatePrompt`，把 Install / Skip / Later 接到自己的对话框；
+GUI 应用应在主线程收集选择，再把结果交给持有 `manager` 的工作线程，避免跨线程使用同一个管理器。
+
+#### 周期性自动检查
+
+```cpp
+relayup::AutoCheckScheduler scheduler(
+    relayup::AutoCheckOptions{std::chrono::hours{24}, std::chrono::minutes{30}, true},
+    [&app] { app.post_update_task(); }); // 回调只投递任务，不直接调用 manager
+scheduler.start();
+
+// 用户点击“检查更新”：scheduler.trigger();
+// 退出顺序：scheduler.stop(); 工作线程 request_stop + join; manager.shutdown();
+```
+
+#### CMake 接入
+
+```cmake
+# 以子目录方式引入 relayup 源码
+add_subdirectory(third_party/relayup)
+
+target_link_libraries(MyApp PRIVATE relayup_core)
+# relayup_core 是静态库；HTTP 传输层会按平台自动链接
+# Foundation / WinHTTP / bcrypt / wintrust 等系统库。
+```
+
+把 `relayup_app` 与主程序一起打包，并把实际路径填入 `UpdateOptions::updater_exe`。
+
 ### 5.2 HttpProvider
 
 ```cpp
