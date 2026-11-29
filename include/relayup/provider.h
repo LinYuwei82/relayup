@@ -29,6 +29,11 @@ struct DeltaFile {
     std::string url;  // 下载地址，解析规则与 Artifact::url 一致
     std::uint64_t size = 0;
     std::string sha256;
+    // 二进制补丁模式：base_sha256 非空表示 url 是补丁，而不是完整文件。
+    // 只有旧文件哈希等于 base_sha256 时才应用；应用结果必须匹配 result_sha256。
+    std::string base_sha256;
+    std::string result_sha256;
+    std::uint64_t result_size = 0;
 };
 
 // 文件级增量：以 base_build 对应的安装目录为基础，替换/新增 files 并删除 deletes，
@@ -48,8 +53,9 @@ struct Artifact {
     std::string sha256;
     std::string signature;
     bool archive = false; // true: 下载/复制后解包，staging 结果为目录
-    // 可选的文件级增量描述；sha256 始终是目标目录树哈希。
-    std::optional<DeltaInfo> delta;
+    // 可选的文件级/二进制增量；支持多个基线，按 base_build 精确匹配。
+    // sha256 始终是目标目录树哈希。
+    std::vector<DeltaInfo> deltas;
 };
 
 struct UpdaterInfo {

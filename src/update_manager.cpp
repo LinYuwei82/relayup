@@ -1,5 +1,6 @@
 #include "relayup/update_manager.h"
 
+#include "relayup/binary_delta.h"
 #include "relayup/mini_json.h"
 #include "relayup/process.h"
 #include "relayup/random.h"
@@ -388,9 +389,18 @@ void UpdateManager::shutdown() noexcept
     state_ = UpdateState::Closed;
 }
 
-Result<CheckResult> UpdateManager::check(std::string_view current_version, int current_build,
-                                         std::stop_token token)
+// 多基线：按当前 build 精确选择增量；清单解析阶段已保证 base_build 不重复。
+const DeltaInfo *select_delta(const Artifact &artifact, int current_build)
 {
+    for (const auto &delta : artifact.deltas) {
+        if (delta.base_build == current_build)
+            return &delta;
+    }
+    return nullptr;
+}
+
+Result<CheckResult> UpdateManager::check(std::string_view current_version, int current_build,
+                                         std::stop_token token){
     auto begun = begin(UpdateState::Checking,
                        {UpdateState::Idle, UpdateState::UpToDate, UpdateState::Available,
                         UpdateState::Failed, UpdateState::Cancelled},
@@ -559,17 +569,17 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     std::filesystem::remove_all(staging_root, ec);
     ec.clear();
 
-    // 增量：只有 base_build 与 check() 记录的当前 build 一致、且旧安装目录存在时才可用。
-    const bool can_delta =
-        info.artifact.delta && current_build_ > 0 &&
-        info.artifact.delta->base_build == current_build_ &&
-        std::filesystem::is_directory(options_.install_root, ec);
+    // 增量：只有当前 build 命中某个基线、且旧安装目录存在时才可用。
+    const DeltaInfo *delta =
+        current_build_ > 0 && std::filesystem::is_directory(options_.install_root, ec)
+            ? select_delta(info.artifact, current_build_)
+            : nullptr;
     ec.clear();
 
     Result<std::filesystem::path> staged =
         make_error(ErrorCode::InvalidManifest, "没有可用的产物", "download");
-    if (can_delta) {
-        staged = stage_delta(info, staging_root, progress, token);
+    if (delta) {
+        staged = stage_delta(info, *delta, staging_root, progress, token);
     } else if (!info.artifact.url.empty()) {
         staged = provider_->stage_artifact(info.artifact, staging_root, progress, token);
     } else {
@@ -644,10 +654,9 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
 }
 
 Result<std::filesystem::path> UpdateManager::stage_delta(
-    const UpdateInfo &info, const std::filesystem::path &staging_root,
+    const UpdateInfo &info, const DeltaInfo &delta, const std::filesystem::path &staging_root,
     const ProgressCallback &progress, std::stop_token token)
 {
-    const DeltaInfo &delta = *info.artifact.delta;
     const std::filesystem::path payload = staging_root / "payload";
     std::error_code ec;
     std::filesystem::create_directories(staging_root, ec);
@@ -694,11 +703,53 @@ Result<std::filesystem::path> UpdateManager::stage_delta(
             return make_error(ErrorCode::PermissionDenied,
                               "创建增量文件目录失败：" + ec.message(), "delta", false,
                               ec.value());
-        std::filesystem::copy_file(staged_file.value(), target,
+
+        if (file.base_sha256.empty()) {
+            std::filesystem::copy_file(staged_file.value(), target,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+                return make_error(ErrorCode::Internal, "写入增量文件失败：" + ec.message(),
+                                  "delta", false, ec.value());
+            continue;
+        }
+
+        // 二进制补丁：旧文件必须与清单声明的基线哈希一致。
+        if (!std::filesystem::is_regular_file(target, ec))
+            return make_error(ErrorCode::HashMismatch,
+                              "增量补丁缺少基线文件：" + file.path, "delta");
+        auto base_hash = sha256_file(target);
+        if (!base_hash)
+            return base_hash.error();
+        if (base_hash.value() != file.base_sha256)
+            return make_error(ErrorCode::HashMismatch,
+                              "增量补丁的基线文件哈希不匹配：" + file.path, "delta");
+
+        const std::filesystem::path patched = download_root / std::to_string(index) / "patched";
+        auto applied = apply_binary_patch(target, staged_file.value(), patched);
+        if (!applied)
+            return applied.error();
+
+        auto result_hash = sha256_file(patched);
+        if (!result_hash)
+            return result_hash.error();
+        if (result_hash.value() != file.result_sha256)
+            return make_error(ErrorCode::HashMismatch,
+                              "增量补丁结果哈希不匹配：" + file.path, "delta");
+        if (file.result_size != 0) {
+            const auto actual_size =
+                static_cast<std::uint64_t>(std::filesystem::file_size(patched, ec));
+            if (ec || actual_size != file.result_size)
+                return make_error(ErrorCode::HashMismatch,
+                                  "增量补丁结果大小不匹配：" + file.path, "delta");
+        }
+
+        std::filesystem::copy_file(patched, target,
                                    std::filesystem::copy_options::overwrite_existing, ec);
         if (ec)
-            return make_error(ErrorCode::Internal, "写入增量文件失败：" + ec.message(),
+            return make_error(ErrorCode::Internal, "写入补丁结果失败：" + ec.message(),
                               "delta", false, ec.value());
+        std::filesystem::remove(patched, ec);
+        ec.clear();
     }
     std::filesystem::remove_all(download_root, ec);
 

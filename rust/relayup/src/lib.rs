@@ -59,6 +59,7 @@ pub enum ErrorCode {
     AlreadyRunning = 15,
     Unsupported = 16,
     Internal = 17,
+    InvalidPatch = 18,
 }
 
 impl ErrorCode {
@@ -81,6 +82,7 @@ impl ErrorCode {
             14 => Self::NotFound,
             15 => Self::AlreadyRunning,
             16 => Self::Unsupported,
+            18 => Self::InvalidPatch,
             _ => Self::Internal,
         }
     }

@@ -123,8 +123,8 @@ private:
                        std::string_view stage);
     void finish(UpdateState next) noexcept;
 
-    // 文件级增量：复制旧安装目录、替换/删除文件并校验目标目录树哈希。
-    Result<std::filesystem::path> stage_delta(const UpdateInfo &info,
+    // 文件级增量：复制旧安装目录、替换/删除文件（支持二进制补丁）并校验目标目录树哈希。
+    Result<std::filesystem::path> stage_delta(const UpdateInfo &info, const DeltaInfo &delta,
                                               const std::filesystem::path &staging_root,
                                               const ProgressCallback &progress,
                                               std::stop_token token);

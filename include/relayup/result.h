@@ -25,6 +25,7 @@ enum class ErrorCode {
     AlreadyRunning,
     Unsupported,
     Internal,
+    InvalidPatch,
 };
 
 inline const char *to_string(ErrorCode code)
@@ -48,6 +49,7 @@ inline const char *to_string(ErrorCode code)
     case ErrorCode::AlreadyRunning: return "AlreadyRunning";
     case ErrorCode::Unsupported: return "Unsupported";
     case ErrorCode::Internal: return "Internal";
+    case ErrorCode::InvalidPatch: return "InvalidPatch";
     }
     return "Unknown";
 }

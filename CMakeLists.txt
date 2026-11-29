@@ -14,6 +14,7 @@ add_library(relayup_core STATIC
   src/mini_json.cpp
   src/base64.cpp
   src/sha256.cpp
+  src/binary_delta.cpp
   src/verifier.cpp
   src/signer.cpp
   src/random.cpp
@@ -63,6 +64,9 @@ target_link_libraries(relayup_demo PRIVATE relayup_core)
 
 add_executable(relayup_sign app/sign_main.cpp)
 target_link_libraries(relayup_sign PRIVATE relayup_core)
+
+add_executable(relayup_delta app/delta_main.cpp)
+target_link_libraries(relayup_delta PRIVATE relayup_core)
 
 enable_testing()
 add_executable(relayup_tests tests/test_main.cpp)

@@ -2,6 +2,7 @@
 #include "relayup/archive.h"
 #include "relayup/auto_check.h"
 #include "relayup/base64.h"
+#include "relayup/binary_delta.h"
 #include "relayup/ffi.h"
 #include "relayup/http.h"
 #include "relayup/journal.h"
@@ -1864,6 +1865,236 @@ void test_delta_update()
     remove_tree(root);
 }
 
+void test_binary_delta_patch()
+{
+    const auto root = make_temp("binary-delta");
+    std::string old_bytes;
+    for (int i = 0; i < 20000; ++i)
+        old_bytes.push_back(static_cast<char>((i * 31 + i / 7) % 251));
+    std::string new_bytes = old_bytes;
+    new_bytes.replace(5000, 300, std::string(300, 'Z'));
+    new_bytes.insert(12000, "INSERTED-BLOCK");
+
+    write_text(root / "old.bin", old_bytes);
+    write_text(root / "new.bin", new_bytes);
+
+    relayup::DeltaPatchStats stats;
+    auto created = relayup::create_binary_patch(root / "old.bin", root / "new.bin",
+                                                root / "app.rdp", &stats);
+    CHECK(created.ok());
+    CHECK(stats.op_count > 0);
+    CHECK(stats.copied_bytes > 0);
+    CHECK(stats.literal_bytes > 0);
+    CHECK(stats.patch_bytes < new_bytes.size());
+
+    auto applied =
+        relayup::apply_binary_patch(root / "old.bin", root / "app.rdp", root / "out.bin");
+    CHECK(applied.ok());
+    CHECK(read_text(root / "out.bin") == new_bytes);
+
+    // 旧文件不对：结果哈希必然不匹配，且不应留下输出。
+    write_text(root / "wrong.bin", old_bytes.substr(1) + "x");
+    auto wrong = relayup::apply_binary_patch(root / "wrong.bin", root / "app.rdp",
+                                             root / "wrong-out.bin");
+    CHECK(!wrong.ok());
+    CHECK(!std::filesystem::exists(root / "wrong-out.bin"));
+
+    // 损坏补丁：拒绝应用。
+    std::string corrupted = read_text(root / "app.rdp");
+    corrupted[corrupted.size() / 2] ^= 0x5a;
+    write_text(root / "bad.rdp", corrupted);
+    auto bad =
+        relayup::apply_binary_patch(root / "old.bin", root / "bad.rdp", root / "bad-out.bin");
+    CHECK(!bad.ok());
+    CHECK(bad.ok() || bad.error().code == relayup::ErrorCode::InvalidPatch ||
+          bad.error().code == relayup::ErrorCode::HashMismatch);
+    CHECK(!std::filesystem::exists(root / "bad-out.bin"));
+
+    // 空旧文件退化为纯 insert。
+    write_text(root / "empty.bin", "");
+    write_text(root / "small.bin", "hello relayup");
+    CHECK(relayup::create_binary_patch(root / "empty.bin", root / "small.bin",
+                                       root / "small.rdp")
+              .ok());
+    CHECK(relayup::apply_binary_patch(root / "empty.bin", root / "small.rdp",
+                                      root / "small.out")
+              .ok());
+    CHECK(read_text(root / "small.out") == "hello relayup");
+
+    remove_tree(root);
+}
+
+void test_multi_baseline_delta()
+{
+    const auto root = make_temp("multi-baseline");
+    const auto feed = root / "feed";
+    const auto target = root / "target";
+    const auto old10 = root / "old10";
+    const auto old9 = root / "old9";
+
+    auto make_blob = [](int seed, std::size_t size) {
+        std::string blob;
+        blob.reserve(size);
+        for (std::size_t i = 0; i < size; ++i)
+            blob.push_back(static_cast<char>('a' + (seed + i * 7 + i / 13) % 26));
+        return blob;
+    };
+
+    const std::string blob10 = make_blob(10, 20000);
+    const std::string blob9 = make_blob(9, 20000);
+    std::string new_blob = blob10;
+    new_blob.replace(4000, 500, std::string(500, 'Q'));
+    new_blob.insert(9000, "NEW-SECTION");
+
+    write_text(target / "app.bin", new_blob);
+    write_text(target / "keep.txt", "keep");
+    write_text(target / "added.txt", "added");
+    write_text(old10 / "app.bin", blob10);
+    write_text(old10 / "keep.txt", "keep");
+    write_text(old9 / "app.bin", blob9);
+    write_text(old9 / "keep.txt", "keep");
+    write_text(feed / "files" / "added.txt", "added");
+
+    auto target_hash = relayup::sha256_tree(target);
+    CHECK(target_hash.ok());
+
+    relayup::DeltaPatchStats stats10;
+    relayup::DeltaPatchStats stats9;
+    CHECK(relayup::create_binary_patch(old10 / "app.bin", target / "app.bin",
+                                       feed / "patches" / "app-10.rdp", &stats10)
+              .ok());
+    CHECK(relayup::create_binary_patch(old9 / "app.bin", target / "app.bin",
+                                       feed / "patches" / "app-9.rdp", &stats9)
+              .ok());
+
+    auto patch_hash10 = relayup::sha256_file(feed / "patches" / "app-10.rdp");
+    auto patch_hash9 = relayup::sha256_file(feed / "patches" / "app-9.rdp");
+    auto base_hash10 = relayup::sha256_file(old10 / "app.bin");
+    auto base_hash9 = relayup::sha256_file(old9 / "app.bin");
+    auto result_hash = relayup::sha256_file(target / "app.bin");
+    auto added_hash = relayup::sha256_file(target / "added.txt");
+    CHECK(patch_hash10.ok() && patch_hash9.ok() && base_hash10.ok() && base_hash9.ok() &&
+          result_hash.ok() && added_hash.ok());
+    if (!target_hash.ok() || !patch_hash10.ok() || !patch_hash9.ok() || !base_hash10.ok() ||
+        !base_hash9.ok() || !result_hash.ok() || !added_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string added_entry =
+        R"({"path":"added.txt","url":"files/added.txt","size":5,"sha256":")" +
+        added_hash.value() + R"("})";
+    auto patch_entry = [&](const char *url, const std::string &patch_sha,
+                           const std::string &base_sha) {
+        return R"({"path":"app.bin","url":")" + std::string(url) + R"(","size":)" +
+               std::to_string(std::filesystem::file_size(feed / url)) +
+               R"(,"sha256":")" + patch_sha + R"(","base_sha256":")" + base_sha +
+               R"(","result_sha256":")" + result_hash.value() + R"(","result_size":)" +
+               std::to_string(std::filesystem::file_size(target / "app.bin")) + "}";
+    };
+
+    const std::string manifest =
+        R"({"version":"1.2.0","build":11,"signature":"test-signature","artifact":{)"
+        R"("sha256":")" + target_hash.value() + R"(","signature":"test-signature",)"
+        R"("deltas":[{"base_build":9,"files":[)" +
+        patch_entry("patches/app-9.rdp", patch_hash9.value(), base_hash9.value()) + "," +
+        added_entry + R"(]},{"base_build":10,"files":[)" +
+        patch_entry("patches/app-10.rdp", patch_hash10.value(), base_hash10.value()) + "," +
+        added_entry + R"(]}]}})";
+    write_text(feed / "manifest.json", manifest);
+
+    auto make_options = [&](const std::string &name,
+                            const std::filesystem::path &install_root) {
+        relayup::UpdateOptions options;
+        options.product = "test";
+        options.work_root = root / name;
+        options.install_root = install_root;
+        options.updater_exe = noop_executable();
+        options.relaunch_exe = options.updater_exe.string();
+        return options;
+    };
+
+    // 基线 10：选中 base_build=10 的补丁。
+    {
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work10", old10), std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.1.0", 10);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value().payload / "app.bin") == new_blob);
+            CHECK(staged.ok() &&
+                  read_text(staged.value().payload / "added.txt") == "added");
+            CHECK(staged.ok() &&
+                  staged.value().journal.artifact_sha256 == target_hash.value());
+        }
+    }
+
+    // 基线 9：同一清单里另一条 delta 生效。
+    {
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work9", old9), std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.0.0", 9);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            CHECK(staged.ok() && read_text(staged.value().payload / "app.bin") == new_blob);
+        }
+    }
+
+    // 基线内容被篡改：补丁基线哈希不匹配，必须失败。
+    {
+        const auto bad10 = root / "bad10";
+        write_text(bad10 / "app.bin", "tampered");
+        write_text(bad10 / "keep.txt", "keep");
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-bad", bad10), std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.1.0", 10);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::HashMismatch);
+            CHECK(manager->state() == relayup::UpdateState::Failed);
+        }
+    }
+
+    // 重复 base_build 的清单必须被拒绝。
+    {
+        const std::string duplicate =
+            R"({"version":"1.2.0","build":11,"signature":"sig","artifact":{)"
+            R"("sha256":")" + std::string(64, 'a') + R"(","deltas":[)"
+            R"({"base_build":10,"files":[{"path":"app.bin","url":"p","size":1,"sha256":")" +
+            std::string(64, 'b') +
+            R"("}]},{"base_build":10,"files":[{"path":"app.bin","url":"p","size":1,"sha256":")" +
+            std::string(64, 'b') + R"("}]}]}})";
+        auto parsed = relayup::parse_manifest(duplicate);
+        CHECK(!parsed.ok());
+        CHECK(!parsed.ok() && parsed.error().code == relayup::ErrorCode::InvalidManifest);
+    }
+
+    // 补丁条目缺少 result_sha256：清单解析失败。
+    {
+        const std::string missing =
+            R"({"version":"1.2.0","build":11,"signature":"sig","artifact":{)"
+            R"("sha256":")" + std::string(64, 'a') +
+            R"(","delta":{"base_build":10,"files":[)"
+            R"({"path":"app.bin","url":"p","size":1,"sha256":")" + std::string(64, 'b') +
+            R"(","base_sha256":")" + std::string(64, 'c') + R"("}]}}})";
+        auto parsed = relayup::parse_manifest(missing);
+        CHECK(!parsed.ok());
+        CHECK(!parsed.ok() && parsed.error().code == relayup::ErrorCode::InvalidManifest);
+    }
+
+    remove_tree(root);
+}
+
 void test_journal_manifest_binding()
 {
     const auto root = make_temp("journal-binding");
@@ -2748,6 +2979,8 @@ int main()
         test_multi_cdn();
         test_channel_rollout();
         test_delta_update();
+        test_binary_delta_patch();
+        test_multi_baseline_delta();
         test_journal_manifest_binding();
         test_ffi();
         test_platform_signature();

@@ -65,10 +65,22 @@ Result<DeltaInfo> parse_delta(const json::Value &value, std::string_view stage)
             file.url = entry.find("url") ? entry.find("url")->as_string() : "";
             file.size = entry.find("size") ? entry.find("size")->as_u64(0) : 0;
             file.sha256 = entry.find("sha256") ? entry.find("sha256")->as_string() : "";
+            file.base_sha256 =
+                entry.find("base_sha256") ? entry.find("base_sha256")->as_string() : "";
+            file.result_sha256 =
+                entry.find("result_sha256") ? entry.find("result_sha256")->as_string() : "";
+            file.result_size =
+                entry.find("result_size") ? entry.find("result_size")->as_u64(0) : 0;
             if (!is_safe_artifact_url(file.path) || file.url.empty() ||
                 !is_sha256_hex(file.sha256))
                 return make_error(ErrorCode::InvalidManifest,
                                   "delta 文件缺少安全的 path/url 或 SHA-256 非法",
+                                  std::string(stage));
+            // 二进制补丁模式必须声明旧文件哈希与结果哈希。
+            if (!file.base_sha256.empty() &&
+                (!is_sha256_hex(file.base_sha256) || !is_sha256_hex(file.result_sha256)))
+                return make_error(ErrorCode::InvalidManifest,
+                                  "delta 补丁缺少合法的 base_sha256/result_sha256",
                                   std::string(stage));
             delta.files.push_back(std::move(file));
         }
@@ -120,15 +132,37 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
         }
     }
 
-    // 可选增量：存在时 url 可以省略（没有全量回退包）。
+    // 可选增量：单个 delta 对象，或 deltas 数组（多基线）。
     if (const json::Value *delta = value.find("delta"); delta) {
         auto parsed_delta = parse_delta(*delta, stage);
         if (!parsed_delta)
             return parsed_delta.error();
-        artifact.delta = parsed_delta.take();
+        artifact.deltas.push_back(parsed_delta.take());
+    }
+    if (const json::Value *deltas = value.find("deltas"); deltas) {
+        if (!deltas->is_array())
+            return make_error(ErrorCode::InvalidManifest, "deltas 必须是数组",
+                              std::string(stage));
+        for (const auto &entry : deltas->children) {
+            auto parsed_delta = parse_delta(entry, stage);
+            if (!parsed_delta)
+                return parsed_delta.error();
+            artifact.deltas.push_back(parsed_delta.take());
+        }
+    }
+    // 同一 base_build 只能出现一次，避免选择歧义。
+    for (std::size_t i = 0; i < artifact.deltas.size(); ++i) {
+        for (std::size_t j = i + 1; j < artifact.deltas.size(); ++j) {
+            if (artifact.deltas[i].base_build == artifact.deltas[j].base_build)
+                return make_error(ErrorCode::InvalidManifest,
+                                  "deltas 中存在重复的 base_build：" +
+                                      std::to_string(artifact.deltas[i].base_build),
+                                  std::string(stage));
+        }
     }
 
-    if ((artifact.url.empty() && !artifact.delta) || !is_sha256_hex(artifact.sha256))
+    if ((artifact.url.empty() && artifact.deltas.empty()) ||
+        !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));
     return artifact;
