@@ -73,7 +73,7 @@ $allow = [Security.AccessControl.AccessControlType]::Allow
 function Set-ProtectedDirectoryAcl([string]$Path, [bool]$UserRead) {
   $acl = [Security.AccessControl.DirectorySecurity]::new()
   $acl.SetOwner($administratorsSid)
-  $acl.SetAccessControlProtection($true, $false)
+  $acl.SetAccessRuleProtection($true, $false)
   foreach ($sid in @($systemSid, $administratorsSid)) {
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
       $sid, [Security.AccessControl.FileSystemRights]::FullControl,
@@ -90,7 +90,7 @@ function Set-ProtectedDirectoryAcl([string]$Path, [bool]$UserRead) {
 function Set-ProtectedFileAcl([string]$Path) {
   $acl = [Security.AccessControl.FileSecurity]::new()
   $acl.SetOwner($administratorsSid)
-  $acl.SetAccessControlProtection($true, $false)
+  $acl.SetAccessRuleProtection($true, $false)
   $none = [Security.AccessControl.InheritanceFlags]::None
   foreach ($sid in @($systemSid, $administratorsSid)) {
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
