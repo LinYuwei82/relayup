@@ -36,10 +36,95 @@ Result<void> validate_helper_config(const HelperConfig &config)
         return make_error(ErrorCode::InvalidState,
                           "特权助手公钥配置非法：" + keyring.error().message, "helper");
 
-    if (config.require_signed_client && config.client_identifier.empty())
+    if (config.require_signed_client && config.client_identifier.empty() &&
+        config.client_exe.empty()) {
         return make_error(ErrorCode::InvalidState,
-                          "助手要求校验客户端签名，但未配置 client identifier", "helper");
+                          "助手要求校验客户端，但未配置 client identifier / client_exe",
+                          "helper");
+    }
+    if (!config.client_exe.empty() && !std::filesystem::path(config.client_exe).is_absolute())
+        return make_error(ErrorCode::InvalidState, "client_exe 必须是绝对路径", "helper");
     return {};
+}
+
+Result<HelperConfig> parse_helper_config(std::string_view json_text)
+{
+    auto parsed = json::parse(json_text);
+    if (!parsed)
+        return make_error(ErrorCode::InvalidState, "助手配置不是合法 JSON", "helper");
+    const json::Value &root = parsed.value();
+    if (!root.is_object())
+        return make_error(ErrorCode::InvalidState, "助手配置必须是 JSON 对象", "helper");
+
+    HelperConfig config;
+    config.install_root = member_string(root, "install_root");
+    config.service_name = member_string(root, "service_name");
+    if (config.service_name.empty())
+        config.service_name = "com.relayup.helper";
+    config.client_identifier = member_string(root, "client_identifier");
+    config.client_team_id = member_string(root, "client_team_id");
+    config.client_exe = member_string(root, "client_exe");
+    config.require_signed_client = root.find("require_signed_client")
+                                       ? root.find("require_signed_client")->as_bool(true)
+                                       : true;
+    config.require_platform_signature =
+        root.find("require_platform_signature")
+            ? root.find("require_platform_signature")->as_bool(false)
+            : false;
+    config.require_notarization = root.find("require_notarization")
+                                      ? root.find("require_notarization")->as_bool(false)
+                                      : false;
+    config.require_signing_identity =
+        root.find("require_signing_identity")
+            ? root.find("require_signing_identity")->as_bool(false)
+            : false;
+
+    if (const json::Value *keys = root.find("public_keys"); keys && keys->is_array()) {
+        for (const auto &key : keys->children) {
+            if (key.is_string())
+                config.manifest_public_keys.push_back(key.string);
+        }
+    }
+
+    constexpr std::uint64_t kMissing = static_cast<std::uint64_t>(-1);
+    if (const json::Value *uid = root.find("relaunch_uid"); uid && uid->as_u64(kMissing) != kMissing)
+        config.relaunch_uid = static_cast<std::uint32_t>(uid->as_u64());
+    if (const json::Value *gid = root.find("relaunch_gid"); gid && gid->as_u64(kMissing) != kMissing)
+        config.relaunch_gid = static_cast<std::uint32_t>(gid->as_u64());
+
+    auto valid = validate_helper_config(config);
+    if (!valid)
+        return valid.error();
+    return config;
+}
+
+std::string helper_config_json(const HelperConfig &config)
+{
+    json::Value root = json::Value::make_object();
+    root.set("install_root", json::Value::make_string(config.install_root.string()));
+    root.set("service_name", json::Value::make_string(config.service_name));
+    root.set("client_identifier", json::Value::make_string(config.client_identifier));
+    root.set("client_team_id", json::Value::make_string(config.client_team_id));
+    root.set("client_exe", json::Value::make_string(config.client_exe));
+    root.set("require_signed_client", json::Value::make_bool(config.require_signed_client));
+    root.set("require_platform_signature",
+             json::Value::make_bool(config.require_platform_signature));
+    root.set("require_notarization", json::Value::make_bool(config.require_notarization));
+    root.set("require_signing_identity",
+             json::Value::make_bool(config.require_signing_identity));
+
+    json::Value keys = json::Value::make_array();
+    for (const auto &key : config.manifest_public_keys)
+        keys.children.push_back(json::Value::make_string(key));
+    root.set("public_keys", std::move(keys));
+
+    if (config.relaunch_uid)
+        root.set("relaunch_uid",
+                 json::Value::make_number(static_cast<double>(*config.relaunch_uid)));
+    if (config.relaunch_gid)
+        root.set("relaunch_gid",
+                 json::Value::make_number(static_cast<double>(*config.relaunch_gid)));
+    return json::dump(root, 0);
 }
 
 Result<HelperRequest> parse_helper_request(std::string_view json_text)

@@ -37,6 +37,8 @@ struct ApplyOptions {
     // 特权服务以 root 运行时，用这组 uid/gid 重启应用；为空表示沿用当前身份。
     std::optional<std::uint32_t> relaunch_uid;
     std::optional<std::uint32_t> relaunch_gid;
+    // 仅 Windows：借用的桌面用户主令牌（HANDLE），用于降权重启应用。
+    void *relaunch_token = nullptr;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

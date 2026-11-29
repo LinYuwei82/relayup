@@ -18,6 +18,8 @@ std::uint64_t current_pid();
 struct SpawnCredentials {
     std::optional<std::uint32_t> uid;
     std::optional<std::uint32_t> gid;
+    // 仅 Windows：借用主令牌句柄，用 CreateProcessWithTokenW 以桌面用户身份启动。
+    void *windows_token = nullptr;
 };
 
 // 启动一个脱离父进程的更新器。父进程随后应尽快退出。

@@ -163,6 +163,7 @@ Result<void> relaunch(const Journal &journal, const ApplyOptions &options)
     SpawnCredentials credentials;
     credentials.uid = options.relaunch_uid;
     credentials.gid = options.relaunch_gid;
+    credentials.windows_token = options.relaunch_token;
     return spawn_detached(exe, journal.relaunch_args, journal.install_root, credentials).ok()
                ? Result<void>{}
                : Result<void>{make_error(ErrorCode::Internal, "重启程序失败", "apply")};

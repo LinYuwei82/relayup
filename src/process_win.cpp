@@ -78,9 +78,19 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
     PROCESS_INFORMATION process{};
     const std::wstring cwd = working_dir.empty() ? std::wstring{} : to_wide(working_dir.string());
 
-    if (!CreateProcessW(absolute_exe.wstring().c_str(), command_line.data(), nullptr, nullptr,
-                        FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
-                        cwd.empty() ? nullptr : cwd.c_str(), &startup, &process)) {
+    BOOL created = FALSE;
+    if (credentials.windows_token != nullptr) {
+        // 提权助手用桌面用户令牌重启应用，避免 GUI 继承高完整性级别。
+        created = CreateProcessWithTokenW(
+            static_cast<HANDLE>(credentials.windows_token), LOGON_WITH_PROFILE,
+            absolute_exe.wstring().c_str(), command_line.data(), CREATE_NO_WINDOW, nullptr,
+            cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
+    } else {
+        created = CreateProcessW(absolute_exe.wstring().c_str(), command_line.data(), nullptr,
+                                 nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
+                                 cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
+    }
+    if (!created) {
         return make_error(ErrorCode::Internal, "CreateProcess 失败", "spawn", false,
                           static_cast<int>(GetLastError()));
     }

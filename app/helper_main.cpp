@@ -312,6 +312,10 @@ int main(int argc, char **argv)
             std::cerr << "invalid helper config: " << valid.error().message << '\n';
             return 2;
         }
+        if (args.config.require_signed_client && args.config.client_identifier.empty()) {
+            std::cerr << "macOS helper requires --client-identifier for client verification\n";
+            return 2;
+        }
         if (args.check_only) {
             std::cout << "helper config ok: " << args.config.service_name << " -> "
                       << args.config.install_root << '\n';

@@ -58,12 +58,13 @@ if(APPLE)
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
   target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK})
 elseif(WIN32)
+  enable_language(RC)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
     src/http_transport_win.cpp
-    src/helper_client_stub.cpp
+    src/helper_client_win.cpp
   )
-  target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32)
+  target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32 shell32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(CURL REQUIRED)
   target_sources(relayup_core PRIVATE
@@ -101,6 +102,13 @@ if(APPLE)
   # 特权助手：LaunchDaemon 以 root 启动，提供 Mach service（XPC）。
   add_executable(relayup_helper app/helper_main.cpp)
   target_link_libraries(relayup_helper PRIVATE relayup_core ${SECURITY_FRAMEWORK})
+elseif(WIN32)
+  # 一次性提权安装器：requireAdministrator manifest，由更新器通过 UAC 拉起。
+  add_executable(relayup_helper app/helper_main_win.cpp
+    platform/windows/relayup_helper.rc)
+  target_link_libraries(relayup_helper PRIVATE relayup_core)
+  # rc.exe 需要找到同目录的 manifest。
+  target_include_directories(relayup_helper PRIVATE platform/windows)
 endif()
 
 enable_testing()

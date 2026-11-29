@@ -48,6 +48,36 @@ void test_helper_protocol()
     broken.manifest_public_keys = {"id=not-base64"};
     CHECK(!relayup::validate_helper_config(broken).ok());
 
+    // 配置文件：macOS 用 identifier，Windows 用 client_exe。
+    auto windows = config;
+    windows.client_identifier.clear();
+    windows.client_team_id.clear();
+    windows.client_exe =
+        (std::filesystem::temp_directory_path() / "MyApp" / "relayup_app.exe").string();
+    windows.service_name = "relayup.helper";
+    windows.relaunch_uid.reset();
+    windows.relaunch_gid.reset();
+    windows.require_platform_signature = true;
+    CHECK(relayup::validate_helper_config(windows).ok());
+
+    auto reloaded = relayup::parse_helper_config(relayup::helper_config_json(windows));
+    CHECK(reloaded.ok());
+    if (reloaded.ok()) {
+        CHECK(reloaded.value().install_root == windows.install_root);
+        CHECK(reloaded.value().client_exe == windows.client_exe);
+        CHECK(reloaded.value().manifest_public_keys == windows.manifest_public_keys);
+        CHECK(reloaded.value().require_platform_signature);
+        CHECK(!reloaded.value().relaunch_uid.has_value());
+    }
+
+    broken = windows;
+    broken.client_exe = "relative/relayup_app.exe";
+    CHECK(!relayup::validate_helper_config(broken).ok());
+
+    CHECK(!relayup::parse_helper_config("not json").ok());
+    CHECK(!relayup::parse_helper_config(R"({"install_root":"relative"})").ok());
+    CHECK(!relayup::parse_helper_config(R"({"install_root":"/Applications/MyApp.app"})").ok());
+
     // 请求 / 回复协议。
     const std::string request_json =
         R"({"relayup":1,"action":"apply","journal":"/tmp/work/journal.json"})";

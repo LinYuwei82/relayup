@@ -29,8 +29,8 @@
 
 **非目标（留给后续版本）**
 
-- Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、`--xpc-helper` 校验与权限探测；
-  macOS 的 XPC/LaunchDaemon 助手已内置（见第 9 节），Windows/Linux 服务由后续批次与宿主接入。
+- Linux systemd 服务：本项目提供隔离边界、`--xpc-helper` 校验与权限探测；
+  macOS 的 XPC/LaunchDaemon 助手与 Windows UAC 提权安装器已内置（见第 9 节）。
 
 ---
 
@@ -87,11 +87,13 @@ app/
   integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
   helper_main.cpp     macOS 特权助手：XPC Mach service 入口
+  helper_main_win.cpp Windows 一次性提权安装器：UAC manifest + journal 应用
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
 platform/macos/       LaunchDaemon plist 模板与特权助手安装/卸载脚本
+platform/windows/     UAC manifest、资源脚本与提权安装器安装/卸载脚本
 tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
@@ -211,6 +213,9 @@ if (checked && checked.value().available) {
   `assets/installer/`，宿主用 WKWebView / WebView2 加载并通过 JSON 协议驱动；详见 5.1 末节。
 - 特权助手（macOS）：`relayup_helper` 提供真实 XPC Mach service，按客户端签名、安装根与
   journal 签名绑定复核请求；`platform/macos/` 提供 LaunchDaemon 安装/卸载脚本。详见第 9 节。
+- Windows 提权安装器：`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，
+  读取安装时写入的 `relayup-helper.json`，校验父进程后应用 journal，并以桌面用户令牌重启应用；
+  `platform/windows/` 提供 PowerShell 安装/卸载脚本。详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
   （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。
 - 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
@@ -1047,6 +1052,30 @@ feed/
 - 运行 `relayup_app.exe --apply <journal> --work <dir>`：备份 `install/` → 用 payload 替换 → 重启 `cmd.exe /c echo ok > update-health` → 等到健康文件。
 - 断言全部成立：`install/new.txt` 存在、`install/old.txt` 不存在、`install/update-health` 存在、journal `state=committed`，输出 `WINDOWS_E2E_OK`。
 
+**Windows 提权安装器（UAC）**
+
+`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，由更新器通过 UAC 一次性拉起：
+
+```powershell
+# 管理员 PowerShell
+.\platform\windows\install-helper.ps1 `
+  -Helper .\build\relayup_helper.exe `
+  -InstallRoot "C:\Program Files\MyApp" `
+  -ClientExe "C:\Program Files\MyApp\relayup_app.exe" `
+  -PublicKey $env:RELAYUP_PUBLIC_KEY
+```
+
+- 脚本校验 Authenticode 签名，复制 helper 到 `%ProgramFiles%\relayup\`，写入
+  `relayup-helper.json`（安装根、公钥、允许的父进程），并执行 `relayup_helper --check`。
+- 更新器调用：`relayup_app --apply <journal> --helper-service
+  "C:\Program Files\relayup\relayup_helper.exe"`；客户端用 `ShellExecuteEx(runas)` 触发 UAC，
+  等待提权进程退出码。
+- helper 校验父进程镜像路径必须等于配置的 `client_exe`，再校验 journal 的安装根、启动路径
+  与签名清单绑定；替换完成后通过 shell 窗口的桌面用户令牌 `CreateProcessWithTokenW` 重启应用，
+  避免 GUI 继承高完整性级别。
+- 生产必须用 Authenticode 签名（EV 或 Azure Trusted Signing 均可）；开发可用 `-AllowUnsigned`。
+- 卸载：`.\platform\windows\uninstall-helper.ps1`。
+
 **macOS**
 
 - 替换整个 `.app`，不要逐文件覆盖；生产建议 APFS `renamex_np(..., RENAME_SWAP)` 原子交换。
@@ -1102,9 +1131,10 @@ sudo platform/macos/install-helper.sh \
   单文件模式会把产物复制到目标目录再 `rename`，可以跨文件系统。
 - 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
 - 系统级安装目录（macOS `/Applications`、Windows `Program Files`）通常不可写：
-  `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制（LaunchDaemon/XPC、UAC）
-  或改用用户级安装。macOS 可直接使用第 9 节的 `relayup_helper`；`--xpc-helper` 仍保留给
-  由宿主自行拉起的特权进程，它只接受带签名清单绑定的 journal 和预配置安装根。
+  `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制或改用用户级安装。
+  macOS 使用第 9 节的 `relayup_helper`（XPC/LaunchDaemon），Windows 使用 `relayup_helper.exe`
+  （UAC 提权）；`--xpc-helper` 仍保留给由宿主自行拉起的特权进程，它只接受带签名清单绑定的
+  journal 和预配置安装根。
 
 ---
 

@@ -1,0 +1,4 @@
+#include <windows.h>
+
+// 将 UAC requireAdministrator manifest 嵌入 relayup_helper.exe。
+1 RT_MANIFEST "relayup_helper.manifest"
