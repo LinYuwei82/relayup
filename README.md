@@ -1116,6 +1116,7 @@ sudo platform/macos/install-helper.sh \
 - 生产签名：`codesign --sign "Developer ID Application: ..." --options runtime --timestamp
   relayup_helper`，并对 helper 公证；宿主 App 与 helper 使用同一 Team ID。
 - 卸载：`sudo platform/macos/uninstall-helper.sh`。
+- 已用 GUI LaunchAgent 对真实 Mach service 做往返验证：客户端连接 → 助手校验 → 返回结构化拒绝响应。
 
 **Linux**
 
@@ -1151,6 +1152,8 @@ sudo platform/linux/install-helper.sh \
 - systemd 的加固项（`RestrictAddressFamilies=AF_UNIX`、`PrivateTmp`、`NoNewPrivileges`）
   不限制安装根写入；GUI 应用的 `DISPLAY`/`WAYLAND_DISPLAY` 需宿主自行注入或改用用户级服务。
 - 卸载：`sudo platform/linux/uninstall-helper.sh`。
+- CI（ubuntu-latest）已覆盖 Linux 构建、全量单测与 helper 协议；systemd 运行时行为需在真实
+  Linux 主机上执行安装脚本验证。
 
 **所有平台**
 
@@ -1186,7 +1189,11 @@ sudo platform/linux/install-helper.sh \
   进程崩溃后锁自动释放。旧的目录锁会由 `acquire_recovering_stale` 自动迁移。
 - **等待进程退出不是轮询**：macOS 使用 `kqueue`/`EVFILT_PROC`，Linux 使用 `pidfd_open` + `poll`；
   不支持时退回 50ms 轮询。
-- **Windows 真机回归**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚。真实签名的发布 exe 由 release 流水线的 `signtool verify /pa` 步骤校验（需配置证书 secrets）。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
+- **Windows 真机回归**：已完成 VS 2022 Debug 构建 + `ctest` 全通过、UAC manifest 提取校验
+  （`requestedExecutionLevel=requireAdministrator`）、`signtool sign` → `verify /pa` 签名流水线
+  实测（自签根）；WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程与自更新
+  验签单测也已完成。真实签名的发布 exe 由 release 流水线的 `signtool verify /pa` 步骤校验
+  （需配置证书 secrets）。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **二进制补丁在内存中处理**：`create_binary_patch`/`apply_binary_patch` 会把旧文件读入内存做滚动哈希或复制；
   超大安装包应分文件生成补丁，或后续改为流式索引。

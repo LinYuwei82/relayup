@@ -74,6 +74,11 @@ jobs:
           cp build-release/relayup_app build-release/relayup_demo \
              build-release/relayup_sign build-release/relayup_delta \
              build-release/relayup_integration build-release/relayup_helper "$stage/"
+          mkdir -p "$stage/installer-ui" "$stage/macos"
+          cp assets/installer/* "$stage/installer-ui/"
+          cp platform/macos/com.relayup.helper.plist.in \
+             platform/macos/install-helper.sh platform/macos/uninstall-helper.sh \
+             "$stage/macos/"
           tar -C "$RUNNER_TEMP" -czf \
             "dist/relayup-${VERSION}-macos-${ARCH}.tar.gz" \
             "relayup-${VERSION}-macos-${ARCH}"
@@ -223,7 +228,12 @@ jobs:
           Copy-Item README.md, LICENSE -Destination dist/
           $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
-          Compress-Archive -Path $files `
+          New-Item -ItemType Directory -Force installer-ui, windows | Out-Null
+          Copy-Item assets\installer\* -Destination installer-ui\ -Force
+          Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1 `
+            -Destination windows\ -Force
+          $items = @($files) + @("installer-ui", "windows")
+          Compress-Archive -Path $items `
             -DestinationPath "dist\relayup-$env:VERSION-windows-x64.zip" -Force
           Get-FileHash "dist\relayup-$env:VERSION-windows-x64.zip" -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |

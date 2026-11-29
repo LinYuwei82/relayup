@@ -112,6 +112,9 @@ void test_lock()
         CHECK(again.ok());
     }
     std::filesystem::remove_all(dir);
+
+    // 等待自身退出应超时（kqueue/pidfd 路径），而不是立即返回。
+    CHECK(!relayup::wait_for_exit(relayup::current_pid(), std::chrono::milliseconds{100}).ok());
 }
 
 void test_apply_commit()
