@@ -12,7 +12,7 @@
 //!   --source ./feed --install ./MyApp.app --work /tmp/myapp-update \
 //!   --updater ./MyApp.app/Contents/MacOS/relayup_app \
 //!   --relaunch Contents/MacOS/MyApp \
-//!   --version 1.0.0 --build 1 --public-key <base64> 
+//!   --version 1.0.0 --build 1 --public-key <base64>
 //! ```
 //!
 //! HTTPS 源把 `--source` 换成清单 URL 即可（同一二进制同时演示两种 Provider）。
@@ -22,7 +22,7 @@
 use relayup::{HttpOptions, Provider, UpdateManager, UpdateOptions};
 use std::env;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
 #[derive(Debug)]
@@ -123,7 +123,7 @@ fn next_value(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<St
     items.next().ok_or_else(|| format!("{flag} 缺少值"))
 }
 
-fn build_provider(source: &str, work: &PathBuf) -> Provider {
+fn build_provider(source: &str, work: &Path) -> Provider {
     if source.starts_with("http://") || source.starts_with("https://") {
         Provider::Http(HttpOptions {
             manifest_url: source.to_string(),
@@ -151,9 +151,7 @@ fn confirm(prompt: &str, assume_yes: bool) -> bool {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = parse_args().map_err(|message| -> Box<dyn std::error::Error> {
-        message.into()
-    })?;
+    let args = parse_args().map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
 
     let options = UpdateOptions {
         product: args.product.clone(),
@@ -208,9 +206,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("开始下载并校验…");
     let mut last_percent = u8::MAX;
     updater.download_and_stage(|done, total| {
-        if total > 0 {
-            let percent = (done.saturating_mul(100) / total) as u8;
-            if percent != last_percent && percent % 10 == 0 {
+        if let Some(percent) = done.saturating_mul(100).checked_div(total) {
+            let percent = percent as u8;
+            if percent != last_percent && percent.is_multiple_of(10) {
                 last_percent = percent;
                 println!("  {done}/{total} 字节（{percent}%）");
             }

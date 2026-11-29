@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::ffi::{
-    c_string, cstring, invalid_argument, make_raw_options, make_raw_provider,
-    progress_trampoline, relayup_check_result_free, relayup_manager_apply_and_relaunch,
-    relayup_manager_cancel, relayup_manager_check, relayup_manager_create,
-    relayup_manager_destroy, relayup_manager_download_and_stage, relayup_manager_journal_path,
-    relayup_manager_skip, relayup_manager_shutdown, relayup_manager_state, take_error, KeepAlive,
-    ProgressState, RawCheckResult, RawError, RawManager,
+    c_string, cstring, invalid_argument, make_raw_options, make_raw_provider, progress_trampoline,
+    relayup_check_result_free, relayup_manager_apply_and_relaunch, relayup_manager_cancel,
+    relayup_manager_check, relayup_manager_create, relayup_manager_destroy,
+    relayup_manager_download_and_stage, relayup_manager_journal_path, relayup_manager_shutdown,
+    relayup_manager_skip, relayup_manager_state, take_error, KeepAlive, ProgressState,
+    RawCheckResult, RawError, RawManager,
 };
 use crate::types::{CheckResult, Provider, UpdateOptions, UpdateState};
 
@@ -71,7 +71,11 @@ impl UpdateManager {
         self.inner.raw
     }
 
-    pub fn check(&mut self, current_version: &str, current_build: i32) -> Result<CheckResult, Error> {
+    pub fn check(
+        &mut self,
+        current_version: &str,
+        current_build: i32,
+    ) -> Result<CheckResult, Error> {
         let version = cstring(current_version)?;
         let mut out = RawCheckResult::zeroed();
         let mut error = RawError::zeroed();
@@ -107,8 +111,7 @@ impl UpdateManager {
     pub fn skip(&mut self, build: i32, version: &str) -> Result<(), Error> {
         let version = cstring(version)?;
         let mut error = RawError::zeroed();
-        let code =
-            unsafe { relayup_manager_skip(self.raw(), build, version.as_ptr(), &mut error) };
+        let code = unsafe { relayup_manager_skip(self.raw(), build, version.as_ptr(), &mut error) };
         if code != 0 {
             return Err(take_error(&mut error));
         }

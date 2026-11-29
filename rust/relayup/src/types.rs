@@ -132,4 +132,3 @@ pub struct CheckResult {
     /// `available == false` 时的可读原因（渠道/灰度/跳过/平台不满足）。
     pub unavailable_reason: String,
 }
-

@@ -3,7 +3,7 @@
 一个**进程隔离**的更新框架骨架：主程序只负责“检查 → 下载 → 校验 → 写 journal → 拉起更新器 → 退出”，
 更新器独立运行，负责“等主程序退出 → 备份 → 替换 → 健康检查 → 提交/回滚 → 重启”。
 
-> 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过，并由 GitHub Actions 在 `macos-latest` / `windows-latest` 上持续构建与跑测（`.github/workflows/ci.yml`）。
+> 当前骨架在 macOS（Apple clang 17）和 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）上都已编译、单测通过，并由 GitHub Actions 在 `macos-latest` / `windows-latest` 上持续构建与跑测（`.github/workflows/ci.yml`），同时覆盖 Rust 的 `fmt`、`clippy`、`test` 与 examples 编译。
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
 > 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。

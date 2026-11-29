@@ -4,8 +4,8 @@ use std::path::Path;
 use std::ptr;
 
 use crate::error::{Error, ErrorCode};
-use crate::ABI_VERSION;
 use crate::types::{Provider, UpdateOptions};
+use crate::ABI_VERSION;
 
 #[repr(C)]
 pub(crate) struct RawOptions {
@@ -178,7 +178,10 @@ impl KeepAlive {
     }
 }
 
-pub(crate) fn make_raw_options(options: &UpdateOptions, keep: &mut KeepAlive) -> Result<RawOptions, Error> {
+pub(crate) fn make_raw_options(
+    options: &UpdateOptions,
+    keep: &mut KeepAlive,
+) -> Result<RawOptions, Error> {
     let product = keep.text(&options.product)?;
     let work_root = keep.path(&options.work_root)?;
     let state_file = match &options.state_file {

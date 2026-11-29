@@ -253,7 +253,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let auto_apply = env::var("RELAYUP_APPLY").map(|value| value != "0").unwrap_or(true);
+    let auto_apply = env::var("RELAYUP_APPLY")
+        .map(|value| value != "0")
+        .unwrap_or(true);
 
     let task = match UpdateTask::spawn(config, auto_apply) {
         Ok(task) => task,
@@ -290,11 +292,11 @@ fn main() {
                 }
             }
             UpdateEvent::Progress { done, total } => {
-                let percent = if total > 0 {
-                    (done.saturating_mul(100) / total) as u8
-                } else {
-                    0
-                };
+                let percent = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .unwrap_or(0)
+                    .min(100) as u8;
                 if percent != last_percent {
                     last_percent = percent;
                     println!("[ui] 下载进度 {percent}%（{done}/{total}）");
