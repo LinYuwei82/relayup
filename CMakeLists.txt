@@ -33,9 +33,11 @@ set(ZLIB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib" CACHE PATH
     "Vendored zlib headers" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static dependencies" FORCE)
 set(ENABLE_ZLIB ON CACHE BOOL "" FORCE)
+# WERROR 必须显式关闭：libarchive 在 Debug 下默认开启 -Werror，会让 vendored 源码的
+# 无害告警在不同 GCC 版本（如 ubuntu-latest）上直接打断构建。
 foreach(feature MBEDTLS NETTLE OPENSSL LIBB2 LZ4 LZO LZMA ZSTD BZip2 LIBXML2 EXPAT
                 PCREPOSIX PCRE2POSIX LIBGCC CNG TAR CPIO CAT UNZIP XATTR ACL ICONV
-                TEST COVERAGE INSTALL)
+                WERROR TEST COVERAGE INSTALL)
   set(ENABLE_${feature} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
