@@ -1,8 +1,7 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  # 发布入口只保留本地 scripts/release-local.sh；推 tag 不再触发 CI 发布。
   workflow_dispatch:
 
 permissions:

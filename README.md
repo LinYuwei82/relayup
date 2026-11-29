@@ -825,7 +825,7 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
 - 三平台二进制包均含 `relayup_app`、`relayup_boot`、`relayup_demo`、`relayup_sign`、`relayup_delta`、
   `relayup_integration`、`relayup_helper`，以及 README、LICENSE、THIRD_PARTY_NOTICES 和 `SOURCE.txt`。
   `SOURCE.txt` 记录对应 commit、源码包文件名和 SHA-256；各平台另有独立 SHA256SUMS。
-- 推送 tag 时自动创建/更新 GitHub Release（包含源码包）；手动运行只上传同组 Actions artifacts，不执行 crates.io 发布。
+- 发布入口只有本机 `scripts/release-local.sh`；CI 的 Release 工作流已改为仅手动触发，推 tag 不会再自动发布。
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
 缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，CI 的 macOS 打包 job 与
@@ -873,7 +873,7 @@ gh secret set MACOS_NOTARY_TEAM_ID --repo LinYuwei82/relayup --body "ABCDE12345"
 gh secret set MACOS_NOTARY_PASSWORD --repo LinYuwei82/relayup
 ```
 
-4. 推送 `v*` tag 或手动运行 Release，日志中应出现 `notarytool submit` 与 `stapler staple`。
+4. 手动运行 Release 工作流（或本机 `scripts/release-local.sh`），日志中应出现 `notarytool submit` 与 `stapler staple`。
 5. 下载 DMG 在本地复核：
 
 ```bash
