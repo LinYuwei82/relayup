@@ -45,7 +45,7 @@
   - Windows：`WinHTTP`，系统证书校验；
   - Linux：`libcurl`（构建需要 `libcurl` 开发包），使用系统 CA 校验；
   - 默认只允许 HTTPS；`http://` 仅在显式 `allow_insecure_localhost` 且 host 为 localhost/127.0.0.1/[::1] 时放行（仅测试用）。
-- 安装形态：macOS/Windows 默认整目录替换；Linux 额外支持单文件覆盖更新。
+- 安装形态：macOS/Windows/Linux 均支持整目录替换与单文件覆盖更新；macOS/Windows 默认整目录（macOS 为 `.app`），Linux 上单文件形态更常用。
 
 ---
 
@@ -1018,14 +1018,12 @@ feed/
 ## 11. 已知限制 / TODO
 
 - **归档解包依赖系统工具**：macOS 用 `ditto`/`unzip`/`tar`，Windows 用 `tar.exe`，Linux 用 `unzip`/`tar`；已做条目路径预检，但仍建议后续替换为受控解包库。
-- **HTTP 产物必须是归档或目录**：单文件产物不能直接驱动 Applier，需要在清单中声明 `archive=true`。
 - **journal 签名绑定是“清单绑定”而非独立私钥签名**：主程序只持有公钥，无法在本地生成新的签名；
   因此 journal 携带已验签的清单，更新器重新验签并核对版本/build/产物哈希。它能阻止篡改这些字段，
   但不能证明 `install_root`/`relaunch_exe` 一定来自主程序，仍需 `--install-root` 白名单与权限隔离。
 - **单实例锁是目录锁**：进程崩溃后目录会残留；生产建议 `flock` / `LockFileEx`，由内核释放。
 - **POSIX 等待退出是 PID 轮询**：有 PID 复用风险；生产建议匿名管道 EOF 或 `pidfd_open`。
 - **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚，真实签名的发布 exe 仍需在签名流水线中验证。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
-- **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
 - **二进制补丁在内存中处理**：`create_binary_patch`/`apply_binary_patch` 会把旧文件读入内存做滚动哈希或复制；
   超大安装包应分文件生成补丁，或后续改为流式索引。

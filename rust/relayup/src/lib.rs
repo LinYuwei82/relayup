@@ -1,7 +1,7 @@
 //! relayup 的安全 Rust 封装。
 //!
 //! 底层是 C ABI（`include/relayup/ffi.h`），C++ 核心由 `build.rs` 通过 CMake 构建。
-//! 当前支持 macOS 与 Windows，安装形态为整目录或 `.app`：
+//! 当前支持 macOS、Windows 与 Linux；安装形态为整目录（macOS 为 `.app`）或单文件覆盖：
 //! `check()` → `download_and_stage()` → `apply_and_relaunch()`，之后调用方必须退出。
 //!
 //! ```no_run
