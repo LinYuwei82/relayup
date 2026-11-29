@@ -11,9 +11,9 @@ use crate::ffi::{
     relayup_manager_skip, relayup_manager_state, take_error, KeepAlive, ProgressState,
     RawCheckResult, RawError, RawManager,
 };
+use crate::types::{CheckResult, Provider, UpdateOptions, UpdateState};
 use std::ffi::CString;
 use std::os::raw::c_char;
-use crate::types::{CheckResult, Provider, UpdateOptions, UpdateState};
 
 /// 底层管理器句柄。`CancelToken` 通过 `Arc` 共享所有权，
 /// 保证 token 存活期间句柄不会被销毁。
