@@ -18,6 +18,11 @@ using detail::read_downgrade_state;
 using detail::state_file_path;
 using detail::write_downgrade_state;
 
+bool has_manifest_keys(const UpdateOptions &options)
+{
+    return !options.manifest_public_key.empty() || !options.manifest_public_keys.empty();
+}
+
 namespace {
 
 std::vector<int> version_parts(std::string_view version)
@@ -130,6 +135,7 @@ struct VerifiedManifest {
     UpdateInfo info;
     std::string raw;
     std::string signature;
+    std::string key_id;
 };
 
 // 拉取清单并验签；只有验签通过才把 raw/signature 交给调用方做 journal 绑定。
@@ -140,13 +146,18 @@ Result<VerifiedManifest> fetch_verified_manifest(UpdateProvider &provider,
     auto bundle = provider.fetch_manifest(token);
     if (!bundle)
         return bundle.error();
-    auto verified = verifier.verify(bundle.value().raw, bundle.value().info.signature);
+    auto verified = verifier.verify_with_key_id(bundle.value().info.key_id,
+                                                bundle.value().raw,
+                                                bundle.value().info.signature);
     if (!verified)
         return verified.error();
 
     VerifiedManifest manifest;
     manifest.raw = bundle.value().raw;
     manifest.signature = bundle.value().info.signature;
+    manifest.key_id = verified.take();
+    if (manifest.key_id.empty())
+        manifest.key_id = bundle.value().info.key_id;
     manifest.info = bundle.take().info;
     return manifest;
 }
@@ -360,6 +371,7 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
     // 先保存验签通过的原始清单，字段随后会移交给 result/绑定状态。
     manifest_raw_ = std::move(manifest.value().raw);
     manifest_signature_ = std::move(manifest.value().signature);
+    manifest_key_id_ = std::move(manifest.value().key_id);
     result.info = std::move(manifest.value().info);
     checked_version_ = result.info.version;
     checked_build_ = result.info.build;

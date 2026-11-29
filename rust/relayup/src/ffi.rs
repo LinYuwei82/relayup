@@ -114,10 +114,11 @@ pub(crate) struct RawManager {
 }
 
 extern "C" {
-    pub(crate) fn relayup_manager_create(
+    pub(crate) fn relayup_manager_create_with_keys(
         options: *const RawOptions,
         provider: *const RawProviderOptions,
-        public_key_base64: *const c_char,
+        public_keys: *const *const c_char,
+        public_keys_len: usize,
         error: *mut RawError,
     ) -> *mut RawManager;
     pub(crate) fn relayup_manager_destroy(manager: *mut RawManager);

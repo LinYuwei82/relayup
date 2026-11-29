@@ -356,6 +356,7 @@ void test_multi_baseline_delta();
 void test_platform_filter();
 void test_isolation_boundaries();
 void test_journal_manifest_binding();
+void test_key_rotation();
 void test_ffi();
 void test_ffi_skip_and_notes();
 void test_ffi_missing_manifest();

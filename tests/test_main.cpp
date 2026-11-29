@@ -35,6 +35,7 @@ int main()
         test_platform_filter();
         test_isolation_boundaries();
         test_journal_manifest_binding();
+        test_key_rotation();
         test_ffi();
         test_ffi_skip_and_notes();
         test_ffi_missing_manifest();

@@ -47,12 +47,19 @@ struct UpdateOptions {
     // 必须与创建 verifier 的公钥一致；非空时把 check() 验过的签名清单写进 journal，
     // 并让更新器带上 --public-key；更新器缺少公钥或验签失败会拒绝执行。
     std::string manifest_public_key;
+    // 多公钥轮换：每项为 "id=base64" 或 "base64"（"!" 前缀表示已吊销）。
+    // 非空时同样启用 journal 绑定，并把每一项传给更新器。
+    // manifest_public_key 仍可继续使用，会作为额外的一项参与复核。
+    std::vector<std::string> manifest_public_keys;
 
     // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
     std::filesystem::path updater_manifest;
     std::string updater_version;
     int updater_build = 0;
 };
+
+// 是否配置了用于 journal 绑定的可信公钥（单 key 或多 key）。
+bool has_manifest_keys(const UpdateOptions &options);
 
 struct CheckResult {
     bool available = false;
@@ -147,6 +154,7 @@ private:
     // 最近一次验签通过的清单，用于写 journal 签名绑定。
     std::string manifest_raw_;
     std::string manifest_signature_;
+    std::string manifest_key_id_;
     std::string checked_version_;
     int checked_build_ = 0;
     bool have_manifest_binding_ = false;

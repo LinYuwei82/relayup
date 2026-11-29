@@ -29,7 +29,8 @@ std::string trim(std::string text)
 int usage()
 {
     std::cerr << "usage:\n"
-                 "  relayup_sign keygen [--out <prefix>]\n"
+                 "  relayup_sign keygen [--out <prefix>] [--id <key-id>]\n"
+                 "  relayup_sign keyid --public-key <base64>\n"
                  "  relayup_sign sign --key <secret-file> --input <file> [--output <file>]\n"
                  "  relayup_sign verify --public-key <base64> --input <file> "
                  "--signature <file>\n";
@@ -48,10 +49,13 @@ bool write_text(const std::filesystem::path &path, const std::string &text)
 int keygen_command(int argc, char **argv)
 {
     std::filesystem::path prefix = "relayup-signing-key";
+    std::string key_id;
     for (int i = 2; i < argc; ++i) {
         const std::string flag = argv[i];
         if (flag == "--out" && i + 1 < argc)
             prefix = argv[++i];
+        else if (flag == "--id" && i + 1 < argc)
+            key_id = argv[++i];
         else
             return usage();
     }
@@ -66,7 +70,12 @@ int keygen_command(int argc, char **argv)
         std::cerr << "failed to write key files\n";
         return 1;
     }
+    const std::string fingerprint = relayup::ed25519_key_id(key.value().public_key);
     std::cout << "public_key=" << key.value().public_key_base64() << "\n";
+    std::cout << "key_id=" << (key_id.empty() ? fingerprint : key_id) << "\n";
+    // 直接可作为 --public-key 的规格；轮换时配合旧密钥一起下发。
+    std::cout << "public_key_spec=" << (key_id.empty() ? fingerprint : key_id) << "="
+              << key.value().public_key_base64() << "\n";
     std::cout << "public_file=" << public_path.string() << "\n";
     std::cout << "secret_file=" << secret_path.string() << "\n";
     return 0;
@@ -158,6 +167,30 @@ int verify_command(const SignArgs &args)
     return 0;
 }
 
+int keyid_command(const SignArgs &args)
+{
+    if (!args.public_key.empty()) {
+        auto verifier = relayup::Ed25519Verifier::from_base64(args.public_key);
+        if (!verifier) {
+            std::cerr << "invalid public key: " << verifier.error().message << "\n";
+            return 1;
+        }
+        std::cout << relayup::ed25519_key_id(verifier.value().public_key()) << "\n";
+        return 0;
+    }
+    if (!args.key_path.empty()) {
+        auto key =
+            relayup::ed25519_keypair_from_secret_base64(trim(read_text(args.key_path)));
+        if (!key) {
+            std::cerr << "invalid secret key: " << key.error().message << "\n";
+            return 1;
+        }
+        std::cout << relayup::ed25519_key_id(key.value().public_key) << "\n";
+        return 0;
+    }
+    return usage();
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -167,11 +200,15 @@ int main(int argc, char **argv)
     const std::string command = argv[1];
     if (command == "keygen")
         return keygen_command(argc, argv);
-    if (command != "sign" && command != "verify")
+    if (command != "sign" && command != "verify" && command != "keyid")
         return usage();
 
     SignArgs args;
-    if (!parse_sign_args(argc, argv, args) || args.input_path.empty())
+    if (!parse_sign_args(argc, argv, args))
+        return usage();
+    if (command == "keyid")
+        return keyid_command(args);
+    if (args.input_path.empty())
         return usage();
     return command == "sign" ? sign_command(args) : verify_command(args);
 }

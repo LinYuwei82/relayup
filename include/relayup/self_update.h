@@ -9,6 +9,8 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <string>
+#include <vector>
 
 namespace relayup {
 
@@ -17,6 +19,8 @@ struct UpdaterRelease {
     int build = 0;
     Artifact artifact;
     std::string manifest_signature;
+    // 清单声明的签名密钥 id（可选）。
+    std::string key_id;
     std::filesystem::path source_dir;
 };
 
@@ -47,7 +51,7 @@ public:
                          const std::filesystem::path &install_root,
                          const std::filesystem::path &lock_dir, std::uint64_t parent_pid,
                          std::chrono::milliseconds ack_timeout,
-                         const std::string &manifest_public_key = {});
+                         const std::vector<std::string> &manifest_public_keys = {});
 
 private:
     std::filesystem::path work_root_;

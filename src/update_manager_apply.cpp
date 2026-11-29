@@ -10,6 +10,14 @@
 namespace relayup {
 namespace {
 
+std::vector<std::string> manifest_keys(const UpdateOptions &options)
+{
+    std::vector<std::string> keys = options.manifest_public_keys;
+    if (!options.manifest_public_key.empty())
+        keys.insert(keys.begin(), options.manifest_public_key);
+    return keys;
+}
+
 std::vector<std::string> updater_args(const UpdateOptions &options,
                                       const std::filesystem::path &journal_path)
 {
@@ -33,9 +41,12 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         args.push_back(std::to_string(options.updater_build));
     }
     // journal 绑定校验用的公钥；公钥不是秘密，可安全通过命令行传递。
-    if (!options.manifest_public_key.empty()) {
+    // 轮换期间可能同时传入多把，更新器用 --public-key 重复接受。
+    for (const auto &key : manifest_keys(options)) {
+        if (key.empty())
+            continue;
         args.push_back("--public-key");
-        args.push_back(options.manifest_public_key);
+        args.push_back(key);
     }
     return args;
 }

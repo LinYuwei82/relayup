@@ -155,6 +155,15 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
                                         const char *public_key_base64,
                                         relayup_error *error);
 
+// 多公钥版本（ABI 3 追加）：每项为 "id=base64" 或 "base64"（"!" 前缀表示已吊销）。
+// 用于密钥轮换期间同时信任新旧密钥；清单带 key_id 时只接受同 id 的密钥。
+// 数组仅在本调用期间借用，库内部会复制。
+relayup_manager *relayup_manager_create_with_keys(const relayup_options *options,
+                                                  const relayup_provider_options *provider,
+                                                  const char *const *public_keys,
+                                                  size_t public_keys_len,
+                                                  relayup_error *error);
+
 void relayup_manager_destroy(relayup_manager *manager);
 
 int32_t relayup_manager_state(const relayup_manager *manager);

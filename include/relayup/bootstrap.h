@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace relayup {
 
@@ -25,6 +26,8 @@ struct BootstrapOptions {
 
     // journal 签名绑定复核与 worker 自更新验签使用的公钥。
     std::string manifest_public_key;
+    // 轮换期间的多公钥（"id=base64" 或 "base64"）；与 manifest_public_key 合并使用。
+    std::vector<std::string> manifest_public_keys;
     // 主程序 PID；设置后先等它退出再开始 apply。
     std::optional<std::uint64_t> wait_pid;
 

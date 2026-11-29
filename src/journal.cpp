@@ -59,6 +59,8 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.manifest_signature = root.find("manifest_signature")
                                      ? root.find("manifest_signature")->as_string()
                                      : "";
+    journal.manifest_key_id =
+        root.find("manifest_key_id") ? root.find("manifest_key_id")->as_string() : "";
     journal.state = root.find("state") ? root.find("state")->as_string("prepared") : "prepared";
 
     if (const json::Value *from_build = root.find("from_build"))
@@ -117,6 +119,7 @@ std::string serialize_journal(const Journal &journal)
              json::Value::make_bool(journal.require_signing_identity));
     root.set("manifest_raw", json::Value::make_string(journal.manifest_raw));
     root.set("manifest_signature", json::Value::make_string(journal.manifest_signature));
+    root.set("manifest_key_id", json::Value::make_string(journal.manifest_key_id));
     root.set("state", json::Value::make_string(journal.state));
 
     json::Value args = json::Value::make_array();

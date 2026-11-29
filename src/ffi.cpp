@@ -140,11 +140,12 @@ struct relayup_manager {
     std::string journal_path_utf8;
 };
 
-extern "C" {
+namespace {
 
-relayup_manager *relayup_manager_create(const relayup_options *options,
-                                        const relayup_provider_options *provider,
-                                        const char *public_key_base64, relayup_error *error)
+relayup_manager *create_manager(const relayup_options *options,
+                                const relayup_provider_options *provider,
+                                const std::vector<std::string> &public_keys,
+                                relayup_error *error)
 {
     if (error)
         *error = {};
@@ -163,7 +164,7 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
              "relayup_provider_options ABI 版本不匹配", "ffi");
         return nullptr;
     }
-    if (!public_key_base64 || public_key_base64[0] == '\0') {
+    if (public_keys.empty()) {
         fail(error, relayup::ErrorCode::InvalidManifest,
              "public_key 不能为空：必须提供内置 Ed25519 公钥", "ffi");
         return nullptr;
@@ -205,7 +206,7 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
         cpp.require_notarization = options->require_notarization != 0;
         cpp.require_signing_identity = options->require_signing_identity != 0;
         // FFI 始终开启 journal 绑定：公钥同时用于清单验签与更新器复核。
-        cpp.manifest_public_key = public_key_base64;
+        cpp.manifest_public_keys = public_keys;
 
         std::unique_ptr<relayup::UpdateProvider> cpp_provider;
         if (provider->kind == RELAYUP_PROVIDER_FILESYSTEM) {
@@ -255,13 +256,12 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
             return nullptr;
         }
 
-        auto parsed_key = relayup::Ed25519Verifier::from_base64(public_key_base64);
-        if (!parsed_key) {
-            fail(error, parsed_key.error());
+        auto keyring = relayup::make_ed25519_keyring(public_keys);
+        if (!keyring) {
+            fail(error, keyring.error());
             return nullptr;
         }
-        auto verifier =
-            std::make_shared<relayup::Ed25519Verifier>(parsed_key.take());
+        auto verifier = std::make_shared<relayup::Ed25519Keyring>(keyring.take());
 
         auto *manager = new relayup_manager;
         manager->updater = std::make_unique<relayup::UpdateManager>(
@@ -275,6 +275,46 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
         fail(error, relayup::ErrorCode::Internal, "创建 UpdateManager 失败：未知异常", "ffi");
         return nullptr;
     }
+}
+
+} // namespace
+
+extern "C" {
+
+relayup_manager *relayup_manager_create(const relayup_options *options,
+                                        const relayup_provider_options *provider,
+                                        const char *public_key_base64, relayup_error *error)
+{
+    if (!public_key_base64 || public_key_base64[0] == '\0') {
+        if (error)
+            *error = {};
+        fail(error, relayup::ErrorCode::InvalidManifest,
+             "public_key 不能为空：必须提供内置 Ed25519 公钥", "ffi");
+        return nullptr;
+    }
+    return create_manager(options, provider, {std::string(public_key_base64)}, error);
+}
+
+relayup_manager *relayup_manager_create_with_keys(const relayup_options *options,
+                                                  const relayup_provider_options *provider,
+                                                  const char *const *public_keys,
+                                                  size_t public_keys_len, relayup_error *error)
+{
+    if (!public_keys || public_keys_len == 0) {
+        if (error)
+            *error = {};
+        fail(error, relayup::ErrorCode::InvalidManifest,
+             "public_keys 不能为空：至少提供一把可信 Ed25519 公钥", "ffi");
+        return nullptr;
+    }
+    std::vector<std::string> keys;
+    keys.reserve(public_keys_len);
+    for (size_t i = 0; i < public_keys_len; ++i) {
+        if (!public_keys[i])
+            continue;
+        keys.emplace_back(public_keys[i]);
+    }
+    return create_manager(options, provider, keys, error);
 }
 
 void relayup_manager_destroy(relayup_manager *manager)

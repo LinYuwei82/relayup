@@ -5,6 +5,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -18,7 +19,7 @@ struct Args {
     std::filesystem::path worker;
     std::filesystem::path install_root;
     std::filesystem::path updater_manifest;
-    std::string public_key;
+    std::vector<std::string> public_keys;
     std::string updater_version;
     int updater_build = 0;
     std::optional<std::uint64_t> wait_pid;
@@ -70,8 +71,10 @@ Args parse_args(int argc, char **argv, bool &ok)
                 return args;
             args.install_root = value;
         } else if (flag == "--public-key") {
-            if (!next(args.public_key))
+            std::string key;
+            if (!next(key))
                 return args;
+            args.public_keys.push_back(std::move(key));
         } else if (flag == "--updater-manifest") {
             if (!next(value))
                 return args;
@@ -128,7 +131,8 @@ int main(int argc, char **argv)
     if (!ok) {
         std::cerr << "usage: relayup_boot --apply <journal> --worker <relayup_app> "
                      "[--work <dir>] [--lock <path>] [--supervisor-lock <path>] "
-                     "[--install-root <dir>] [--public-key <base64>] [--wait-pid <pid>] "
+                     "[--install-root <dir>] [--public-key <base64|id=base64>]... "
+                     "[--wait-pid <pid>] "
                      "[--updater-manifest <file>] [--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--apply-timeout-ms <n>] "
                      "[--max-attempts <n>] [--require-platform-signature] "
@@ -143,7 +147,7 @@ int main(int argc, char **argv)
     options.worker_exe = args.worker;
     options.lock_path = args.lock;
     options.supervisor_lock = args.supervisor_lock;
-    options.manifest_public_key = args.public_key;
+    options.manifest_public_keys = args.public_keys;
     options.wait_pid = args.wait_pid;
     options.updater_manifest = args.updater_manifest;
     options.updater_version = args.updater_version;

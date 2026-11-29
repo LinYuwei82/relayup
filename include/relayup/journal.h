@@ -50,6 +50,8 @@ struct Journal {
     // 为空表示旧 journal，不做绑定校验。
     std::string manifest_raw;
     std::string manifest_signature;
+    // 验签命中的密钥 id；更新器据此只接受同一把密钥（或旧 journal 为空时试全部）。
+    std::string manifest_key_id;
 
     std::string state = "prepared"; // prepared/applying/applied/committed/rolled_back
 };

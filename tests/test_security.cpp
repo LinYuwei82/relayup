@@ -137,6 +137,194 @@ void test_journal_manifest_binding()
     remove_tree(root);
 }
 
+void test_key_rotation()
+{
+    const auto root = make_temp("key-rotation");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    const auto work = root / "work";
+    write_text(payload / "new.txt", "new");
+    write_text(install / "old.txt", "old");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    auto key_old = relayup::generate_ed25519_keypair();
+    auto key_new = relayup::generate_ed25519_keypair();
+    CHECK(tree_hash.ok());
+    CHECK(key_old.ok());
+    CHECK(key_new.ok());
+    if (!tree_hash.ok() || !key_old.ok() || !key_new.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string old_id = "release-2025-a";
+    const std::string new_id = "release-2026-b";
+    const std::string old_spec = old_id + "=" + key_old.value().public_key_base64();
+    const std::string new_spec = new_id + "=" + key_new.value().public_key_base64();
+
+    // 公钥规格解析：id、吊销前缀、非法输入。
+    {
+        auto parsed = relayup::parse_ed25519_public_key(old_spec);
+        CHECK(parsed.ok());
+        CHECK(parsed.ok() && parsed.value().id == old_id);
+        CHECK(parsed.ok() && !parsed.value().revoked);
+        auto revoked_spec = relayup::parse_ed25519_public_key("!" + new_spec);
+        CHECK(revoked_spec.ok() && revoked_spec.value().revoked);
+        CHECK(revoked_spec.ok() && revoked_spec.value().id == new_id);
+        CHECK(!relayup::parse_ed25519_public_key("").ok());
+        CHECK(!relayup::parse_ed25519_public_key("id=").ok());
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"key_id":")" + old_id +
+        R"(","signature_url":"manifest.sig","artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" +
+        tree_hash.value() + R"("}})";
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key_old.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value() + "\n");
+
+    // 轮换重叠期：新旧两把密钥都可信。
+    auto ring = relayup::Ed25519Keyring::from_specs({old_spec, new_spec});
+    CHECK(ring.ok());
+    if (!ring.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    // 声明 key_id：只接受同 id 的密钥。
+    auto identified =
+        ring.value().verify_with_key_id(old_id, manifest, signature.value());
+    CHECK(identified.ok());
+    CHECK(identified.ok() && identified.value() == old_id);
+    auto unknown =
+        ring.value().verify_with_key_id("release-2024-z", manifest, signature.value());
+    CHECK(!unknown.ok());
+    CHECK(!unknown.ok() && unknown.error().code == relayup::ErrorCode::SignatureInvalid);
+
+    // 没有 key_id 的旧清单：依次尝试未吊销密钥。
+    auto legacy = ring.value().verify_with_key_id({}, manifest, signature.value());
+    CHECK(legacy.ok());
+    CHECK(legacy.ok() && legacy.value() == old_id);
+
+    // 旧密钥吊销后：声明旧 id 直接拒绝，旧清单也不再回退到旧密钥。
+    auto revoked_ring = relayup::Ed25519Keyring::from_specs({"!" + old_spec, new_spec});
+    CHECK(revoked_ring.ok());
+    if (revoked_ring.ok()) {
+        auto revoked = revoked_ring.value().verify_with_key_id(old_id, manifest,
+                                                                signature.value());
+        CHECK(!revoked.ok());
+        CHECK(!revoked.ok() &&
+              revoked.error().code == relayup::ErrorCode::SignatureInvalid);
+        CHECK(!revoked_ring.value().verify(manifest, signature.value()).ok());
+    }
+
+    // 重复 key id 必须拒绝，避免验签歧义。
+    CHECK(!relayup::Ed25519Keyring::from_specs({old_spec, old_spec}).ok());
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = noop_executable().string();
+    options.health_file = (root / "health").string();
+    options.manifest_public_keys = {old_spec, new_spec};
+
+    auto verifier = std::make_shared<relayup::Ed25519Keyring>(ring.value());
+    relayup::UpdateManager manager(options, std::make_unique<relayup::FileSystemProvider>(feed),
+                                   verifier);
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    CHECK(checked.ok() && checked.value().available);
+    if (!checked.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    auto staged = manager.download_and_stage(checked.value().info);
+    CHECK(staged.ok());
+    if (!staged.ok()) {
+        remove_tree(root);
+        return;
+    }
+    CHECK(staged.value().journal.manifest_key_id == old_id);
+    auto reread = relayup::read_journal(staged.value().journal_path);
+    CHECK(reread.ok());
+    CHECK(reread.ok() && reread.value().manifest_key_id == old_id);
+
+    // C ABI：多公钥创建入口可用。
+    {
+        const std::string feed_root = feed.string();
+        const std::string work_root = (root / "work-ffi").string();
+        const std::string install_root = install.string();
+        const std::string updater = noop_executable().string();
+        const std::string health = (root / "health").string();
+        relayup_options ffi_options{};
+        ffi_options.abi_version = RELAYUP_ABI_VERSION;
+        ffi_options.struct_size = sizeof(ffi_options);
+        ffi_options.product = "ffi-rotation";
+        ffi_options.work_root = work_root.c_str();
+        ffi_options.install_root = install_root.c_str();
+        ffi_options.updater_exe = updater.c_str();
+        ffi_options.relaunch_exe = updater.c_str();
+        ffi_options.health_file = health.c_str();
+        relayup_provider_options provider{};
+        provider.abi_version = RELAYUP_ABI_VERSION;
+        provider.struct_size = sizeof(provider);
+        provider.kind = RELAYUP_PROVIDER_FILESYSTEM;
+        provider.root = feed_root.c_str();
+        const char *keys[] = {old_spec.c_str(), new_spec.c_str()};
+        relayup_error error{};
+        relayup_manager *ffi_manager = relayup_manager_create_with_keys(
+            &ffi_options, &provider, keys, 2, &error);
+        CHECK(ffi_manager != nullptr);
+        if (ffi_manager) {
+            relayup_check_result result{};
+            CHECK(relayup_manager_check(ffi_manager, "1.0.0", 1, &result, &error) ==
+                  RELAYUP_ERROR_NONE);
+            CHECK(result.available == 1);
+            relayup_check_result_free(&result);
+            relayup_manager_destroy(ffi_manager);
+        } else {
+            std::cerr << "ffi keyring create error: "
+                      << (error.message ? error.message : "") << "\n";
+            relayup_error_free(&error);
+        }
+    }
+
+    relayup::ApplyOptions apply;
+    apply.health_timeout = std::chrono::milliseconds(500);
+    apply.poll_interval = std::chrono::milliseconds(10);
+
+    // 更新器只信任新密钥：journal 声明的旧 key id 必须被拒绝。
+    apply.manifest_public_keys = {new_spec};
+    auto wrong_key = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
+                                            apply);
+    CHECK(!wrong_key.ok());
+    CHECK(!wrong_key.ok() &&
+          wrong_key.error().code == relayup::ErrorCode::SignatureInvalid);
+    CHECK(std::filesystem::exists(install / "old.txt"));
+
+    // 轮换期同时提供新旧密钥：正常提交。
+    apply.manifest_public_keys = {old_spec, new_spec};
+    write_text(root / "health", "ok");
+    auto applied = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
+                                          apply);
+    if (!applied.ok())
+        std::cerr << "key rotation apply error: " << applied.error().message << "\n";
+    CHECK(applied.ok());
+    CHECK(std::filesystem::exists(install / "new.txt"));
+
+    remove_tree(root);
+}
+
 void test_ffi()
 {
     const auto root = make_temp("ffi");

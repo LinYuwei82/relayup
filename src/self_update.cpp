@@ -75,6 +75,7 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
     release.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     release.manifest_signature =
         root.find("signature") ? root.find("signature")->as_string() : "";
+    release.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";
     release.source_dir = manifest_path.parent_path();
 
     // detached 签名：签名文件覆盖更新器清单的原始字节。
@@ -122,7 +123,7 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
         return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不是安全的相对路径",
                           "self-update-check");
 
-    auto verified = verifier_->verify(raw, release.manifest_signature);
+    auto verified = verifier_->verify_with_key_id(release.key_id, raw, release.manifest_signature);
     if (!verified)
         return verified.error();
 
@@ -177,7 +178,8 @@ Result<std::filesystem::path> SelfUpdater::stage(const UpdaterRelease &release,
 
     if (!release.artifact.signature.empty()) {
         const std::string bytes = read_all(destination);
-        auto verified = verifier_->verify(bytes, release.artifact.signature);
+        auto verified =
+            verifier_->verify_with_key_id(release.key_id, bytes, release.artifact.signature);
         if (!verified)
             return verified.error();
     }
@@ -194,7 +196,7 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
                                   const std::filesystem::path &lock_dir,
                                   std::uint64_t parent_pid,
                                   std::chrono::milliseconds ack_timeout,
-                                  const std::string &manifest_public_key)
+                                  const std::vector<std::string> &manifest_public_keys)
 {
     const std::string unique = std::to_string(parent_pid) + "-" +
                                std::to_string(std::chrono::steady_clock::now()
@@ -222,9 +224,11 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
         args.push_back(install_root.string());
     }
     // journal 绑定校验用的公钥必须继续传给新更新器，否则交接后会拒绝执行。
-    if (!manifest_public_key.empty()) {
+    for (const auto &key : manifest_public_keys) {
+        if (key.empty())
+            continue;
         args.push_back("--public-key");
-        args.push_back(manifest_public_key);
+        args.push_back(key);
     }
 
     auto spawned = spawn_detached(staged_exe, args, work_root_);

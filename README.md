@@ -29,7 +29,7 @@
 
 **非目标（留给后续版本）**
 
-- 完整安装器 UI、密钥轮换与多公钥兼容。
+- 完整安装器 UI。
 - 真正的 XPC/Mach 服务、Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、
   `--xpc-helper` 校验与权限探测，Mach service / LaunchDaemon / UAC manifest / systemd unit
   由宿主应用按平台接入。
@@ -153,6 +153,8 @@ options.health_file = "update-health";
 options.channel = "stable";              // 空表示接受所有渠道
 options.device_id = "";                  // 留空时自动生成并持久化到 work_root/device-id
 options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定，并传给更新器复核
+// 轮换期可改为多公钥（"id=base64" / "!id=base64" 表示吊销）：
+// options.manifest_public_keys = {kKey2025Spec, kKey2026Spec};
 options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode；Linux 请置 false
 options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
 options.require_signing_identity = true;   // 新包签名身份必须与旧版本一致（TeamID/证书指纹）
@@ -205,8 +207,12 @@ if (checked && checked.value().available) {
 - 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
   `validate_helper_request` + `--xpc-helper` 供特权助手校验 journal 的安装根与启动路径。
 - 平台签名：`require_platform_signature` 写入 journal，更新器在 payload → install_root 之后、重启之前校验；失败自动回滚。
-- journal 签名绑定：`manifest_public_key` 非空时，主程序把 `check()` 验过的清单**原始字节 + 签名**写入 journal；
-  更新器用受信的 `--public-key` 重新验签，并核对版本、build 与产物哈希。缺公钥或验签失败直接拒绝执行。
+- journal 签名绑定：配置了 `manifest_public_key` 或 `manifest_public_keys` 时，主程序把 `check()` 验过的清单
+  **原始字节 + 签名**写入 journal；更新器用受信的 `--public-key`（可重复）重新验签，并核对版本、build、产物哈希
+  与实际命中的 `manifest_key_id`。缺公钥或验签失败直接拒绝执行。
+- 密钥轮换：清单可声明 `key_id`，验签时只接受同 id 的可信密钥；未声明时依次尝试所有未吊销密钥（兼容旧清单）。
+  发布端用 `relayup_sign keyid` 生成指纹、`keygen --id` 输出 `id=base64` 规格。完整流程见
+  [docs/key-rotation.md](docs/key-rotation.md)。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
 ### 5.1 应用内接入（后台线程 + 事件队列）
@@ -357,7 +363,9 @@ if checked.available {
 - 依赖方式：`relayup = { path = "../relayup/rust/relayup" }`。`build.rs` 会用 CMake 构建
   `relayup_core`（Release；MSVC 多配置下也会强制 Release，避免 CRT 不匹配），因此构建机需要 CMake 与 C++ 编译器；
   Linux 还需要 `libcurl` 开发包。
-- `public_key` 必填，同时用于清单验签和 journal 绑定；Rust 侧不提供关闭签名校验的开关。
+- `public_key` 必填，同时用于清单验签和 journal 绑定；轮换期用
+  `UpdateManager::new_with_keys(options, provider, &[key_a, key_b])` 同时信任多把密钥。
+  Rust 侧不提供关闭签名校验的开关。
 - `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API。
 - `CheckResult` 除版本信息外还包含 `release_notes`、`release_notes_url` 与
   `unavailable_reason`；`skip(build, version)` 可记录“跳过该版本”。
@@ -592,11 +600,10 @@ options.updater_exe = "/path/to/relayup_app";
 
 生产仍须补：
 
-1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
-2. journal 绑定只覆盖清单可证明的字段；install_root/relaunch_exe 等本地路径依赖更新器白名单与权限隔离，若威胁模型包含同权限本地攻击者，仍需特权分离。
-3. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
-4. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit；真正的 XPC/Mach 服务与 UAC 提权安装器需宿主接入。
-5. 日志不打印令牌、URL 中的签名参数等敏感信息。
+1. journal 绑定只覆盖清单可证明的字段；install_root/relaunch_exe 等本地路径依赖更新器白名单与权限隔离，若威胁模型包含同权限本地攻击者，仍需特权分离。
+2. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
+3. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit；真正的 XPC/Mach 服务与 UAC 提权安装器需宿主接入。
+4. 日志不打印令牌、URL 中的签名参数等敏感信息。
 
 ---
 
@@ -619,12 +626,14 @@ detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN �
 206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级与二进制增量、多基线选择、
 平台过滤（最低系统版本/架构）、沙盒/提权探测与助手边界、
 journal 签名绑定（缺公钥/篡改清单/篡改版本或哈希/错误公钥）、平台签名与签名失败回滚、
-C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
+密钥轮换（重叠期多公钥、未知/吊销 key id、journal key id 绑定）、
+C ABI 全流程（create/check/stage/apply/free、多公钥创建）与 Rust crate 冒烟测试。
 
 ### 发布端签名流程
 
 发布清单使用 detached 签名：`manifest.json` 里写 `"signature_url": "manifest.sig"`，
 签名文件是 base64(Ed25519(manifest 原始字节))。客户端把公钥编译/配置进程序，绝不从清单读取。
+清单可声明 `key_id` 选择签名密钥；轮换与吊销步骤见 [docs/key-rotation.md](docs/key-rotation.md)。
 
 ```bash
 # 1. 生成密钥（secret 只留在发布机）

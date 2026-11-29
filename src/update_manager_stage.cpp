@@ -148,6 +148,7 @@ struct ManifestBinding {
     bool present = false;
     std::string raw;
     std::string signature;
+    std::string key_id;
 };
 
 Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
@@ -179,6 +180,7 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
     if (binding.present) {
         journal.manifest_raw = binding.raw;
         journal.manifest_signature = binding.signature;
+        journal.manifest_key_id = binding.key_id;
     }
     journal.state = "prepared";
     return journal;
@@ -385,11 +387,12 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
 
     // 只有配置了公钥、且 info 确实来自最近一次验签的清单时才写绑定。
     ManifestBinding binding;
-    if (!options_.manifest_public_key.empty() && have_manifest_binding_ &&
+    if (has_manifest_keys(options_) && have_manifest_binding_ &&
         info.version == checked_version_ && info.build == checked_build_) {
         binding.present = true;
         binding.raw = manifest_raw_;
         binding.signature = manifest_signature_;
+        binding.key_id = manifest_key_id_;
     }
 
     Journal journal = build_journal(options_, info, staging_root, staged.value(),

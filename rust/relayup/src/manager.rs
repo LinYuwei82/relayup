@@ -6,11 +6,13 @@ use crate::error::Error;
 use crate::ffi::{
     c_string, cstring, invalid_argument, make_raw_options, make_raw_provider, progress_trampoline,
     relayup_check_result_free, relayup_manager_apply_and_relaunch, relayup_manager_cancel,
-    relayup_manager_check, relayup_manager_create, relayup_manager_destroy,
+    relayup_manager_check, relayup_manager_create_with_keys, relayup_manager_destroy,
     relayup_manager_download_and_stage, relayup_manager_journal_path, relayup_manager_shutdown,
     relayup_manager_skip, relayup_manager_state, take_error, KeepAlive, ProgressState,
     RawCheckResult, RawError, RawManager,
 };
+use std::ffi::CString;
+use std::os::raw::c_char;
 use crate::types::{CheckResult, Provider, UpdateOptions, UpdateState};
 
 /// 底层管理器句柄。`CancelToken` 通过 `Arc` 共享所有权，
@@ -46,17 +48,39 @@ impl UpdateManager {
         provider: Provider,
         public_key_base64: &str,
     ) -> Result<Self, Error> {
-        if public_key_base64.is_empty() {
-            return Err(invalid_argument("public_key 不能为空"));
+        Self::new_with_keys(options, provider, &[public_key_base64])
+    }
+
+    /// 多公钥版本：轮换期间同时信任新旧密钥。
+    /// 每项为 `"id=base64"` 或 `"base64"`（`"!"` 前缀表示已吊销）。
+    /// 清单带 `key_id` 时只接受同 id 的密钥。
+    pub fn new_with_keys(
+        options: UpdateOptions,
+        provider: Provider,
+        public_keys: &[&str],
+    ) -> Result<Self, Error> {
+        if public_keys.is_empty() {
+            return Err(invalid_argument("public_keys 不能为空"));
         }
         let mut keep = KeepAlive::default();
         let raw_options = make_raw_options(&options, &mut keep)?;
         let raw_provider = make_raw_provider(&provider, &mut keep)?;
-        let key = cstring(public_key_base64)?;
+
+        let keys: Vec<CString> = public_keys
+            .iter()
+            .map(|key| cstring(key))
+            .collect::<Result<_, _>>()?;
+        let key_ptrs: Vec<*const c_char> = keys.iter().map(|key| key.as_ptr()).collect();
 
         let mut error = RawError::zeroed();
         let raw = unsafe {
-            relayup_manager_create(&raw_options, &raw_provider, key.as_ptr(), &mut error)
+            relayup_manager_create_with_keys(
+                &raw_options,
+                &raw_provider,
+                key_ptrs.as_ptr(),
+                key_ptrs.len(),
+                &mut error,
+            )
         };
         if raw.is_null() {
             return Err(take_error(&mut error));

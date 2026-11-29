@@ -43,20 +43,26 @@ Result<void> verify_manifest_binding(const Journal &journal, const ApplyOptions 
     if (has_raw != has_signature)
         return make_error(ErrorCode::InvalidJournal, "journal 清单绑定字段不完整",
                           "journal-signature");
-    if (options.manifest_public_key.empty())
+
+    std::vector<std::string> key_specs = options.manifest_public_keys;
+    if (!options.manifest_public_key.empty())
+        key_specs.push_back(options.manifest_public_key);
+    if (key_specs.empty())
         return make_error(ErrorCode::InvalidJournal,
                           "journal 含签名清单，但更新器未提供可信公钥（--public-key）",
                           "journal-signature");
 
-    auto verifier = Ed25519Verifier::from_base64(options.manifest_public_key);
-    if (!verifier)
+    auto keyring = make_ed25519_keyring(key_specs);
+    if (!keyring)
         return make_error(ErrorCode::InvalidJournal,
-                          "journal 公钥非法：" + verifier.error().message,
+                          "journal 公钥非法：" + keyring.error().message,
                           "journal-signature");
-    auto verified =
-        verifier.value().verify(journal.manifest_raw, journal.manifest_signature);
+    // 声明了 manifest_key_id 时只接受该 id；旧 journal 为空时依次尝试全部可信密钥。
+    auto verified = keyring.value().verify_with_key_id(
+        journal.manifest_key_id, journal.manifest_raw, journal.manifest_signature);
     if (!verified)
-        return make_error(ErrorCode::SignatureInvalid, "journal 绑定的清单验签失败",
+        return make_error(ErrorCode::SignatureInvalid,
+                          "journal 绑定的清单验签失败：" + verified.error().message,
                           "journal-signature");
 
     auto bundle = parse_manifest(journal.manifest_raw);
@@ -64,6 +70,11 @@ Result<void> verify_manifest_binding(const Journal &journal, const ApplyOptions 
         return make_error(ErrorCode::InvalidJournal,
                           "journal 绑定的清单无法解析：" + bundle.error().message,
                           "journal-signature");
+    // 签名清单若声明了 key_id，必须与 journal 记录的一致，避免跨 key 重放。
+    if (!journal.manifest_key_id.empty() && !bundle.value().info.key_id.empty() &&
+        journal.manifest_key_id != bundle.value().info.key_id)
+        return make_error(ErrorCode::InvalidJournal,
+                          "journal 密钥 id 与签名清单不一致", "journal-signature");
     const UpdateInfo &info = bundle.value().info;
     if (info.version != journal.to_version || info.build != journal.to_build)
         return make_error(ErrorCode::InvalidJournal, "journal 版本与签名清单不一致",

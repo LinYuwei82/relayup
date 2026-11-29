@@ -52,6 +52,14 @@ bool needs_manual_recovery(const std::string &state)
     return state == "rollback_blocked";
 }
 
+std::vector<std::string> manifest_keys(const BootstrapOptions &options)
+{
+    std::vector<std::string> keys = options.manifest_public_keys;
+    if (!options.manifest_public_key.empty())
+        keys.insert(keys.begin(), options.manifest_public_key);
+    return keys;
+}
+
 std::vector<std::string> worker_args(const BootstrapOptions &options)
 {
     std::vector<std::string> args = {
@@ -65,9 +73,11 @@ std::vector<std::string> worker_args(const BootstrapOptions &options)
         args.push_back("--install-root");
         args.push_back(options.install_root.string());
     }
-    if (!options.manifest_public_key.empty()) {
+    for (const auto &key : manifest_keys(options)) {
+        if (key.empty())
+            continue;
         args.push_back("--public-key");
-        args.push_back(options.manifest_public_key);
+        args.push_back(key);
     }
     if (options.require_platform_signature)
         args.push_back("--require-platform-signature");
@@ -84,17 +94,18 @@ std::vector<std::string> worker_args(const BootstrapOptions &options)
 std::filesystem::path upgrade_worker(const BootstrapOptions &options)
 {
     std::filesystem::path worker = options.worker_exe;
-    if (options.updater_manifest.empty() || options.manifest_public_key.empty())
+    const auto keys = manifest_keys(options);
+    if (options.updater_manifest.empty() || keys.empty())
         return worker;
 
-    auto key = Ed25519Verifier::from_base64(options.manifest_public_key);
-    if (!key) {
+    auto keyring = make_ed25519_keyring(keys);
+    if (!keyring) {
         append_log(options.work_root,
-                   "worker upgrade skipped: invalid public key: " + key.error().message);
+                   "worker upgrade skipped: invalid public key: " + keyring.error().message);
         return worker;
     }
 
-    auto verifier = std::make_shared<Ed25519Verifier>(key.take());
+    auto verifier = std::make_shared<Ed25519Keyring>(keyring.take());
     SelfUpdater self(options.work_root, verifier);
     auto release = self.check(options.updater_manifest, options.updater_build);
     if (!release) {
@@ -256,6 +267,7 @@ Result<void> run_bootstrap(const BootstrapOptions &options)
     apply.require_notarization = options.require_notarization;
     apply.require_signing_identity = options.require_signing_identity;
     apply.manifest_public_key = options.manifest_public_key;
+    apply.manifest_public_keys = options.manifest_public_keys;
     apply.enforce_helper_boundary = options.enforce_helper_boundary;
 
     append_log(options.work_root, "fallback apply_journal (state=" + latest.value().state + ")");

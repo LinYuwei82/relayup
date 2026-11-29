@@ -24,7 +24,7 @@ struct Args {
     std::filesystem::path ack;
     std::filesystem::path abort;
     std::filesystem::path updater_manifest;
-    std::string public_key;
+    std::vector<std::string> public_keys;
     std::filesystem::path install_root;
     std::string current_updater_version;
     int current_updater_build = 0;
@@ -86,8 +86,10 @@ Args parse_args(int argc, char **argv, bool &ok)
                 return args;
             args.updater_manifest = value;
         } else if (flag == "--public-key") {
-            if (!next(args.public_key))
+            std::string key;
+            if (!next(key))
                 return args;
+            args.public_keys.push_back(std::move(key));
         } else if (flag == "--install-root") {
             if (!next(value))
                 return args;
@@ -133,7 +135,7 @@ bool validate_xpc_helper(const Args &args, const relayup::Journal &journal)
 {
     if (!args.xpc_helper)
         return true;
-    if (args.install_root.empty() || args.public_key.empty()) {
+    if (args.install_root.empty() || args.public_keys.empty()) {
         append_log(args.work, "xpc-helper rejected: missing --install-root or --public-key");
         return false;
     }
@@ -176,19 +178,19 @@ std::optional<int> run_self_update(const Args &args)
         return std::nullopt;
 
     // 自更新必须用编译期/部署时固定的 Ed25519 公钥验签；没有公钥就不升级更新器。
-    if (args.public_key.empty()) {
+    if (args.public_keys.empty()) {
         append_log(args.work, "self-update skipped: missing --public-key (never trust unsigned)");
         return std::nullopt;
     }
 
-    auto parsed_key = relayup::Ed25519Verifier::from_base64(args.public_key);
-    if (!parsed_key) {
+    auto keyring = relayup::make_ed25519_keyring(args.public_keys);
+    if (!keyring) {
         append_log(args.work,
-                   "self-update skipped: invalid public key: " + parsed_key.error().message);
+                   "self-update skipped: invalid public key: " + keyring.error().message);
         return std::nullopt;
     }
 
-    auto verifier = std::make_shared<relayup::Ed25519Verifier>(parsed_key.take());
+    auto verifier = std::make_shared<relayup::Ed25519Keyring>(keyring.take());
     relayup::SelfUpdater self(args.work, verifier);
     auto release = self.check(args.updater_manifest, args.current_updater_build);
     if (!release) {
@@ -207,7 +209,7 @@ std::optional<int> run_self_update(const Args &args)
 
     const std::uint64_t parent = args.wait_pid.value_or(relayup::current_pid());
     auto handed = self.handoff(staged.value(), args.journal, args.install_root, args.lock,
-                               parent, std::chrono::seconds{10}, args.public_key);
+                               parent, std::chrono::seconds{10}, args.public_keys);
     if (handed && handed.value()) {
         append_log(args.work, "new updater ready; old updater exits");
         return 0;
@@ -223,7 +225,7 @@ int apply_and_log(const Args &args, relayup::Journal journal)
     options.require_platform_signature = args.require_platform_signature;
     options.require_notarization = args.require_notarization;
     options.require_signing_identity = args.require_signing_identity;
-    options.manifest_public_key = args.public_key;
+    options.manifest_public_keys = args.public_keys;
     options.enforce_helper_boundary = args.xpc_helper;
 
     auto applied = relayup::apply_journal(std::move(journal), args.journal, options);
@@ -246,7 +248,7 @@ int main(int argc, char **argv)
     if (!ok) {
         std::cerr << "usage: relayup_updater --apply <journal> [--wait-pid <pid>] "
                      "[--work <dir>] [--lock <dir>] [--ack <file>] [--abort <file>] "
-                     "[--updater-manifest <file>] [--public-key <base64>] "
+                     "[--updater-manifest <file>] [--public-key <base64|id=base64>]... "
                      "[--install-root <dir>] "
                      "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update] "

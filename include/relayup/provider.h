@@ -81,6 +81,8 @@ struct UpdateInfo {
     Artifact artifact;
     std::optional<UpdaterInfo> updater;
     std::string signature; // 覆盖清单原始字节
+    // 签名密钥 id（可选）：声明后验签只接受同 id 的可信公钥。
+    std::string key_id;
 };
 
 struct ManifestBundle {

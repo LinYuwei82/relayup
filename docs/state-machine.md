@@ -146,9 +146,10 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 
 进入状态机之前，更新器会先做 **journal 签名绑定**校验：
 
-- 主程序配置 `UpdateOptions::manifest_public_key` 时，把 `check()` 验签通过的清单原始字节
-  （`manifest_raw`）与签名（`manifest_signature`）写入 journal。
-- 更新器用受信命令行 `--public-key` 重新验签，并核对 `to_version` / `to_build` /
+- 主程序配置 `UpdateOptions::manifest_public_key` 或 `manifest_public_keys` 时，把 `check()` 验签通过的清单原始字节
+  （`manifest_raw`）、签名（`manifest_signature`）与实际命中的密钥 id（`manifest_key_id`）写入 journal。
+- 更新器用受信命令行 `--public-key`（可重复，支持 `id=base64` / `!id=base64`）重新验签：
+  `manifest_key_id` 非空时只接受该 id，否则依次尝试全部未吊销密钥；随后核对 `to_version` / `to_build` /
   产物哈希（归档看 `archive_sha256`，否则看 `artifact_sha256`）。
 - 旧 journal 没有绑定字段时保持兼容；有绑定但缺公钥、验签失败或字段不一致时拒绝执行。
 - 该绑定只覆盖清单可证明的字段；`install_root` / `relaunch_exe` 仍由 `--install-root` 白名单约束。
@@ -197,8 +198,9 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
   / `--require-notarization` 强制开启。校验点在 `applied` 阶段：新目录/新文件已就位、重启之前；
   失败会恢复 backup、写入 `rolled_back`，不会启动未签名程序。Linux 没有平台签名实现，
   开启后按 `SignatureInvalid` 处理。
-- journal 签名绑定：`manifest_raw` / `manifest_signature` 在进入状态机前验签；更新器即使被诱导执行
-  被篡改的 journal，也无法把版本/build/产物哈希改成未签名清单之外的值。
+- journal 签名绑定：`manifest_raw` / `manifest_signature` / `manifest_key_id` 在进入状态机前验签；更新器即使被诱导执行
+  被篡改的 journal，也无法把版本/build/产物哈希改成未签名清单之外的值。密钥轮换流程见
+  [key-rotation.md](key-rotation.md)。
 - 单文件模式（`journal.install_mode=file`）：`backup_root` 指向旧文件备份；替换使用目标目录内的
   临时文件 + `rename`，因此可跨文件系统；`applying` 恢复时按目标文件哈希判断继续覆盖还是补做健康检查。
 

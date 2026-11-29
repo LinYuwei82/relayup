@@ -304,6 +304,7 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
+    bundle.info.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";
     bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
     fill_release_notes(bundle.info, root);
     fill_platform_filter(bundle.info, root);
