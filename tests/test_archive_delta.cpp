@@ -18,6 +18,24 @@ void test_archive_extraction()
     remove_tree(root);
 }
 
+void test_archive_preserves_executable_bit()
+{
+    const auto root = make_temp("archive-exec");
+    const auto archive = root / "app.tar.gz";
+    CHECK(make_tar_entries(archive,
+                           {{"bin/tool", "#!/bin/sh\nexit 0\n", "", '0', 0755}},
+                           true));
+    auto extracted = relayup::extract_archive(archive, root / "extract");
+    CHECK(extracted.ok());
+#ifndef _WIN32
+    std::error_code ec;
+    const auto perms =
+        std::filesystem::status(root / "extract" / "bin" / "tool", ec).permissions();
+    CHECK(!ec && (perms & std::filesystem::perms::owner_exec) != std::filesystem::perms::none);
+#endif
+    remove_tree(root);
+}
+
 void test_manager_archive_journal()
 {
     const auto root = make_temp("manager-archive");

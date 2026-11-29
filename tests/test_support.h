@@ -196,6 +196,7 @@ struct TestArchiveEntry {
     std::string data;
     std::string link;
     char type = '0';
+    std::uint16_t mode = 0; // 0 表示按 type 使用默认权限
 };
 
 bool make_zip_entries(const std::filesystem::path &archive,
@@ -593,6 +594,7 @@ void test_installer_protocol();
 void test_installer_flow();
 void test_helper_protocol();
 void test_archive_extraction();
+void test_archive_preserves_executable_bit();
 void test_archive_security();
 void test_manager_archive_journal();
 void test_http_provider();
