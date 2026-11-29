@@ -4,8 +4,8 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 
 > 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.0。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
-> 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3 / CMake 3.22 / Rust 1.85）本机构建、`ctest` 与
-> `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`。
+> 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建、`ctest` 与
+> Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`。
 > 未验证：UAC 提权交互、真实桌面会话、生产签名/公证、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
@@ -695,9 +695,10 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Linux 需要 `libcurl` 开发包与支持 C++23 的编译器（Ubuntu：`sudo apt-get install libcurl4-openssl-dev`）。
-Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12` 并配置 `-DCMAKE_CXX_COMPILER=g++-12`。
-`/etc/os-release` 的 `VERSION_ID` 用于 `minimum_os` 过滤。已在本机 Ubuntu 22.04（GCC 12.3）与 Windows 11（MSVC 2022）完成构建和 `ctest`；CI 仍用于覆盖其余组合。
+Linux 需要 `libcurl` 开发包与支持 C++23 的编译器（Ubuntu/Debian：`sudo apt-get install libcurl4-openssl-dev`）。
+Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12` 并配置 `-DCMAKE_CXX_COMPILER=g++-12`；
+Debian 13 默认 GCC 14 可直接使用，无需额外指定编译器。
+`/etc/os-release` 的 `VERSION_ID` 用于 `minimum_os` 过滤。已在本机 Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022）完成构建和 `ctest`；CI 仍用于覆盖其余组合。
 
 单测覆盖 SHA/JSON、schema 2 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
 健康 ready/failure/重连、rollback_pending、Ed25519 与密钥轮换、updater 自更新、HTTP 续传/重试、
@@ -1156,7 +1157,7 @@ sudo platform/macos/install-helper.sh \
 
 **Linux**
 
-- HTTP 使用 `libcurl`：构建机需要 `libcurl` 开发包（Ubuntu：`libcurl4-openssl-dev`）。
+- HTTP 使用 `libcurl`：构建机需要 `libcurl` 开发包（Ubuntu/Debian：`libcurl4-openssl-dev`）。
 - 支持**单文件事务替换**：清单 `artifact.archive=false` 且产物为普通文件时，`install_root` 是目录，
   `relaunch_exe` 是其中目标文件。payload 先物化到安装卷 `new`，旧文件改名 `old`，再同卷 rename 换入；
   健康失败通过 `rejected/old` 恢复，而不是先删除目标。
@@ -1190,7 +1191,7 @@ sudo platform/linux/install-helper.sh \
 - systemd 的加固项（`RestrictAddressFamilies=AF_UNIX`、`PrivateTmp`、`NoNewPrivileges`）
   不限制安装根写入；GUI 应用的 `DISPLAY`/`WAYLAND_DISPLAY` 需宿主自行注入或改用用户级服务。
 - 卸载：`sudo platform/linux/uninstall-helper.sh`。
-- 已在 Ubuntu 22.04（GCC 12.3）本机完成 CMake 构建、全量 `ctest` 和 Rust `fmt`/`clippy`/`test`；
+- 已在 Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机完成 CMake 构建、全量 `ctest` 和 Rust `fmt`/`clippy`/`test`；
   CI（ubuntu-latest）另执行 Linux 构建、单测和 `platform/linux/smoke-test.sh` systemd helper smoke。
 
 **所有平台**
@@ -1229,7 +1230,7 @@ sudo platform/linux/install-helper.sh \
   `--recover-pending` 等后续触发；这不是丢失旧版，但要求部署方配置恢复入口。
 - **备份没有时间/容量配额**：`keep_backups=0` 提交时清理旧实体，非零保留本次旧实体；长期清理由宿主制定。
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
-- **目标环境矩阵仍需执行**：Ubuntu 22.04 与 Windows 11 已完成本机构建和 `ctest`，但 UAC 交互、杀毒软件
+- **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，但 UAC 交互、杀毒软件
   锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
 - **Rust crate 尚未真实发布到 crates.io**：可从仓库根 path 依赖并运行 package/publish dry-run；
   构建需要 CMake、C++23 编译器，Linux 需要 libcurl，首次编译 C++ 核心较慢。

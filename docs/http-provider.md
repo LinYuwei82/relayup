@@ -218,4 +218,4 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
 - 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 → 复制旧安装目录 → 逐文件下载替换或应用 RLDP2 补丁 → 执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
 - RLDP2 应用采用固定 64 KiB I/O 缓冲并校验结果哈希；生成器的 `memory_budget` 限制索引、窗口和 literal 缓冲。RLDP1 不再兼容。
 - 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
-- 已在 Ubuntu 22.04 与 Windows 11 完成本机构建和单测。真实 HTTPS/CDN、代理、企业证书和目标网络环境仍应在对应平台做发布前验证；构建与 CI 不能替代这些场景。
+- 已在 Ubuntu 22.04、Debian 13 与 Windows 11 完成本机构建和单测。真实 HTTPS/CDN、代理、企业证书和目标网络环境仍应在对应平台做发布前验证；构建与 CI 不能替代这些场景。

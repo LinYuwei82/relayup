@@ -19,16 +19,18 @@
 
 ## 2. 前置条件
 
-构建需要 CMake ≥ 3.20、支持 C++23 的编译器、libcurl 开发包。Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12`。Ubuntu/Debian 可安装：
+构建需要 CMake ≥ 3.20、支持 C++23 的编译器、libcurl 开发包。Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12`；Debian 13 默认 GCC 14 可直接使用。Ubuntu/Debian 可安装：
 
 ```bash
+# Ubuntu 22.04
 sudo apt-get install -y g++-12 libcurl4-openssl-dev zip unzip openssl
 cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++-12
+# Debian 13 使用默认 g++-14，可省略 -DCMAKE_CXX_COMPILER
 cmake --build build-linux --parallel 4
 ctest --test-dir build-linux --output-on-failure
 ```
 
-归档解包运行时不依赖 zip/unzip/tar；上述 zip/unzip/openssl 只用于部分测试或发布工具。已在 Ubuntu 22.04（GCC 12.3、CMake 3.22）本机完成构建与 `ctest`；三平台 CI 与 Linux helper smoke 由 `.github/workflows/ci.yml` 执行。
+归档解包运行时不依赖 zip/unzip/tar；上述 zip/unzip/openssl 只用于部分测试或发布工具。已在 Ubuntu 22.04（GCC 12.3、CMake 3.22）与 Debian 13（GCC 14.2、CMake 3.31）本机完成构建与 `ctest`；三平台 CI 与 Linux helper smoke 由 `.github/workflows/ci.yml` 执行。
 
 直接模式要求更新器对安装根父目录和事务目录有写权限。`/opt` 等系统目录通常应使用 root 运行的 systemd helper，不要以放宽目录权限替代特权边界。
 
