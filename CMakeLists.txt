@@ -24,6 +24,7 @@ add_library(relayup_core STATIC
   src/http_provider.cpp
   src/archive.cpp
   src/applier.cpp
+  src/ffi.cpp
   src/platform_signature.cpp
   src/update_manager.cpp
   src/self_update.cpp

@@ -1,0 +1,184 @@
+#ifndef RELAYUP_FFI_H
+#define RELAYUP_FFI_H
+
+// relayup 的稳定 C ABI：供 Rust（或其他语言）调用现有 C++ 核心。
+//
+// 约定：
+// - 所有字符串均为 UTF-8、以 NUL 结尾；仅在调用期间借用，库内部会复制。
+// - 不跨 ABI 抛异常；失败通过返回值和 relayup_error 报告。
+// - relayup_manager 不是线程安全的；只有 relayup_manager_cancel 可在另一个
+//   线程调用（内部用 stop_source，受互斥量保护）。
+// - 路径字段在 Windows 上按 UTF-8 转成 std::filesystem::path。
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RELAYUP_ABI_VERSION 1
+
+// 与 C++ ErrorCode 的值保持一致；新增值只能追加。
+typedef enum relayup_error_code {
+    RELAYUP_ERROR_NONE = 0,
+    RELAYUP_ERROR_NETWORK = 1,
+    RELAYUP_ERROR_HTTP_STATUS = 2,
+    RELAYUP_ERROR_HASH_MISMATCH = 3,
+    RELAYUP_ERROR_SIGNATURE_INVALID = 4,
+    RELAYUP_ERROR_DISK_FULL = 5,
+    RELAYUP_ERROR_PERMISSION_DENIED = 6,
+    RELAYUP_ERROR_FILE_LOCKED = 7,
+    RELAYUP_ERROR_TIMEOUT = 8,
+    RELAYUP_ERROR_CANCELLED = 9,
+    RELAYUP_ERROR_DOWNGRADE_REJECTED = 10,
+    RELAYUP_ERROR_INVALID_MANIFEST = 11,
+    RELAYUP_ERROR_INVALID_JOURNAL = 12,
+    RELAYUP_ERROR_INVALID_STATE = 13,
+    RELAYUP_ERROR_NOT_FOUND = 14,
+    RELAYUP_ERROR_ALREADY_RUNNING = 15,
+    RELAYUP_ERROR_UNSUPPORTED = 16,
+    RELAYUP_ERROR_INTERNAL = 17,
+} relayup_error_code;
+
+// 与 C++ UpdateState 的值保持一致。
+typedef enum relayup_state {
+    RELAYUP_STATE_IDLE = 0,
+    RELAYUP_STATE_CHECKING = 1,
+    RELAYUP_STATE_UP_TO_DATE = 2,
+    RELAYUP_STATE_AVAILABLE = 3,
+    RELAYUP_STATE_STAGING = 4,
+    RELAYUP_STATE_VERIFYING = 5,
+    RELAYUP_STATE_STAGED = 6,
+    RELAYUP_STATE_HANDING_OFF = 7,
+    RELAYUP_STATE_EXITED = 8,
+    RELAYUP_STATE_FAILED = 9,
+    RELAYUP_STATE_CANCELLED = 10,
+    RELAYUP_STATE_CLOSED = 11,
+} relayup_state;
+
+typedef enum relayup_provider_kind {
+    RELAYUP_PROVIDER_FILESYSTEM = 0,
+    RELAYUP_PROVIDER_HTTP = 1,
+} relayup_provider_kind;
+
+typedef struct relayup_error {
+    int32_t code;      // relayup_error_code
+    char *message;     // 需要 relayup_error_free
+    char *stage;       // 需要 relayup_error_free
+    int32_t retryable;
+    int32_t sys_error;
+} relayup_error;
+
+typedef struct relayup_http_header {
+    const char *name;
+    const char *value;
+} relayup_http_header;
+
+typedef struct relayup_provider_options {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    relayup_provider_kind kind;
+
+    // kind == FILESYSTEM：来源根目录（其下有 manifest.json 与产物）。
+    const char *root;
+
+    // kind == HTTP：主清单地址、备用清单地址、断点续传缓存目录。
+    const char *manifest_url;
+    const char *const *manifest_urls;
+    size_t manifest_urls_len;
+    const char *cache_root;
+
+    int32_t require_https;             // 0/1，默认由调用方显式填写
+    int32_t allow_insecure_localhost;  // 0/1，仅本地测试
+    const relayup_http_header *extra_headers;
+    size_t extra_headers_len;
+
+    int32_t max_attempts;              // <=0 用默认 4
+    int32_t retry_delay_ms;            // <=0 用默认 500
+    int32_t connect_timeout_ms;        // <=0 用默认 15000
+    int32_t request_timeout_ms;        // <=0 用默认 120000
+} relayup_provider_options;
+
+typedef struct relayup_options {
+    uint32_t abi_version;
+    uint32_t struct_size;
+
+    const char *product;
+    const char *work_root;
+    const char *state_file;      // 可空
+    const char *install_root;
+    const char *updater_exe;
+    const char *relaunch_exe;    // 相对 install_root 或绝对路径
+    const char *const *relaunch_args;
+    size_t relaunch_args_len;
+    const char *health_file;     // 可空，默认 "update-health"
+
+    const char *updater_manifest; // 可空
+    const char *updater_version;  // 可空
+    int32_t updater_build;
+
+    const char *channel;          // 可空
+    const char *device_id;        // 可空，库会持久化到 work_root/device-id
+
+    int32_t require_platform_signature; // 0/1
+    int32_t require_notarization;       // 0/1，仅 macOS
+} relayup_options;
+
+typedef struct relayup_manager relayup_manager;
+
+typedef struct relayup_check_result {
+    int32_t available;
+    char *version;          // 需要 relayup_check_result_free
+    int32_t build;
+    char *channel;          // 需要 relayup_check_result_free
+    int32_t rollout;
+    char *artifact_sha256;  // 需要 relayup_check_result_free
+} relayup_check_result;
+
+typedef void (*relayup_progress_fn)(uint64_t done, uint64_t total, void *user_data);
+
+// 创建管理器；失败返回 NULL 并填充 error。public_key 必须非空（base64 Ed25519），
+// 同时用于清单验签与 journal 绑定。
+relayup_manager *relayup_manager_create(const relayup_options *options,
+                                        const relayup_provider_options *provider,
+                                        const char *public_key_base64,
+                                        relayup_error *error);
+
+void relayup_manager_destroy(relayup_manager *manager);
+
+int32_t relayup_manager_state(const relayup_manager *manager);
+
+// 可在另一个线程调用，用于取消正在进行的 check/download。
+void relayup_manager_cancel(relayup_manager *manager);
+
+// 返回 relayup_error_code；0 表示成功。out 会被清零并填充新结果。
+int32_t relayup_manager_check(relayup_manager *manager, const char *current_version,
+                              int32_t current_build, relayup_check_result *out,
+                              relayup_error *error);
+
+// 使用最近一次 check 的结果下载并落盘。progress 可为空。
+int32_t relayup_manager_download_and_stage(relayup_manager *manager,
+                                           relayup_progress_fn progress, void *user_data,
+                                           relayup_error *error);
+
+// 使用最近一次 stage 的结果拉起更新器；成功后调用方必须尽快退出。
+int32_t relayup_manager_apply_and_relaunch(relayup_manager *manager, uint64_t *updater_pid,
+                                           relayup_error *error);
+
+void relayup_manager_shutdown(relayup_manager *manager);
+
+// 返回最近一次 stage 写出的 journal 路径（UTF-8）；未 stage 时返回空字符串。
+// 指针在 manager 销毁或下一次 stage 前有效。
+const char *relayup_manager_journal_path(const relayup_manager *manager);
+
+const char *relayup_version(void);
+
+void relayup_check_result_free(relayup_check_result *result);
+void relayup_error_free(relayup_error *error);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif // RELAYUP_FFI_H

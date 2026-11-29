@@ -57,8 +57,10 @@ include/relayup/
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚/崩溃恢复
   platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust
+  ffi.h               C ABI：供 Rust 及其他语言调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
+rust/relayup/         Rust crate：build.rs 调 CMake 构建核心，提供安全封装
 src/                  对应实现；process_posix.cpp / process_win.cpp 按平台编译
   http_transport_mac.mm   macOS NSURLSession
   http_transport_win.cpp  Windows WinHTTP
@@ -68,7 +70,9 @@ app/
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
 tests/
   test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、崩溃恢复、
-                      Ed25519、detached 签名、自更新、HTTP 续传、TLS
+                      Ed25519、detached 签名、自更新、HTTP 续传、TLS、多 CDN、
+                      渠道/灰度、增量、平台签名、journal 绑定、C ABI
+rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
 .github/workflows/
   ci.yml              macOS + Windows 构建与 ctest
 ```
@@ -183,6 +187,44 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希，`archive_sha256` 保留归档哈希。
 - TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
 - 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)；与 Sparkle 的完整设计对齐见 [docs/sparkle-alignment.md](docs/sparkle-alignment.md)。
+
+### 5.2 Rust 接入（C ABI）
+
+Rust 应用不需要重写更新逻辑：`include/relayup/ffi.h` 提供稳定的 C ABI，
+[rust/relayup](rust/relayup) 是安全封装 crate，复用同一套验签、journal 绑定、增量与回滚。
+
+```rust
+use relayup::{Provider, UpdateManager, UpdateOptions};
+
+let options = UpdateOptions {
+    product: "my-rust-app".into(),
+    work_root: "/tmp/my-app-work".into(),
+    install_root: "/Applications/MyApp.app".into(),
+    updater_exe: "/Applications/MyApp.app/Contents/MacOS/relayup_app".into(),
+    relaunch_exe: "Contents/MacOS/MyApp".into(),
+    ..Default::default()
+};
+let provider = Provider::FileSystem { root: "/tmp/my-app-feed".into() };
+let mut updater = UpdateManager::new(options, provider, kPublicKeyBase64)?;
+
+let checked = updater.check("1.0.0", 1)?;
+if checked.available {
+    updater.download_and_stage(|done, total| {
+        eprintln!("{done}/{total}");
+    })?;
+    updater.apply_and_relaunch()?; // 返回更新器 PID
+    // 更新器已拉起，调用方必须尽快退出进程。
+}
+```
+
+- 依赖方式：`relayup = { path = "../relayup/rust/relayup" }`。`build.rs` 会用 CMake 构建
+  `relayup_core`（Release；MSVC 多配置下也会强制 Release，避免 CRT 不匹配），因此构建机需要 CMake 与 C++ 编译器。
+- `public_key` 必填，同时用于清单验签和 journal 绑定；Rust 侧不提供关闭签名校验的开关。
+- `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API；
+  `cancel_handle()` 可发送到其他线程，在下载过程中调用 `cancel()`。
+- `state()` 返回与 C++ 一致的状态；`journal_path()` 返回最近一次 stage 的 journal 路径。
+- 仅支持 macOS / Windows，安装形态为整目录或 `.app`；不支持单文件原地替换与 Linux。
+- C ABI 的字符串统一为 UTF-8；Windows 路径在库内转成宽字符路径。
 
 ---
 
@@ -308,7 +350,8 @@ ctest --test-dir build --output-on-failure
 健康检查失败回滚、崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
 detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN 故障转移、附加请求头、
 206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级增量与回退、
-journal 签名绑定（缺公钥/篡改清单/篡改版本或哈希/错误公钥）、平台签名与签名失败回滚。
+journal 签名绑定（缺公钥/篡改清单/篡改版本或哈希/错误公钥）、平台签名与签名失败回滚、
+C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
 
 ### 发布端签名流程
 
@@ -496,6 +539,8 @@ feed/
 - **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
 - **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
 - **备份保留策略是本地静态配置**：`ApplyOptions::keep_backups` 按 mtime 保留最近 N 份，不做时间窗口/容量配额。
+- **Rust crate 未发布到 crates.io**：当前通过 path 依赖使用；`build.rs` 依赖本机 CMake 与 C++ 编译器，
+  且会随 crate 一起编译 C++ 核心（首次构建较慢）。
 
 ---
 

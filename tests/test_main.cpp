@@ -1,6 +1,7 @@
 #include "relayup/applier.h"
 #include "relayup/archive.h"
 #include "relayup/base64.h"
+#include "relayup/ffi.h"
 #include "relayup/http.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
@@ -1747,6 +1748,110 @@ void test_journal_manifest_binding()
     remove_tree(root);
 }
 
+void test_ffi()
+{
+    const auto root = make_temp("ffi");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    write_text(payload / "app.txt", "v2");
+    write_text(install / "app.txt", "v1");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(tree_hash.ok());
+    CHECK(key.ok());
+    if (!tree_hash.ok() || !key.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" +
+        tree_hash.value() + R"("}})";
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value());
+
+    const std::string feed_root = feed.string();
+    const std::string work = (root / "work").string();
+    const std::string install_root = install.string();
+    const std::string updater = noop_executable().string();
+    const std::string health = (root / "health").string();
+    const std::string public_key = key.value().public_key_base64();
+
+    relayup_options options{};
+    options.abi_version = RELAYUP_ABI_VERSION;
+    options.struct_size = sizeof(options);
+    options.product = "ffi";
+    options.work_root = work.c_str();
+    options.install_root = install_root.c_str();
+    options.updater_exe = updater.c_str();
+    options.relaunch_exe = updater.c_str();
+    options.health_file = health.c_str();
+
+    relayup_provider_options provider{};
+    provider.abi_version = RELAYUP_ABI_VERSION;
+    provider.struct_size = sizeof(provider);
+    provider.kind = RELAYUP_PROVIDER_FILESYSTEM;
+    provider.root = feed_root.c_str();
+
+    relayup_error error{};
+    relayup_manager *manager =
+        relayup_manager_create(&options, &provider, public_key.c_str(), &error);
+    CHECK(manager != nullptr);
+    if (!manager) {
+        std::cerr << "ffi create error: " << (error.message ? error.message : "") << "\n";
+        relayup_error_free(&error);
+        remove_tree(root);
+        return;
+    }
+
+    relayup_check_result checked{};
+    CHECK(relayup_manager_check(manager, "1.0.0", 1, &checked, &error) ==
+          RELAYUP_ERROR_NONE);
+    CHECK(checked.available == 1);
+    CHECK(checked.version && std::string(checked.version) == "1.1.0");
+    CHECK(checked.build == 2);
+    relayup_check_result_free(&checked);
+
+    int progress_calls = 0;
+    const auto progress = [](std::uint64_t, std::uint64_t, void *user) {
+        ++*static_cast<int *>(user);
+    };
+    CHECK(relayup_manager_download_and_stage(manager, progress, &progress_calls, &error) ==
+          RELAYUP_ERROR_NONE);
+    CHECK(progress_calls > 0);
+    CHECK(std::string(relayup_manager_journal_path(manager)).size() > 0);
+    CHECK(relayup_manager_state(manager) == RELAYUP_STATE_STAGED);
+
+    write_text(health, "ok");
+    std::uint64_t pid = 0;
+    CHECK(relayup_manager_apply_and_relaunch(manager, &pid, &error) == RELAYUP_ERROR_NONE);
+    CHECK(pid != 0);
+    CHECK(relayup_manager_state(manager) == RELAYUP_STATE_EXITED);
+#ifdef _WIN32
+    CHECK(relayup::wait_for_exit(pid, std::chrono::seconds(5)).ok());
+#endif
+    relayup_manager_destroy(manager);
+
+    // 更新器本身由 noop 代替，替换动作由 applier 单测覆盖；这里只验证 ABI 流程。
+
+    // 空公钥必须 fail closed。
+    relayup_error create_error{};
+    CHECK(relayup_manager_create(&options, &provider, "", &create_error) == nullptr);
+    CHECK(create_error.code == RELAYUP_ERROR_INVALID_MANIFEST);
+    relayup_error_free(&create_error);
+
+    remove_tree(root);
+}
+
 void test_platform_signature()
 {
     const auto root = make_temp("platform-signature");
@@ -2349,6 +2454,7 @@ int main()
         test_channel_rollout();
         test_delta_update();
         test_journal_manifest_binding();
+        test_ffi();
         test_platform_signature();
         test_apply_platform_signature_rollback();
         test_resume_after_interruption();
