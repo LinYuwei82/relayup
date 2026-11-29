@@ -240,19 +240,27 @@ let mut updater = UpdateManager::new(options, provider, kPublicKeyBase64)?;
 
 let checked = updater.check("1.0.0", 1)?;
 if checked.available {
+    if !checked.release_notes.is_empty() {
+        println!("{}", checked.release_notes);
+    }
     updater.download_and_stage(|done, total| {
         eprintln!("{done}/{total}");
     })?;
     updater.apply_and_relaunch()?; // 返回更新器 PID
     // 更新器已拉起，调用方必须尽快退出进程。
+} else if !checked.unavailable_reason.is_empty() {
+    eprintln!("暂不更新：{}", checked.unavailable_reason);
 }
 ```
 
 - 依赖方式：`relayup = { path = "../relayup/rust/relayup" }`。`build.rs` 会用 CMake 构建
   `relayup_core`（Release；MSVC 多配置下也会强制 Release，避免 CRT 不匹配），因此构建机需要 CMake 与 C++ 编译器。
 - `public_key` 必填，同时用于清单验签和 journal 绑定；Rust 侧不提供关闭签名校验的开关。
-- `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API；
-  `cancel_handle()` 可发送到其他线程，在下载过程中调用 `cancel()`。
+- `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API。
+- `CheckResult` 除版本信息外还包含 `release_notes`、`release_notes_url` 与
+  `unavailable_reason`；`skip(build, version)` 可记录“跳过该版本”。
+- `cancel_token()` 返回可 `Clone` 的 `CancelToken`，可移动到任意线程在 check/download 中
+  `cancel()`；token 持有管理器句柄所有权，不会因 drop 顺序产生悬垂指针。
 - `state()` 返回与 C++ 一致的状态；`journal_path()` 返回最近一次 stage 的 journal 路径。
 - 仅支持 macOS / Windows，安装形态为整目录或 `.app`；不支持单文件原地替换与 Linux。
 - C ABI 的字符串统一为 UTF-8；Windows 路径在库内转成宽字符路径。
@@ -277,42 +285,58 @@ cargo run --example update_demo -- \
 ```rust
 pub enum UpdateEvent {
     Checking,
-    UpToDate,
-    Available { version: String, build: i32, channel: String },
+    UpToDate { reason: String },
+    Available { version: String, build: i32, channel: String,
+                release_notes: String, release_notes_url: String },
     Progress { done: u64, total: u64 },
     Staged { journal: String },
     HandedOff { updater_pid: u64 },
+    Cancelled,
     Failed { code: ErrorCode, message: String, retryable: bool },
 }
 
-fn run_worker(options: UpdateOptions, provider: Provider,
-              tx: Sender<UpdateEvent>) -> Result<(), relayup::Error> {
-    let mut manager = UpdateManager::new(options, provider, PUBLIC_KEY)?;
-    let _ = tx.send(UpdateEvent::Checking);
+// 先创建管理器并拿取消令牌，再把管理器 move 进工作线程。
+let manager = UpdateManager::new(options, provider, PUBLIC_KEY)?;
+let cancel = manager.cancel_token(); // Clone + 'static，可交给 UI 线程
+let (tx, rx) = std::sync::mpsc::channel();
+std::thread::spawn(move || run_worker(manager, tx));
 
-    let checked = manager.check(APP_VERSION, APP_BUILD)?;
+fn run_worker(mut manager: UpdateManager, tx: Sender<UpdateEvent>) {
+    let _ = tx.send(UpdateEvent::Checking);
+    let checked = match manager.check(APP_VERSION, APP_BUILD) {
+        Ok(checked) => checked,
+        Err(error) => return report(error, &tx),
+    };
     if !checked.available {
-        let _ = tx.send(UpdateEvent::UpToDate);
-        return Ok(());
+        let _ = tx.send(UpdateEvent::UpToDate {
+            reason: checked.unavailable_reason.clone(),
+        });
+        return;
     }
     let _ = tx.send(UpdateEvent::Available {
         version: checked.version.clone(),
         build: checked.build,
         channel: checked.channel.clone(),
+        release_notes: checked.release_notes.clone(),
+        release_notes_url: checked.release_notes_url.clone(),
     });
 
-    manager.download_and_stage(|done, total| {
+    if manager.download_and_stage(|done, total| {
         let _ = tx.send(UpdateEvent::Progress { done, total });
-    })?;
+    }).is_err() {
+        return;
+    }
     let _ = tx.send(UpdateEvent::Staged { journal: manager.journal_path() });
 
-    let pid = manager.apply_and_relaunch()?;
+    let pid = match manager.apply_and_relaunch() {
+        Ok(pid) => pid,
+        Err(error) => return report(error, &tx),
+    };
     let _ = tx.send(UpdateEvent::HandedOff { updater_pid: pid });
     std::process::exit(0); // 更新器已接管安装，应用必须退出
 }
 
-// UI 线程：let (tx, rx) = channel(); thread::spawn(move || run_worker(.., tx));
-// for event in rx { match event { .. } }
+// UI 线程：for event in rx { ... }；窗口关闭时调用 cancel.cancel()
 ```
 
 ```bash

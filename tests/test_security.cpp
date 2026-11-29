@@ -154,9 +154,11 @@ void test_ffi()
     }
 
     const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"({"version":"1.1.0","build":2,"release_notes":"修复若干问题",)"
+        R"("release_notes_url":"https://example.com/notes","signature_url":"manifest.sig",)"
+        R"("artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
-        tree_hash.value() + R"("}})";
+        tree_hash.value() + R"("}})" ;
     write_text(feed / "manifest.json", manifest);
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
@@ -206,6 +208,10 @@ void test_ffi()
     CHECK(checked.available == 1);
     CHECK(checked.version && std::string(checked.version) == "1.1.0");
     CHECK(checked.build == 2);
+    CHECK(checked.release_notes && std::string(checked.release_notes) == "修复若干问题");
+    CHECK(checked.release_notes_url &&
+          std::string(checked.release_notes_url) == "https://example.com/notes");
+    CHECK(checked.unavailable_reason && std::string(checked.unavailable_reason).empty());
     relayup_check_result_free(&checked);
 
     int progress_calls = 0;
@@ -236,6 +242,100 @@ void test_ffi()
     CHECK(create_error.code == RELAYUP_ERROR_INVALID_MANIFEST);
     relayup_error_free(&create_error);
 
+    remove_tree(root);
+}
+
+void test_ffi_skip_and_notes()
+{
+    const auto root = make_temp("ffi-skip");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    write_text(payload / "app.txt", "v2");
+    write_text(install / "app.txt", "v1");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(tree_hash.ok());
+    CHECK(key.ok());
+    if (!tree_hash.ok() || !key.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"release_notes":"notes",)"
+        R"("release_notes_url":"https://example.com/n","signature_url":"manifest.sig",)"
+        R"("artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" +
+        tree_hash.value() + R"("}})" ;
+    write_text(feed / "manifest.json", manifest);
+    auto signature = relayup::ed25519_sign(key.value(), manifest);
+    CHECK(signature.ok());
+    if (!signature.ok()) {
+        remove_tree(root);
+        return;
+    }
+    write_text(feed / "manifest.sig", signature.value());
+
+    const std::string feed_root = feed.string();
+    const std::string work = (root / "work").string();
+    const std::string install_root = install.string();
+    const std::string updater = noop_executable().string();
+    const std::string health = (root / "health").string();
+    const std::string public_key = key.value().public_key_base64();
+
+    relayup_options options{};
+    options.abi_version = RELAYUP_ABI_VERSION;
+    options.struct_size = sizeof(options);
+    options.product = "ffi";
+    options.work_root = work.c_str();
+    options.install_root = install_root.c_str();
+    options.updater_exe = updater.c_str();
+    options.relaunch_exe = updater.c_str();
+    options.health_file = health.c_str();
+
+    relayup_provider_options provider{};
+    provider.abi_version = RELAYUP_ABI_VERSION;
+    provider.struct_size = sizeof(provider);
+    provider.kind = RELAYUP_PROVIDER_FILESYSTEM;
+    provider.root = feed_root.c_str();
+
+    relayup_error error{};
+    relayup_manager *manager =
+        relayup_manager_create(&options, &provider, public_key.c_str(), &error);
+    CHECK(manager != nullptr);
+    if (!manager) {
+        relayup_error_free(&error);
+        remove_tree(root);
+        return;
+    }
+
+    relayup_check_result checked{};
+    CHECK(relayup_manager_check(manager, "1.0.0", 1, &checked, &error) ==
+          RELAYUP_ERROR_NONE);
+    CHECK(checked.available == 1);
+    CHECK(checked.release_notes && std::string(checked.release_notes) == "notes");
+    CHECK(checked.release_notes_url &&
+          std::string(checked.release_notes_url) == "https://example.com/n");
+    relayup_check_result_free(&checked);
+
+    // 跳过后重新 check：不再下发，并给出可读原因。
+    CHECK(relayup_manager_skip(manager, 2, "1.1.0", &error) == RELAYUP_ERROR_NONE);
+    relayup_check_result skipped{};
+    CHECK(relayup_manager_check(manager, "1.0.0", 1, &skipped, &error) ==
+          RELAYUP_ERROR_NONE);
+    CHECK(skipped.available == 0);
+    CHECK(skipped.unavailable_reason &&
+          std::string(skipped.unavailable_reason) == "已跳过该版本");
+    relayup_check_result_free(&skipped);
+
+    // skip 会清空最近一次 check/stage，避免继续下载已跳过的版本。
+    CHECK(relayup_manager_download_and_stage(manager, nullptr, nullptr, &error) ==
+          RELAYUP_ERROR_INVALID_STATE);
+
+    relayup_error_free(&error);
+    relayup_manager_destroy(manager);
     remove_tree(root);
 }
 

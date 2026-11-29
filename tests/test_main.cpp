@@ -36,6 +36,7 @@ int main()
         test_isolation_boundaries();
         test_journal_manifest_binding();
         test_ffi();
+        test_ffi_skip_and_notes();
         test_ffi_missing_manifest();
         test_platform_signature();
         test_apply_platform_signature_rollback();

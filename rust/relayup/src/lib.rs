@@ -21,9 +21,12 @@
 //!
 //! let checked = updater.check("1.0.0", 1)?;
 //! if checked.available {
+//!     println!("{}", checked.release_notes);
 //!     updater.download_and_stage(|_done, _total| {})?;
 //!     updater.apply_and_relaunch()?;
 //!     // 更新器已拉起，调用方必须尽快退出。
+//! } else if !checked.unavailable_reason.is_empty() {
+//!     println!("暂不更新：{}", checked.unavailable_reason);
 //! }
 //! # Ok(())
 //! # }
@@ -35,11 +38,11 @@ mod manager;
 mod types;
 
 pub use error::{Error, ErrorCode};
-pub use manager::{CancelHandle, UpdateManager};
+pub use manager::{CancelToken, UpdateManager};
 pub use types::{CheckResult, HttpOptions, Provider, UpdateOptions, UpdateState};
 
 /// C ABI 版本；与 `include/relayup/ffi.h` 的 `RELAYUP_ABI_VERSION` 保持一致。
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// 底层 C ABI 版本。
 pub fn version() -> &'static str {

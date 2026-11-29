@@ -354,6 +354,7 @@ void test_platform_filter();
 void test_isolation_boundaries();
 void test_journal_manifest_binding();
 void test_ffi();
+void test_ffi_skip_and_notes();
 void test_ffi_missing_manifest();
 void test_platform_signature();
 void test_apply_platform_signature_rollback();

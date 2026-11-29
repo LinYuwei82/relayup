@@ -125,5 +125,11 @@ pub struct CheckResult {
     pub channel: String,
     pub rollout: i32,
     pub artifact_sha256: String,
+    /// 清单里的更新说明（纯文本或 HTML 片段）。
+    pub release_notes: String,
+    /// 更新说明详情页；为空表示没有链接。
+    pub release_notes_url: String,
+    /// `available == false` 时的可读原因（渠道/灰度/跳过/平台不满足）。
+    pub unavailable_reason: String,
 }
 

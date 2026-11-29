@@ -42,6 +42,7 @@ struct Args {
     require_identity: bool,
     apply: bool,
     yes: bool,
+    skip: bool,
 }
 
 fn usage() -> &'static str {
@@ -49,7 +50,7 @@ fn usage() -> &'static str {
      --updater <file> --relaunch <相对路径> --version <x.y.z> --build <n> \
      --public-key <base64> [--product name] [--channel stable] \
      [--require-signature] [--require-notarization] [--require-identity] \
-     [--apply] [--yes]"
+     [--apply] [--yes] [--skip]"
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -69,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
         require_identity: false,
         apply: false,
         yes: false,
+        skip: false,
     };
     let mut items = env::args().skip(1);
     while let Some(flag) = items.next() {
@@ -92,6 +94,7 @@ fn parse_args() -> Result<Args, String> {
             "--require-identity" => args.require_identity = true,
             "--apply" => args.apply = true,
             "--yes" => args.yes = true,
+            "--skip" => args.skip = true,
             "-h" | "--help" => return Err(usage().into()),
             other => return Err(format!("未知参数：{other}\n{}", usage())),
         }
@@ -170,13 +173,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("当前版本 {} (build {})", args.version, args.build);
     let checked = updater.check(&args.version, args.build)?;
     if !checked.available {
-        println!("没有可用更新。");
+        if checked.unavailable_reason.is_empty() {
+            println!("没有可用更新。");
+        } else {
+            println!("本次不下发更新：{}", checked.unavailable_reason);
+        }
         return Ok(());
     }
     println!(
         "发现新版本 {} (build {})，渠道 {}，产物 {}",
         checked.version, checked.build, checked.channel, checked.artifact_sha256
     );
+    if !checked.release_notes.is_empty() {
+        println!("更新说明：\n{}", checked.release_notes);
+    }
+    if !checked.release_notes_url.is_empty() {
+        println!("详情：{}", checked.release_notes_url);
+    }
+
+    if args.skip {
+        updater.skip(checked.build, &checked.version)?;
+        println!(
+            "已跳过 {} (build {})，后续 check 不再提示。",
+            checked.version, checked.build
+        );
+        return Ok(());
+    }
 
     if !confirm("下载并准备安装？", args.yes) {
         println!("已取消（不写入跳过状态）。");

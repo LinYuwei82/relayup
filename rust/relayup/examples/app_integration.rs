@@ -21,7 +21,7 @@
 //!
 //! `RELAYUP_APPLY=0` 只暂存、不交接，便于联调；默认暂存成功后立即拉起更新器并退出。
 
-use relayup::{Error, ErrorCode, Provider, UpdateManager, UpdateOptions};
+use relayup::{CancelToken, Error, ErrorCode, Provider, UpdateManager, UpdateOptions};
 use std::env;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -42,11 +42,15 @@ const RELAUNCH_EXE: &str = "MyApp";
 #[derive(Debug)]
 pub enum UpdateEvent {
     Checking,
-    UpToDate,
+    UpToDate {
+        reason: String,
+    },
     Available {
         version: String,
         build: i32,
         channel: String,
+        release_notes: String,
+        release_notes_url: String,
     },
     Progress {
         done: u64,
@@ -58,6 +62,7 @@ pub enum UpdateEvent {
     HandedOff {
         updater_pid: u64,
     },
+    Cancelled,
     Failed {
         code: ErrorCode,
         message: String,
@@ -117,18 +122,37 @@ impl AppConfig {
 // 3. 后台任务：管理器完全留在工作线程里，UI 线程只收事件。
 pub struct UpdateTask {
     events: Receiver<UpdateEvent>,
+    cancel: CancelToken,
     join: thread::JoinHandle<()>,
 }
 
 impl UpdateTask {
-    pub fn spawn(config: AppConfig, auto_apply: bool) -> Self {
+    pub fn spawn(config: AppConfig, auto_apply: bool) -> Result<Self, Error> {
+        // 先创建管理器并拿取消令牌，再把管理器 move 进工作线程；
+        // 令牌持有句柄所有权，UI 线程随时 cancel 都不会悬垂。
+        let manager = UpdateManager::new(
+            config.update_options(),
+            config.provider(),
+            &config.public_key,
+        )?;
+        let cancel = manager.cancel_token();
+
         let (sender, events) = mpsc::channel();
-        let join = thread::spawn(move || run_worker(config, auto_apply, sender));
-        Self { events, join }
+        let join = thread::spawn(move || run_worker(manager, auto_apply, sender));
+        Ok(Self {
+            events,
+            cancel,
+            join,
+        })
     }
 
     pub fn events(&self) -> &Receiver<UpdateEvent> {
         &self.events
+    }
+
+    /// 窗口关闭或用户点“取消”时调用；可在任意线程调用。
+    pub fn cancel(&self) {
+        self.cancel.cancel();
     }
 
     pub fn wait(self) {
@@ -136,23 +160,16 @@ impl UpdateTask {
     }
 }
 
-fn run_worker(config: AppConfig, auto_apply: bool, sender: Sender<UpdateEvent>) {
-    let mut manager = match UpdateManager::new(
-        config.update_options(),
-        config.provider(),
-        &config.public_key,
-    ) {
-        Ok(manager) => manager,
-        Err(error) => return report(error, &sender),
-    };
-
+fn run_worker(mut manager: UpdateManager, auto_apply: bool, sender: Sender<UpdateEvent>) {
     let _ = sender.send(UpdateEvent::Checking);
     let checked = match manager.check(APP_VERSION, APP_BUILD) {
         Ok(checked) => checked,
         Err(error) => return report(error, &sender),
     };
     if !checked.available {
-        let _ = sender.send(UpdateEvent::UpToDate);
+        let _ = sender.send(UpdateEvent::UpToDate {
+            reason: checked.unavailable_reason.clone(),
+        });
         return;
     }
 
@@ -160,6 +177,8 @@ fn run_worker(config: AppConfig, auto_apply: bool, sender: Sender<UpdateEvent>) 
         version: checked.version.clone(),
         build: checked.build,
         channel: checked.channel.clone(),
+        release_notes: checked.release_notes.clone(),
+        release_notes_url: checked.release_notes_url.clone(),
     });
     if let Err(error) = stage(&mut manager, &sender) {
         return report(error, &sender);
@@ -199,6 +218,10 @@ fn stage(manager: &mut UpdateManager, sender: &Sender<UpdateEvent>) -> Result<()
 }
 
 fn report(error: Error, sender: &Sender<UpdateEvent>) {
+    if error.code == ErrorCode::Cancelled {
+        let _ = sender.send(UpdateEvent::Cancelled);
+        return;
+    }
     let _ = sender.send(UpdateEvent::Failed {
         code: error.code,
         message: error.message,
@@ -232,17 +255,40 @@ fn main() {
     };
     let auto_apply = env::var("RELAYUP_APPLY").map(|value| value != "0").unwrap_or(true);
 
-    let task = UpdateTask::spawn(config, auto_apply);
+    let task = match UpdateTask::spawn(config, auto_apply) {
+        Ok(task) => task,
+        Err(error) => {
+            eprintln!("app_integration: {error}");
+            std::process::exit(1);
+        }
+    };
+    // 真实界面里，窗口关闭事件里调用 task.cancel() 即可中止下载。
     let mut last_percent = u8::MAX;
     for event in task.events() {
         match event {
             UpdateEvent::Checking => println!("[ui] 正在检查更新…"),
-            UpdateEvent::UpToDate => println!("[ui] 当前已是最新版本"),
+            UpdateEvent::UpToDate { reason } => {
+                if reason.is_empty() {
+                    println!("[ui] 当前已是最新版本");
+                } else {
+                    println!("[ui] 本次不下发更新：{reason}");
+                }
+            }
             UpdateEvent::Available {
                 version,
                 build,
                 channel,
-            } => println!("[ui] 发现新版本 {version} (build {build})，渠道 {channel}"),
+                release_notes,
+                release_notes_url,
+            } => {
+                println!("[ui] 发现新版本 {version} (build {build})，渠道 {channel}");
+                if !release_notes.is_empty() {
+                    println!("[ui] 更新说明：{release_notes}");
+                }
+                if !release_notes_url.is_empty() {
+                    println!("[ui] 详情：{release_notes_url}");
+                }
+            }
             UpdateEvent::Progress { done, total } => {
                 let percent = if total > 0 {
                     (done.saturating_mul(100) / total) as u8
@@ -258,6 +304,7 @@ fn main() {
             UpdateEvent::HandedOff { updater_pid } => {
                 println!("[ui] 更新器已启动 pid={updater_pid}，应用即将退出")
             }
+            UpdateEvent::Cancelled => println!("[ui] 已取消更新"),
             UpdateEvent::Failed {
                 code,
                 message,

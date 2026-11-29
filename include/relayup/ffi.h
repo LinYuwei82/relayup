@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define RELAYUP_ABI_VERSION 2
+#define RELAYUP_ABI_VERSION 3
 
 // 与 C++ ErrorCode 的值保持一致；新增值只能追加。
 typedef enum relayup_error_code {
@@ -136,6 +136,9 @@ typedef struct relayup_check_result {
     char *channel;          // 需要 relayup_check_result_free
     int32_t rollout;
     char *artifact_sha256;  // 需要 relayup_check_result_free
+    char *release_notes;    // 需要 relayup_check_result_free；可空字符串
+    char *release_notes_url; // 需要 relayup_check_result_free；可空字符串
+    char *unavailable_reason; // 需要 relayup_check_result_free；available=0 时的原因
 } relayup_check_result;
 
 typedef void (*relayup_progress_fn)(uint64_t done, uint64_t total, void *user_data);
@@ -163,6 +166,11 @@ int32_t relayup_manager_check(relayup_manager *manager, const char *current_vers
 int32_t relayup_manager_download_and_stage(relayup_manager *manager,
                                            relayup_progress_fn progress, void *user_data,
                                            relayup_error *error);
+
+// 跳过指定 build：后续 check 不再提示该版本。version 可为空。
+// 成功后最近一次 check/stage 结果失效，需重新 check 才能再次下载。
+int32_t relayup_manager_skip(relayup_manager *manager, int32_t build, const char *version,
+                             relayup_error *error);
 
 // 使用最近一次 stage 的结果拉起更新器；成功后调用方必须尽快退出。
 int32_t relayup_manager_apply_and_relaunch(relayup_manager *manager, uint64_t *updater_pid,

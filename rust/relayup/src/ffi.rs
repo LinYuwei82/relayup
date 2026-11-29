@@ -86,6 +86,9 @@ pub(crate) struct RawCheckResult {
     pub(crate) channel: *mut c_char,
     pub(crate) rollout: i32,
     pub(crate) artifact_sha256: *mut c_char,
+    pub(crate) release_notes: *mut c_char,
+    pub(crate) release_notes_url: *mut c_char,
+    pub(crate) unavailable_reason: *mut c_char,
 }
 
 impl RawCheckResult {
@@ -97,6 +100,9 @@ impl RawCheckResult {
             channel: ptr::null_mut(),
             rollout: 0,
             artifact_sha256: ptr::null_mut(),
+            release_notes: ptr::null_mut(),
+            release_notes_url: ptr::null_mut(),
+            unavailable_reason: ptr::null_mut(),
         }
     }
 }
@@ -127,6 +133,12 @@ extern "C" {
         manager: *mut RawManager,
         progress: Option<unsafe extern "C" fn(u64, u64, *mut c_void)>,
         user_data: *mut c_void,
+        error: *mut RawError,
+    ) -> i32;
+    pub(crate) fn relayup_manager_skip(
+        manager: *mut RawManager,
+        build: i32,
+        version: *const c_char,
         error: *mut RawError,
     ) -> i32;
     pub(crate) fn relayup_manager_apply_and_relaunch(

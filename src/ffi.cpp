@@ -327,6 +327,9 @@ std::int32_t relayup_manager_check(relayup_manager *manager, const char *current
         out->channel = dup_cstr(result.info.channel);
         out->rollout = result.info.rollout;
         out->artifact_sha256 = dup_cstr(result.info.artifact.sha256);
+        out->release_notes = dup_cstr(result.info.release_notes);
+        out->release_notes_url = dup_cstr(result.info.release_notes_url);
+        out->unavailable_reason = dup_cstr(result.unavailable_reason);
         return RELAYUP_ERROR_NONE;
     } catch (const std::exception &ex) {
         return fail(error, relayup::ErrorCode::Internal,
@@ -383,6 +386,34 @@ std::int32_t relayup_manager_download_and_stage(relayup_manager *manager,
     } catch (...) {
         return fail(error, relayup::ErrorCode::Internal,
                     "download_and_stage 异常：未知异常", "ffi");
+    }
+}
+
+std::int32_t relayup_manager_skip(relayup_manager *manager, std::int32_t build,
+                                  const char *version, relayup_error *error)
+{
+    if (error)
+        *error = {};
+    if (!manager || !manager->updater) {
+        return fail(error, relayup::ErrorCode::Internal, "manager 为空", "ffi");
+    }
+
+    try {
+        const std::string version_text = copy_string(version);
+        auto skipped = manager->updater->skip(build, version_text);
+        if (!skipped)
+            return fail(error, skipped.error());
+
+        // 跳过会改变“是否可用”的判断，旧结果不能继续用于下载。
+        manager->last_check.reset();
+        manager->last_staged.reset();
+        manager->journal_path_utf8.clear();
+        return RELAYUP_ERROR_NONE;
+    } catch (const std::exception &ex) {
+        return fail(error, relayup::ErrorCode::Internal,
+                    std::string("skip 异常：") + ex.what(), "ffi");
+    } catch (...) {
+        return fail(error, relayup::ErrorCode::Internal, "skip 异常：未知异常", "ffi");
     }
 }
 
@@ -443,6 +474,9 @@ void relayup_check_result_free(relayup_check_result *result)
     std::free(result->version);
     std::free(result->channel);
     std::free(result->artifact_sha256);
+    std::free(result->release_notes);
+    std::free(result->release_notes_url);
+    std::free(result->unavailable_reason);
     *result = {};
 }
 
