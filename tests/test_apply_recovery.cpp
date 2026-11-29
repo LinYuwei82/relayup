@@ -3,6 +3,35 @@
 
 namespace relayup_tests {
 
+namespace {
+
+// 生产逻辑在业务进程仍存活时把回滚停在 rollback_pending，且不会强杀进程。
+// 测试需要等子进程退出后重试恢复入口，不能假设 apply_journal 返回时回滚已完成。
+bool settle_rollback(ApplyFixture &fixture, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto journal = relayup::read_journal(fixture.journal_path);
+        if (!journal.ok())
+            return false;
+        const auto &value = journal.value();
+        if (value.state == "rolled_back" || value.state == "committed")
+            return true;
+        if (value.state != "rollback_pending")
+            return false;
+        if (value.child_pid != 0 &&
+            relayup::process_matches(value.child_pid, value.child_start_id)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        relayup::apply_journal(value, fixture.journal_path, fixture.policy);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+
+} // namespace
+
 void test_resume_after_interruption()
 {
     const auto root = make_temp("http-resume-interrupt");
@@ -200,6 +229,7 @@ void test_apply_crash_recovery()
                                                 fixture.policy);
         clear_test_env("RELAYUP_FAKE_MODE");
         CHECK(!recovered.ok());
+        CHECK(settle_rollback(fixture, std::chrono::seconds(5)));
         CHECK(std::filesystem::exists(fixture.install / "old.txt"));
         auto journal = relayup::read_journal(fixture.journal_path);
         CHECK(journal.ok() && journal.value().state == "rolled_back");
@@ -258,6 +288,7 @@ void test_health_failure_matrix()
                                               fixture.policy);
         clear_test_env("RELAYUP_FAKE_MODE");
         CHECK(!applied.ok());
+        CHECK(settle_rollback(fixture, std::chrono::seconds(5)));
         CHECK(std::filesystem::exists(fixture.install / "old.txt"));
         auto journal = relayup::read_journal(fixture.journal_path);
         CHECK(journal.ok() && journal.value().state == "rolled_back");
@@ -283,6 +314,7 @@ void test_health_failure_matrix()
                                                     fixture.policy);
             CHECK(!recovered.ok());
         }
+        CHECK(settle_rollback(fixture, std::chrono::seconds(5)));
         CHECK(std::filesystem::exists(fixture.install / "old.txt"));
         auto journal = relayup::read_journal(fixture.journal_path);
         CHECK(journal.ok() && journal.value().state == "rolled_back");
