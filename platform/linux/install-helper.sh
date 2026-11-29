@@ -72,13 +72,15 @@ trap 'rm -f "$CONFIG_TMP"' EXIT
   printf '  "install_root": "%s",\n' "$(json_escape "$INSTALL_ROOT")"
   printf '  "service_name": "%s",\n' "$(json_escape "$SOCKET_PATH")"
   printf '  "public_keys": [%s],\n' "$KEY_JSON"
-  printf '  "require_signed_client": true,\n'
-  printf '  "require_platform_signature": false,\n'
+  # Linux 的调用方校验走 SO_PEERCRED + socket ACL，不使用代码签名身份。
+  printf '  "require_signed_client": false,\n'
   if [[ -n "$CLIENT_UID" ]]; then
     printf '  "relaunch_uid": %s,\n' "$CLIENT_UID"
-    printf '  "relaunch_gid": %s,\n' "$CLIENT_GID"
+    printf '  "relaunch_gid": %s\n' "$CLIENT_GID"
+  else
+    printf '  "relaunch_uid": 0,\n'
+    printf '  "relaunch_gid": 0\n'
   fi
-  printf '  "service_protocol": "unix-socket"\n'
   printf '}\n'
 } > "$CONFIG_TMP"
 
@@ -93,7 +95,8 @@ install -m 644 -o root -g root "$SCRIPT_DIR/relayup-helper.service" \
   "$UNIT_DIR/relayup-helper.service"
 
 systemctl daemon-reload
-systemctl enable --now relayup-helper.service
+systemctl enable relayup-helper.service
+systemctl restart relayup-helper.service
 systemctl is-active --quiet relayup-helper.service
 
 echo "已安装 relayup-helper.service"
