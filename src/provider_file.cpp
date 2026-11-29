@@ -201,6 +201,15 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
     bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
+    // Release Notes 支持 release_notes / notes 两种字段名，缺失时为空。
+    if (const json::Value *notes = root.find("release_notes"); notes) {
+        if (notes->is_string())
+            bundle.info.release_notes = notes->string;
+    } else if (const json::Value *notes = root.find("notes"); notes && notes->is_string()) {
+        bundle.info.release_notes = notes->string;
+    }
+    if (const json::Value *url = root.find("release_notes_url"); url && url->is_string())
+        bundle.info.release_notes_url = url->string;
     // rollout 支持数字或 {"percentage": n}，超出 0-100 时截断。
     bundle.info.rollout = 100;
     if (const json::Value *rollout = root.find("rollout")) {

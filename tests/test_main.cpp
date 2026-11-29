@@ -1,5 +1,6 @@
 #include "relayup/applier.h"
 #include "relayup/archive.h"
+#include "relayup/auto_check.h"
 #include "relayup/base64.h"
 #include "relayup/ffi.h"
 #include "relayup/http.h"
@@ -11,10 +12,12 @@
 #include "relayup/self_update.h"
 #include "relayup/sha256.h"
 #include "relayup/signer.h"
+#include "relayup/ui.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -904,6 +907,250 @@ void test_downgrade_protection()
         auto checked = manager->check("1.1.0", 20);
         CHECK(!checked.ok());
         CHECK(!checked.ok() && checked.error().code == relayup::ErrorCode::Internal);
+    }
+
+    remove_tree(root);
+}
+
+void test_release_notes()
+{
+    const std::string manifest =
+        R"({"version":"1.2.0","build":7,"signature":"sig",)"
+        R"("release_notes":"修复崩溃并提升启动速度",)"
+        R"("release_notes_url":"https://example.com/notes/1.2.0",)"
+        R"("artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})";
+    auto parsed = relayup::parse_manifest(manifest);
+    CHECK(parsed.ok());
+    CHECK(parsed.ok() && parsed.value().info.release_notes == "修复崩溃并提升启动速度");
+    CHECK(parsed.ok() && parsed.value().info.release_notes_url ==
+                              "https://example.com/notes/1.2.0");
+
+    // notes 是 release_notes 的别名。
+    const std::string alias =
+        R"({"version":"1.2.0","build":7,"signature":"sig","notes":"仅修复文本别名",)"
+        R"("artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})";
+    auto aliased = relayup::parse_manifest(alias);
+    CHECK(aliased.ok());
+    CHECK(aliased.ok() && aliased.value().info.release_notes == "仅修复文本别名");
+
+    relayup::UpdateInfo info;
+    info.version = "1.2.0";
+    info.build = 7;
+    info.release_notes = "修复崩溃";
+    info.release_notes_url = "https://example.com/notes";
+    const std::string summary = relayup::format_release_notes(info);
+    CHECK(summary.find("1.2.0") != std::string::npos);
+    CHECK(summary.find("修复崩溃") != std::string::npos);
+    CHECK(summary.find("https://example.com/notes") != std::string::npos);
+}
+
+void test_skip_version()
+{
+    const auto root = make_temp("skip-version");
+    const auto feed = root / "feed";
+    const auto work = root / "work";
+    const auto install = root / "install";
+    std::filesystem::create_directories(install);
+
+    auto write_manifest = [&](int build) {
+        write_text(feed / "manifest.json",
+                   R"({"version":"1.2.0","build":)" + std::to_string(build) +
+                       R"(,"signature":"test-signature","artifact":{)"
+                       R"("url":"payload","size":0,"sha256":")" +
+                       std::string(64, 'a') + R"(","signature":"test-signature"}})");
+    };
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto make_manager = [&] {
+        return std::make_unique<relayup::UpdateManager>(
+            options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
+    };
+
+    write_manifest(30);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+        CHECK(manager->skip(30, "1.2.0").ok());
+        CHECK(manager->state() == relayup::UpdateState::UpToDate);
+    }
+
+    // 跳过状态跨进程保留：同一 build 不再提示，且防降级基线仍是 30。
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+        CHECK(manager->state() == relayup::UpdateState::UpToDate);
+    }
+    CHECK(read_text(work / "update-state.json").find("skipped_build") != std::string::npos);
+
+    // 更高的 build 不受跳过影响。
+    write_manifest(31);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+    }
+
+    // 跳过后仍拒绝重放低于已见最高 build 的版本。
+    write_manifest(25);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.1.0", 20);
+        CHECK(!checked.ok());
+        CHECK(!checked.ok() && checked.error().code == relayup::ErrorCode::DowngradeRejected);
+    }
+
+    // 非法 build：fail closed，状态回到 Failed。
+    {
+        auto manager = make_manager();
+        auto skipped = manager->skip(0);
+        CHECK(!skipped.ok());
+        CHECK(!skipped.ok() && skipped.error().code == relayup::ErrorCode::InvalidManifest);
+    }
+
+    remove_tree(root);
+}
+
+void test_auto_check()
+{
+    std::atomic<int> calls{0};
+    relayup::AutoCheckOptions options;
+    options.interval = std::chrono::milliseconds{20};
+    options.jitter = std::chrono::milliseconds{0};
+    options.check_on_start = true;
+
+    relayup::AutoCheckScheduler scheduler(options, [&] { calls.fetch_add(1); });
+    scheduler.start();
+    CHECK(scheduler.running());
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (calls.load() < 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    CHECK(calls.load() >= 2);
+
+    scheduler.stop();
+    CHECK(!scheduler.running());
+    const int after_stop = calls.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds{60});
+    CHECK(calls.load() == after_stop);
+
+    // trigger 立即检查，不等待完整周期。
+    std::atomic<int> triggered{0};
+    options.interval = std::chrono::seconds{30};
+    options.check_on_start = false;
+    relayup::AutoCheckScheduler manual(options, [&] { triggered.fetch_add(1); });
+    manual.start();
+    manual.trigger();
+    const auto trigger_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (triggered.load() < 1 && std::chrono::steady_clock::now() < trigger_deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    CHECK(triggered.load() >= 1);
+    manual.stop();
+}
+
+void test_update_flow()
+{
+    const auto root = make_temp("update-flow");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    const auto work = root / "work";
+    write_text(payload / "new.txt", "new");
+    std::filesystem::create_directories(install);
+    write_text(install / "old.txt", "old");
+
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    if (!tree_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string manifest =
+        R"({"version":"1.1.0","build":2,"signature":"test-signature",)"
+        R"("release_notes":"修复崩溃",)"
+        R"("artifact":{"url":"payload","size":0,"sha256":")" +
+        tree_hash.value() + R"(","signature":"test-signature"}})";
+    write_text(feed / "manifest.json", manifest);
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto make_manager = [&] {
+        return std::make_unique<relayup::UpdateManager>(
+            options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
+    };
+    auto prompt_with = [](relayup::UpdatePromptChoice choice) {
+        return [choice](const relayup::CheckResult &checked) {
+            CHECK(checked.info.release_notes == "修复崩溃");
+            return choice;
+        };
+    };
+
+    // 稍后：保持 Available，不持久化跳过。
+    {
+        auto manager = make_manager();
+        auto flow = relayup::run_update_flow(*manager, "1.0.0", 1,
+                                             prompt_with(relayup::UpdatePromptChoice::Later));
+        CHECK(flow.ok());
+        CHECK(flow.ok() && flow.value().outcome == relayup::UpdateFlowOutcome::Deferred);
+        CHECK(flow.ok() && !flow.value().staged.has_value());
+        CHECK(manager->state() == relayup::UpdateState::Available);
+    }
+
+    // 安装：完成下载/校验，产物落到 staging。
+    {
+        auto manager = make_manager();
+        auto flow = relayup::run_update_flow(*manager, "1.0.0", 1,
+                                             prompt_with(relayup::UpdatePromptChoice::Install));
+        CHECK(flow.ok());
+        CHECK(flow.ok() && flow.value().outcome == relayup::UpdateFlowOutcome::Staged);
+        CHECK(flow.ok() && flow.value().staged.has_value());
+        if (flow.ok() && flow.value().staged)
+            CHECK(std::filesystem::exists(flow.value().staged->payload / "new.txt"));
+    }
+
+    // 跳过：持久化 skipped_build，流程进入 UpToDate。
+    {
+        auto manager = make_manager();
+        auto flow = relayup::run_update_flow(*manager, "1.0.0", 1,
+                                             prompt_with(relayup::UpdatePromptChoice::Skip));
+        CHECK(flow.ok());
+        CHECK(flow.ok() && flow.value().outcome == relayup::UpdateFlowOutcome::Skipped);
+        CHECK(manager->state() == relayup::UpdateState::UpToDate);
+    }
+
+    // 再次检查：跳过的 build 不再弹窗。
+    {
+        auto manager = make_manager();
+        bool prompted = false;
+        auto flow = relayup::run_update_flow(
+            *manager, "1.0.0", 1,
+            [&](const relayup::CheckResult &) {
+                prompted = true;
+                return relayup::UpdatePromptChoice::Install;
+            });
+        CHECK(flow.ok());
+        CHECK(flow.ok() && flow.value().outcome == relayup::UpdateFlowOutcome::UpToDate);
+        CHECK(!prompted);
     }
 
     remove_tree(root);
@@ -2482,6 +2729,10 @@ int main()
         test_ed25519_signing();
         test_manifest_detached_signature();
         test_downgrade_protection();
+        test_release_notes();
+        test_skip_version();
+        test_auto_check();
+        test_update_flow();
         test_self_update_ed25519();
         test_apply_install_root_guard();
         test_apply_committed_idempotent();

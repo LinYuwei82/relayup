@@ -89,10 +89,13 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
     return args;
 }
 
-// 防降级状态：记录已见过的最高 build。文件放在 work_root 下，跨进程保留。
+// 防降级状态：记录已见过的最高 build，以及用户主动跳过的 build。
+// 文件放在 work_root 下，跨进程保留。
 struct DowngradeState {
     int highest_build = 0;
     std::string highest_version;
+    int skipped_build = 0;
+    std::string skipped_version;
 };
 
 std::filesystem::path state_file_path(const UpdateOptions &options)
@@ -135,11 +138,16 @@ Result<DowngradeState> read_downgrade_state(const std::filesystem::path &path)
         root.find("highest_build") ? static_cast<int>(root.find("highest_build")->as_u64(0)) : 0;
     state.highest_version =
         root.find("highest_version") ? root.find("highest_version")->as_string() : "";
+    state.skipped_build =
+        root.find("skipped_build") ? static_cast<int>(root.find("skipped_build")->as_u64(0)) : 0;
+    state.skipped_version =
+        root.find("skipped_version") ? root.find("skipped_version")->as_string() : "";
     return state;
 }
 
 Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
-                                   std::string_view version)
+                                   std::string_view version, int skipped_build = 0,
+                                   std::string_view skipped_version = {})
 {
     std::error_code ec;
     if (!path.parent_path().empty())
@@ -151,6 +159,10 @@ Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
     json::Value root = json::Value::make_object();
     root.set("highest_build", json::Value::make_number(build));
     root.set("highest_version", json::Value::make_string(std::string(version)));
+    if (skipped_build > 0) {
+        root.set("skipped_build", json::Value::make_number(skipped_build));
+        root.set("skipped_version", json::Value::make_string(std::string(skipped_version)));
+    }
 
     const std::filesystem::path temp = path.string() + ".tmp";
     {
@@ -441,16 +453,18 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
     }
 
     if (result.info.build > state.value().highest_build) {
-        auto saved =
-            write_downgrade_state(state_path, result.info.build, result.info.version);
+        auto saved = write_downgrade_state(state_path, result.info.build, result.info.version,
+                                           state.value().skipped_build,
+                                           state.value().skipped_version);
         if (!saved) {
             finish(UpdateState::Failed);
             return saved.error();
         }
     } else if (state.value().highest_build < current_build) {
         // 首次运行或状态丢失：用当前版本建立基线，避免之后被回放到旧 build。
-        auto saved =
-            write_downgrade_state(state_path, current_build, current_version);
+        auto saved = write_downgrade_state(state_path, current_build, current_version,
+                                           state.value().skipped_build,
+                                           state.value().skipped_version);
         if (!saved) {
             finish(UpdateState::Failed);
             return saved.error();
@@ -473,8 +487,45 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
             result.available = false;
     }
 
+    // 用户主动跳过的是“这一个 build”；清单出现更高 build 时照常提示。
+    if (result.available && state.value().skipped_build > 0 &&
+        result.info.build == state.value().skipped_build)
+        result.available = false;
+
     finish(result.available ? UpdateState::Available : UpdateState::UpToDate);
     return result;
+}
+
+Result<void> UpdateManager::skip(int build, std::string_view version)
+{
+    auto begun = begin(UpdateState::UpToDate,
+                       {UpdateState::Idle, UpdateState::UpToDate, UpdateState::Available,
+                        UpdateState::Failed, UpdateState::Cancelled},
+                       "skip");
+    if (!begun)
+        return begun.error();
+
+    if (build <= 0) {
+        finish(UpdateState::Failed);
+        return make_error(ErrorCode::InvalidManifest, "跳过版本 build 必须为正整数", "skip");
+    }
+
+    const std::filesystem::path state_path = state_file_path(options_);
+    auto state = read_downgrade_state(state_path);
+    if (!state) {
+        finish(UpdateState::Failed);
+        return state.error();
+    }
+
+    auto saved = write_downgrade_state(state_path, state.value().highest_build,
+                                       state.value().highest_version, build, version);
+    if (!saved) {
+        finish(UpdateState::Failed);
+        return saved.error();
+    }
+
+    finish(UpdateState::UpToDate);
+    return {};
 }
 
 Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,

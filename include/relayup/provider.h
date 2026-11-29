@@ -61,6 +61,9 @@ struct UpdaterInfo {
 struct UpdateInfo {
     std::string version;
     int build = 0;
+    // 更新说明：纯文本/HTML 片段，以及可选的详情页链接。
+    std::string release_notes;
+    std::string release_notes_url;
     // 渠道（如 stable/beta）；为空表示对所有渠道可见。
     std::string channel;
     // 灰度百分比 0-100；100 表示全量。按 device_id + version + build 稳定分桶。

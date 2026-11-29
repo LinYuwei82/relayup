@@ -104,6 +104,10 @@ public:
     Result<CheckResult> check(std::string_view current_version, int current_build,
                               std::stop_token token = {});
 
+    // 跳过指定 build：跨进程持久化，之后 check() 遇到同一 build 返回 UpToDate；
+    // 更高 build 仍然可见。防降级基线不受影响。
+    Result<void> skip(int build, std::string_view version = {});
+
     Result<StagedUpdate> download_and_stage(const UpdateInfo &info,
                                             std::stop_token token = {},
                                             const ProgressCallback &progress = {});
