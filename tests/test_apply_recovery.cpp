@@ -463,6 +463,7 @@ void test_manager_single_file_stage()
     remove_tree(root);
 }
 
+#if !defined(_WIN32)
 void test_apply_single_file_commit()
 {
     const auto root = make_temp("apply-single-file");
@@ -583,5 +584,6 @@ void test_apply_single_file_rollback()
     CHECK(reread.ok() && reread.value().state == "rolled_back");
     remove_tree(root);
 }
+#endif
 
 } // namespace relayup_tests

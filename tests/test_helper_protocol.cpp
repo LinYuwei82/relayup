@@ -15,9 +15,13 @@ void test_helper_protocol()
     if (!keypair.ok())
         return;
     const std::string public_key = keypair.value().public_key_base64();
+    const auto app_root =
+        (std::filesystem::temp_directory_path() / "MyApp.app").string();
+    const auto journal_path =
+        (std::filesystem::temp_directory_path() / "work" / "journal.json").string();
 
     relayup::HelperConfig config;
-    config.install_root = "/Applications/MyApp.app";
+    config.install_root = app_root;
     config.manifest_public_keys = {public_key};
     config.client_identifier = "com.example.myapp";
     config.client_team_id = "ABCDE12345";
@@ -79,18 +83,16 @@ void test_helper_protocol()
     CHECK(!relayup::parse_helper_config(R"({"install_root":"/Applications/MyApp.app"})").ok());
 
     // 请求 / 回复协议。
-    const std::string request_json =
-        R"({"relayup":1,"action":"apply","journal":"/tmp/work/journal.json"})";
+    const std::string request_json = relayup::helper_request_json(journal_path);
     auto request = relayup::parse_helper_request(request_json);
     CHECK(request.ok());
     if (request.ok())
-        CHECK(request.value().journal_path == "/tmp/work/journal.json");
+        CHECK(request.value().journal_path == std::filesystem::path(journal_path));
 
-    auto roundtrip =
-        relayup::parse_helper_request(relayup::helper_request_json("/tmp/work/journal.json"));
+    auto roundtrip = relayup::parse_helper_request(relayup::helper_request_json(journal_path));
     CHECK(roundtrip.ok());
     if (roundtrip.ok())
-        CHECK(roundtrip.value().journal_path == "/tmp/work/journal.json");
+        CHECK(roundtrip.value().journal_path == std::filesystem::path(journal_path));
 
     CHECK(!relayup::parse_helper_request("not json").ok());
     CHECK(!relayup::parse_helper_request(R"({"action":"apply","journal":"/tmp/j"})").ok());
@@ -126,7 +128,7 @@ void test_helper_protocol()
 
     // journal 边界：安装根、启动路径、签名绑定。
     relayup::Journal journal;
-    journal.install_root = "/Applications/MyApp.app";
+    journal.install_root = app_root;
     journal.relaunch_exe = "Contents/MacOS/MyApp";
     journal.manifest_raw = R"({"version":"1.1.0","build":2})";
     journal.manifest_signature = "signature";
