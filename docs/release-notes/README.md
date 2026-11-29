@@ -9,6 +9,11 @@
 
 GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，否则两端内容会不一致。
 
+## 发布门禁
+
+macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订后才能作为发行资产。
+`--unsigned` 自测包（文件名带 `-UNSIGNED`、无 dmg、无发布校验和）不得上传，也不得写进本目录「产物」列表。
+
 ## 写法
 
 - 第一行标题固定为 `# relayup vX.Y.Z`，第二行写发布日期（`YYYY-MM-DD`）。

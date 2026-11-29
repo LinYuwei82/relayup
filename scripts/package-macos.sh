@@ -2,6 +2,8 @@
 # macOS 打包：Release 构建 → Developer ID 逐二进制签名 → tar.gz + dmg
 # → notarytool 公证 → stapler 装订 → SHA256。
 #
+# 发布硬门禁：对外产物必须签名并公证；--unsigned 仅供本机自测，
+# 文件名带 -UNSIGNED，不生成 dmg 与发布用校验和，不得放入 dist。
 # 公证凭据只从 Keychain profile 读取，不写入仓库、脚本或日志。
 # 默认 profile 为 notary-shared（可用 RELAYUP_NOTARY_PROFILE 覆盖）；
 # 首次配置：
@@ -13,16 +15,18 @@ usage() {
   cat <<'EOF'
 用法: scripts/package-macos.sh [选项]
 
+发布必须签名并公证；缺失凭据或工具会直接失败，没有降级路径。
+
 选项:
-  --unsigned         跳过签名与公证（仅本地自测；产物不可直接分发）
+  --unsigned         仅本机自测：产物名带 -UNSIGNED，不生成 dmg/发布校验和，不可发布
   --no-build         复用已有 build-release，不重新构建
-  --output DIR       产物目录（默认 dist）
+  --output DIR       产物目录（默认 dist；--unsigned 时必须显式指定且不能是 dist）
   --profile NAME     notarytool Keychain profile（默认 $RELAYUP_NOTARY_PROFILE 或 notary-shared）
   --identity NAME    codesign 标识（默认自动选择 Developer ID Application）
   --keep-stage       保留临时打包目录，便于排查
   -h, --help         显示帮助
 
-产物:
+产物（签名+公证）:
   <output>/relayup-<版本>-macos-<架构>.tar.gz
   <output>/relayup-<版本>-macos-<架构>.dmg
   <output>/SHA256SUMS-macos.txt
@@ -66,6 +70,13 @@ case "$OUTPUT" in
   *) OUT_DIR="$ROOT/$OUTPUT" ;;
 esac
 
+if [ "$UNSIGNED" = 1 ]; then
+  case "$OUTPUT" in
+    dist|./dist|"$ROOT/dist")
+      die "--unsigned 仅用于本机自测，不能写入发布目录 dist；请显式指定 --output（如 /tmp/relayup-selftest）" ;;
+  esac
+fi
+
 BINARIES=(relayup_app relayup_boot relayup_demo relayup_sign relayup_delta relayup_integration relayup_helper)
 
 echo "==> relayup ${VERSION} / macOS ${ARCH}"
@@ -74,6 +85,8 @@ if [ "$UNSIGNED" = 0 ]; then
   command -v codesign >/dev/null || die "缺少 codesign"
   command -v xcrun >/dev/null || die "缺少 xcrun"
   command -v hdiutil >/dev/null || die "缺少 hdiutil"
+  xcrun --find stapler >/dev/null 2>&1 || die "缺少 xcrun stapler"
+  command -v spctl >/dev/null 2>&1 || [ -x /usr/sbin/spctl ] || die "缺少 spctl"
 
   if [ -z "$IDENTITY" ]; then
     IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
@@ -89,7 +102,7 @@ if [ "$UNSIGNED" = 0 ]; then
   xcrun notarytool store-credentials $PROFILE --apple-id <AppleID> --team-id <TEAMID> --password <App专用密码>"
   echo "    公证: profile $PROFILE"
 else
-  echo "    警告: --unsigned，跳过签名与公证，产物不可直接分发"
+  echo "    警告: --unsigned 仅生成本机自测包（文件名带 -UNSIGNED，不生成 dmg/校验和），禁止发布" >&2
 fi
 
 if [ "$NO_BUILD" = 0 ]; then
@@ -143,38 +156,46 @@ if [ "$UNSIGNED" = 0 ]; then
   done
 fi
 
+if [ "$UNSIGNED" = 1 ]; then
+  SELF_TEST_NAME="${STAGE_NAME}-UNSIGNED"
+  echo "==> 生成自测 tar.gz（不可发布）"
+  tar -C "$WORK" -czf "$OUT_DIR/${SELF_TEST_NAME}.tar.gz" "$STAGE_NAME"
+  cat > "$OUT_DIR/UNSIGNED-BUILD.txt" <<EOF
+relayup $VERSION macOS $ARCH 本机自测包
+本产物未签名、未公证、未装订，禁止上传为发行资产，也不得放入 dist。
+EOF
+  echo
+  echo "完成（本机自测，不可发布）:"
+  ls -lh "$OUT_DIR/${SELF_TEST_NAME}.tar.gz" "$OUT_DIR/UNSIGNED-BUILD.txt"
+  exit 0
+fi
+
 echo "==> 生成 tar.gz 与 dmg"
 tar -C "$WORK" -czf "$OUT_DIR/$STAGE_NAME.tar.gz" "$STAGE_NAME"
 hdiutil create -volname "relayup $VERSION" -srcfolder "$STAGE" \
   -ov -format UDZO "$OUT_DIR/$STAGE_NAME.dmg" >/dev/null
 
-if [ "$UNSIGNED" = 0 ]; then
-  echo "==> 签名 dmg"
-  codesign --force --timestamp --sign "$IDENTITY" "$OUT_DIR/$STAGE_NAME.dmg"
-  codesign --verify --verbose=2 "$OUT_DIR/$STAGE_NAME.dmg"
+echo "==> 签名 dmg"
+codesign --force --timestamp --sign "$IDENTITY" "$OUT_DIR/$STAGE_NAME.dmg"
+codesign --verify --verbose=2 "$OUT_DIR/$STAGE_NAME.dmg"
 
-  NOTARY_LOG="$OUT_DIR/notarize-${VERSION}.log"
-  echo "==> 公证 dmg（notarytool --wait）"
-  if ! xcrun notarytool submit "$OUT_DIR/$STAGE_NAME.dmg" \
-      --keychain-profile "$PROFILE" --wait >"$NOTARY_LOG" 2>&1; then
-    cat "$NOTARY_LOG" >&2
-    die "公证失败；用 xcrun notarytool log <submission-id> --keychain-profile $PROFILE 查看原因"
-  fi
-  if ! grep -q "status: Accepted" "$NOTARY_LOG"; then
-    cat "$NOTARY_LOG" >&2
-    die "公证未通过（日志 ${NOTARY_LOG}）"
-  fi
-
-  echo "==> 装订并校验"
-  xcrun stapler staple "$OUT_DIR/$STAGE_NAME.dmg"
-  xcrun stapler validate "$OUT_DIR/$STAGE_NAME.dmg"
-  if spctl --assess --type open --context context:primary-signature -v \
-      "$OUT_DIR/$STAGE_NAME.dmg" >/dev/null 2>&1; then
-    echo "    spctl: 通过"
-  else
-    echo "    警告: spctl 评估未通过，请人工复核" >&2
-  fi
+NOTARY_LOG="$OUT_DIR/notarize-${VERSION}.log"
+echo "==> 公证 dmg（notarytool --wait）"
+if ! xcrun notarytool submit "$OUT_DIR/$STAGE_NAME.dmg" \
+    --keychain-profile "$PROFILE" --wait >"$NOTARY_LOG" 2>&1; then
+  cat "$NOTARY_LOG" >&2
+  die "公证失败；用 xcrun notarytool log <submission-id> --keychain-profile $PROFILE 查看原因"
 fi
+if ! grep -q "status: Accepted" "$NOTARY_LOG"; then
+  cat "$NOTARY_LOG" >&2
+  die "公证未通过（日志 ${NOTARY_LOG}）"
+fi
+
+echo "==> 装订并校验"
+xcrun stapler staple "$OUT_DIR/$STAGE_NAME.dmg"
+xcrun stapler validate "$OUT_DIR/$STAGE_NAME.dmg"
+spctl --assess --type open --context context:primary-signature -v \
+  "$OUT_DIR/$STAGE_NAME.dmg" || die "spctl 评估未通过，产物不可发布"
 
 echo "==> 生成校验和"
 (

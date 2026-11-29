@@ -827,7 +827,11 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
   `SOURCE.txt` 记录对应 commit、源码包文件名和 SHA-256；各平台另有独立 SHA256SUMS。
 - 推送 tag 时自动创建/更新 GitHub Release（包含源码包）；手动运行只上传同组 Actions artifacts，不执行 crates.io 发布。
 
-默认**不签名**：未配置证书时日志会明确提示“产出未签名二进制”。
+**发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
+缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，CI 的 macOS 打包 job 与
+`scripts/preflight-release.sh` 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
+本机自测只能用 `scripts/package-macos.sh --unsigned`：产物名带 `-UNSIGNED`，不生成 dmg 与发布校验和，
+且禁止写入 `dist` 或上传为发行资产。
 
 #### macOS：签名与公证
 
@@ -840,12 +844,15 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
 | `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
 | `MACOS_NOTARY_PASSWORD` | App 专用密码（在 appleid.apple.com 生成） |
 
-流水线行为：
+流水线行为（发布必需，缺任一步即失败）：
 
 1. `codesign --options runtime --timestamp` 签 7 个可执行文件（含 boot/helper）并 `--verify`；
 2. 生成 `relayup-<version>-macos-<arch>.dmg`；
 3. `notarytool submit --wait` 提交 DMG，成功后 `stapler staple` 装订；
 4. 最后统一生成 SHA256。
+
+本机发布流程：先运行 `scripts/preflight-release.sh`（版本/tag/双远端，以及证书、notary profile 与工具检查），
+再用 `scripts/package-macos.sh` 打包；默认使用 Keychain profile `notary-shared`，可用 `RELAYUP_NOTARY_PROFILE` 覆盖。
 
 从零接入：
 
