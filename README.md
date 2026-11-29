@@ -7,7 +7,8 @@
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
 > 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。
-> 已支持多 CDN 故障转移、渠道/灰度、文件级增量、macOS codesign 与 Windows Authenticode 校验。
+> 已支持多 CDN 故障转移、渠道/灰度、文件级与二进制增量、自动检查/跳过版本/Release Notes、
+> 最低系统版本与架构过滤、macOS codesign 与 Windows Authenticode 校验，以及沙盒/提权边界。
 
 ---
 
@@ -23,8 +24,9 @@
 
 **非目标（留给后续版本）**
 
-- Linux、安装器 UI / 提权、密钥轮换与多公钥兼容。
-- 二进制级差分（当前增量是文件级替换/删除/新增，不做 bsdiff 之类的二进制 patch）。
+- Linux、完整安装器 UI、密钥轮换与多公钥兼容。
+- 真正的 XPC/Mach 服务与 Windows 提权安装器：本项目提供隔离边界、`--xpc-helper` 校验与权限探测，
+  Mach service / LaunchDaemon / UAC manifest 由宿主应用按平台接入。
 
 ---
 
@@ -50,9 +52,14 @@ include/relayup/
   journal.h           主程序 ↔ 更新器的交接文件
   verifier.h          Ed25519 / 拒绝验签实现
   signer.h            Ed25519 密钥生成与签名
-  provider.h          UpdateProvider / FileSystemProvider / 增量清单
+  provider.h          UpdateProvider / FileSystemProvider / 增量清单（多基线）
   http.h              HttpTransport / HttpProvider / TlsPolicy
   archive.h           zip/tar 解包与路径校验
+  binary_delta.h      RLDP1 二进制补丁生成与应用
+  platform_info.h     运行时系统版本/架构与最低版本过滤
+  isolation.h         沙盒/提权检测与 XPC 助手边界
+  auto_check.h        后台定时检查（interval / jitter / trigger）
+  ui.h                最小更新流程：check → 询问 → 安装/跳过/稍后
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚/崩溃恢复
@@ -68,10 +75,12 @@ app/
   demo_main.cpp       主程序示例：check → stage → handoff
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
+  delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 tests/
   test_main.cpp       SHA、JSON、journal、版本比较、锁、提交、回滚、崩溃恢复、
                       Ed25519、detached 签名、自更新、HTTP 续传、TLS、多 CDN、
-                      渠道/灰度、增量、平台签名、journal 绑定、C ABI
+                      渠道/灰度、文件级与二进制增量、平台签名/过滤、隔离边界、
+                      journal 绑定、C ABI
 rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
 .github/workflows/
   ci.yml              macOS + Windows 构建与 ctest
@@ -123,6 +132,7 @@ options.device_id = "";                  // 留空时自动生成并持久化到
 options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定，并传给更新器复核
 options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode
 options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
+options.require_signing_identity = true;   // 新包签名身份必须与旧版本一致（TeamID/证书指纹）
 
 // 公钥编译进客户端，绝不从清单动态获取
 auto key = relayup::Ed25519Verifier::from_base64(kPublicKeyBase64);
@@ -156,8 +166,19 @@ if (checked && checked.value().available) {
   清单 build 低于“已见最高 build”（取状态与当前 build 的较大值）时返回 `DowngradeRejected`。
 - 渠道/灰度：清单 `channel` 与 `UpdateOptions::channel` 不匹配时视为 `UpToDate`；
   `rollout`（0-100，或 `{"percentage": n}`）按 `sha256(device_id|version|build)` 稳定分桶，未命中同样返回 `UpToDate`。
-- 增量：清单 `artifact.delta` 声明 `base_build`、`files`、`deletes`，仅当 `base_build` 等于本次 `check()` 的当前 build 时走增量；
-  否则回退全量 `artifact.url`。增量结果仍要匹配 `artifact.sha256`（目标目录树哈希）。
+- 增量：清单 `artifact.delta` 或 `artifact.deltas`（多基线数组）声明 `base_build`、`files`、`deletes`；
+  按当前 build 精确选择基线，没有匹配时回退全量 `artifact.url`。增量结果仍要匹配 `artifact.sha256`（目标目录树哈希）。
+  `files` 条目支持两种模式：完整文件替换，或带 `base_sha256`/`result_sha256` 的 RLDP1 二进制补丁。
+- Release Notes：清单 `release_notes`（别名 `notes`）与 `release_notes_url` 会进入 `UpdateInfo`，
+  `format_release_notes` 可生成纯文本摘要。
+- 跳过版本：`manager.skip(build)` 把 build 持久化到状态文件；之后同一 build 返回 `UpToDate`，更高 build 仍可下发。
+- 自动检查：`AutoCheckScheduler` 按 `interval ± jitter` 在后台触发回调，支持 `check_on_start` 与手动 `trigger()`。
+- 最小 UI：`run_update_flow(manager, version, build, prompt)` 串起 check → 询问 → 安装/跳过/稍后；
+  `console_update_prompt` 是可直接运行的控制台实现。
+- 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
+  （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。
+- 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
+  `validate_helper_request` + `--xpc-helper` 供特权助手校验 journal 的安装根与启动路径。
 - 平台签名：`require_platform_signature` 写入 journal，更新器在 payload → install_root 之后、重启之前校验；失败自动回滚。
 - journal 签名绑定：`manifest_public_key` 非空时，主程序把 `check()` 验过的清单**原始字节 + 签名**写入 journal；
   更新器用受信的 `--public-key` 重新验签，并核对版本、build 与产物哈希。缺公钥或验签失败直接拒绝执行。
@@ -322,6 +343,13 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 - 渠道/灰度：清单 `channel` 不匹配或稳定分桶未命中 `rollout` 时不下发；分桶只依赖 `device_id/version/build`，同一设备结果稳定。
 - 多 CDN：清单地址与产物地址都可配置备用源；换源后仍然必须通过清单签名、产物哈希与目录树哈希，降级为一个更弱的信任是不允许的。
 - 文件级增量：`delta.files` 中的每个文件都要通过 SHA-256 校验，删除路径必须是安全相对路径；合并后的目录树哈希必须等于清单 `artifact.sha256`。
+- 二进制增量：RLDP1 补丁应用前要求旧文件哈希等于 `base_sha256`，应用后要求结果哈希/大小等于 `result_sha256`/`result_size`；
+  补丁文件本身也要通过 SHA-256 校验，最终目录树哈希仍然兜底。
+- 平台过滤：不满足 `minimum_os` / `architectures` 的清单不会下发；版本比较按点分数字，架构名做 `amd64→x86_64` 等归一化。
+- 签名身份一致性：开启 `require_signing_identity` 后，更新器比较新旧包的 macOS Identifier/TeamIdentifier
+  或 Windows 证书指纹；ad-hoc 状态不一致、TeamID 缺失或指纹不同都会回滚。
+- 隔离边界：`apply_and_relaunch` 在安装目录不可写且非提权进程时提前返回 `PermissionDenied`；
+  沙盒进程直接写入返回 `Unsupported`。`--xpc-helper` 模式要求签名清单绑定，并校验 relaunch/health 路径不越出安装根。
 - 平台签名：开启后更新器在替换安装目录后、重启前执行 `codesign --verify --deep --strict`（可选 `spctl --assess`）
   或 WinVerifyTrust；失败会回滚旧版本，而不是启动未签名程序。
 - journal 签名绑定：更新器不信任 journal 里的版本/哈希，必须与受信公钥验过的清单一致；
@@ -332,7 +360,7 @@ bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，�
 1. 密钥轮换与多公钥兼容（当前只支持单一内置公钥）。
 2. journal 绑定只覆盖清单可证明的字段；install_root/relaunch_exe 等本地路径依赖更新器白名单与权限隔离，若威胁模型包含同权限本地攻击者，仍需特权分离。
 3. 解包时防 zip slip、绝对路径、逃逸符号链接、解压炸弹。
-4. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit。
+4. 最小权限：优先用户级安装；系统级安装走服务 / Authorization Services / polkit；真正的 XPC/Mach 服务与 UAC 提权安装器需宿主接入。
 5. 日志不打印令牌、URL 中的签名参数等敏感信息。
 
 ---
@@ -346,10 +374,12 @@ ctest --test-dir build --output-on-failure
 ```
 
 单测覆盖：SHA-256 已知向量、目录树哈希稳定性、JSON 解析/回写、journal 往返、
-版本比较、防降级保护、渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换提交、
+版本比较、防降级保护、跳过版本持久化、Release Notes 解析、自动检查调度、
+渠道/灰度分桶与 device-id 持久化、单实例锁、目录替换提交、
 健康检查失败回滚、崩溃恢复（applying/applied/committed）、备份清理策略、Ed25519 验签与签名、
 detached 清单签名、更新器自更新验签、HTTP 清单解析、多 CDN 故障转移、附加请求头、
-206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级增量与回退、
+206 分块续传、416 重置、哈希不匹配、TLS 策略与网络重试、文件级与二进制增量、多基线选择、
+平台过滤（最低系统版本/架构）、沙盒/提权探测与助手边界、
 journal 签名绑定（缺公钥/篡改清单/篡改版本或哈希/错误公钥）、平台签名与签名失败回滚、
 C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
 
@@ -380,6 +410,10 @@ C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
   "build": 31,
   "channel": "stable",
   "rollout": 100,
+  "minimum_os": "12.0",
+  "architectures": ["arm64", "x86_64"],
+  "release_notes": "修复崩溃并提升启动速度",
+  "release_notes_url": "https://example.com/notes/1.1.0",
   "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
@@ -401,18 +435,40 @@ C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
     "url": "payload",
     "size": 0,
     "sha256": "<目标目录树哈希>",
-    "delta": {
-      "base_build": 31,
-      "files": [
-        {"path": "Contents/MacOS/MyApp", "url": "delta/MyApp", "size": 123456, "sha256": "<文件哈希>"}
-      ],
-      "deletes": ["Contents/Resources/old.txt"]
-    }
+    "deltas": [
+      {
+        "base_build": 31,
+        "files": [
+          {"path": "Contents/MacOS/MyApp", "url": "delta/MyApp", "size": 123456, "sha256": "<文件哈希>"},
+          {"path": "Contents/MacOS/MyLib",
+           "url": "delta/MyLib.rdp", "size": 20480, "sha256": "<补丁哈希>",
+           "base_sha256": "<旧文件哈希>", "result_sha256": "<新文件哈希>", "result_size": 65536}
+        ],
+        "deletes": ["Contents/Resources/old.txt"]
+      },
+      {
+        "base_build": 30,
+        "files": [
+          {"path": "Contents/MacOS/MyApp", "url": "delta/from30/MyApp", "size": 123456, "sha256": "<文件哈希>"}
+        ]
+      }
+    ]
   }
 }
 ```
 
 `base_build` 与本次 `check()` 的当前 build 不一致、或旧安装目录不存在时，会回退到全量 `url`。
+同一清单可放多个基线；`base_build` 重复会在解析阶段被拒绝。
+
+生成二进制补丁（stdout 是可直接拼进清单的 JSON 元数据）：
+
+```bash
+./build/relayup_delta --old old/MyLib --new new/MyLib --output feed/delta/MyLib.rdp
+# {"base_sha256":"...","result_sha256":"...","patch_sha256":"...","patch_size":20480,...}
+```
+
+发布时把 `patch_sha256`/`patch_size` 填到 `sha256`/`size`，`result_sha256`/`result_size` 照抄，
+`base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时整个增量更新失败，不会产生半成品。
 
 ### 本地文件源 demo
 
@@ -511,6 +567,9 @@ feed/
 - 更新器用 `/MT`（Windows）或静态链接，减少目标机缺运行库的失败。
 - `staging_root` 和 `install_root` 必须在同一文件系统，否则 `rename` 会失败。
 - 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
+- 系统级安装目录（macOS `/Applications`、Windows `Program Files`）通常不可写：
+  `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制（LaunchDaemon/XPC、UAC）
+  或改用用户级安装。特权助手可用 `--xpc-helper`，它只接受带签名清单绑定的 journal 和预配置安装根。
 
 ---
 
@@ -536,7 +595,10 @@ feed/
 - **Windows 真机回归的剩余项**：已完成 MSVC 编译、全量单测、WinHTTP 本机下载 smoke、独立更新器的真实替换/健康检查端到端流程，以及更新器自更新验签单测；Authenticode 模块已接线并用未签名文件覆盖失败回滚，真实签名的发布 exe 仍需在签名流水线中验证。尚未覆盖安装目录权限、杀毒软件锁文件与自更新跨进程真实交接。
 - **没有 zip 解包**：骨架用目录产物；接 zip 时必须补路径穿越/符号链接/炸弹防护。
 - **没有真实健康检查协议**：目前只等文件；生产建议新程序启动后写 `ready` 或通过管道握手。
-- **没有后台线程**：`UpdateManager` 是同步 API；接入异步下载时按 `shutdown()` 屏障实现。
+- **二进制补丁在内存中处理**：`create_binary_patch`/`apply_binary_patch` 会把旧文件读入内存做滚动哈希或复制；
+  超大安装包应分文件生成补丁，或后续改为流式索引。
+- **AutoCheckScheduler 只负责定时**：`UpdateManager` 仍是同步 API；下载/安装不要直接在调度线程里阻塞太久，
+  建议回调只投递任务到业务线程。`shutdown()` 前必须先 `scheduler.stop()`。
 - **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
 - **备份保留策略是本地静态配置**：`ApplyOptions::keep_backups` 按 mtime 保留最近 N 份，不做时间窗口/容量配额。
 - **Rust crate 未发布到 crates.io**：当前通过 path 依赖使用；`build.rs` 依赖本机 CMake 与 C++ 编译器，

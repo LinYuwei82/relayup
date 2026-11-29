@@ -193,7 +193,7 @@ If-Range: <ETag 或 Last-Modified>
 | 多 CDN | 支持 | 清单 `manifest_urls` + 产物 `mirrors/urls`，按序故障转移 |
 | 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
 | 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |
-| 增量 | 支持 delta | 文件级增量（替换/新增/删除），不做二进制 patch |
+| 增量 | 支持 delta | 文件级多基线增量 + RLDP1 二进制补丁，均以目录树哈希兜底 |
 
 Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径，安装层重新校验，TLS 之外还要签名**。
 逐项对齐与差异见 [sparkle-alignment.md](sparkle-alignment.md)。
@@ -205,7 +205,8 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
   - 解包后拒绝符号链接和特殊文件；
   - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
 - journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
-- 文件级增量在 `UpdateManager::download_and_stage` 中完成：复制旧安装目录 → 逐文件下载替换 →
-  执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件的下载与哈希校验。
+- 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 →
+  复制旧安装目录 → 逐文件下载替换或应用 RLDP1 补丁 → 执行删除 → 重算目录树哈希。
+  `HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
 - 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。

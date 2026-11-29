@@ -89,16 +89,25 @@
   - 渠道：`UpdateOptions::channel` 非空且清单声明了不同 `channel` 时，结果按 `UpToDate` 返回。
   - 灰度：`rollout < 100` 时按 `sha256(device_id|version|build)` 分桶；未命中返回 `UpToDate`。
     未显式配置 `device_id` 时会生成并持久化到 `work_root/device-id`。
+  - 跳过版本：`skip(build)` 持久化 `skipped_build`；同一 build 返回 `UpToDate`，更高 build 不受影响。
+  - 平台过滤：`minimum_os` / `architectures` 不满足当前平台时返回 `UpToDate`，
+    原因写入 `CheckResult::unavailable_reason`。渠道/灰度/跳过同样会填这个字段。
+  - 自动检查：`AutoCheckScheduler` 在后台线程按 `interval ± jitter` 调用 `check()`；
+    它不改变状态机，仍受同一 `UpdateManager` 的 `InvalidState` 约束。
 - `download_and_stage()`：
   - 只接受 `Available` 对应的 `UpdateInfo`；重复调用会先删除旧的 `stage-<ver>`。
   - `Failed` 之后必须先重新 `check()` 才能再次下载。
   - 产物签名（如果提供）在复制前校验；目录树/文件哈希在复制后校验。
-  - 增量：`artifact.delta.base_build` 等于本次 `check()` 的当前 build 且安装目录存在时，复制旧目录 →
-    逐文件下载校验 → 执行 `deletes` → 重算目录树哈希；否则回退全量 `artifact.url`。
+  - 增量：`artifact.deltas`（或单个 `artifact.delta`）中 `base_build` 等于本次 `check()` 的当前 build
+    且安装目录存在时，复制旧目录 → 逐文件下载校验 → 执行 `deletes` → 重算目录树哈希；
+    没有匹配基线时回退全量 `artifact.url`。`files` 条目可以是完整文件，也可以是 RLDP1 二进制补丁：
+    补丁要求旧文件哈希等于 `base_sha256`，应用后结果匹配 `result_sha256`/`result_size`。
   - 任一校验失败进入 `Failed(HashMismatch/SignatureInvalid)`，不会生成 `Staged`。
   - 取消时可能留下 `stage-<ver>`，由下一次调用清理。
 - `apply_and_relaunch()`：
   - 要求 `Staged`、journal 存在、更新器二进制存在。
+  - 安装目录存在但不可写时提前拒绝：沙盒进程返回 `Unsupported`，非提权进程返回 `PermissionDenied`；
+    系统级安装需要宿主提供提权/特权助手。
   - 成功返回 `ApplyReceipt` 即进入 `Exited`；**不得**再调用 `check/download`，应立刻 `std::exit(0)`。
   - 启动失败进入 `Failed`，此时主程序仍在运行，可提示用户或重试。
 - `shutdown()`：
@@ -111,11 +120,12 @@
 
 | `stage` | 来源 | 典型错误 |
 |---|---|---|
-| `check` | 拉清单、清单验签、版本比较、防降级、渠道/灰度 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest`、`DowngradeRejected` |
+| `check` | 拉清单、清单验签、版本比较、防降级、渠道/灰度、平台过滤 | `Network`、`HttpStatus`、`SignatureInvalid`、`InvalidManifest`、`DowngradeRejected` |
 | `download` | 创建 staging、启动复制/下载 | `PermissionDenied`、`DiskFull`、`Network` |
 | `stage` | 产物复制、哈希、大小、产物签名 | `HashMismatch`、`SignatureInvalid`、`InvalidManifest` |
-| `delta` | 复制旧目录、下载增量文件、删除、目标树哈希 | `HashMismatch`、`InvalidManifest`、`PermissionDenied` |
-| `apply` | journal/更新器检查、`spawn` | `NotFound`、`PermissionDenied`、`Internal` |
+| `delta` | 复制旧目录、下载增量文件、应用二进制补丁、删除、目标树哈希 | `HashMismatch`、`InvalidPatch`、`InvalidManifest`、`PermissionDenied` |
+| `apply` | journal/更新器检查、权限/沙盒边界、`spawn` | `NotFound`、`PermissionDenied`、`Unsupported`、`Internal` |
+| `helper` | `--xpc-helper` 的安装根/启动路径边界校验 | `InvalidJournal` |
 | `platform-signature` | macOS codesign / Windows WinVerifyTrust | `SignatureInvalid`、`NotFound` |
 | `platform-notarization` | macOS `spctl --assess` | `SignatureInvalid` |
 | `journal-signature` | journal 清单绑定验签与字段核对 | `InvalidJournal`、`SignatureInvalid` |
