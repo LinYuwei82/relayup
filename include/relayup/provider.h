@@ -70,6 +70,10 @@ struct UpdateInfo {
     // 更新说明：纯文本/HTML 片段，以及可选的详情页链接。
     std::string release_notes;
     std::string release_notes_url;
+    // 平台过滤：最低系统版本（如 macOS 14.5 / Windows 10.0.22621），
+    // 以及支持的架构列表（x86_64/arm64，空表示不限）。
+    std::string minimum_os;
+    std::vector<std::string> architectures;
     // 渠道（如 stable/beta）；为空表示对所有渠道可见。
     std::string channel;
     // 灰度百分比 0-100；100 表示全量。按 device_id + version + build 稳定分桶。

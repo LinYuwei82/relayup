@@ -2,6 +2,7 @@
 
 #include "relayup/binary_delta.h"
 #include "relayup/mini_json.h"
+#include "relayup/platform_info.h"
 #include "relayup/process.h"
 #include "relayup/random.h"
 #include "relayup/sha256.h"
@@ -484,8 +485,10 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
     // 渠道与灰度：只影响“本次是否下发”，签名与防降级已在上方完成。
     const bool channel_allowed = options_.channel.empty() || result.info.channel.empty() ||
                                  result.info.channel == options_.channel;
-    if (result.available && !channel_allowed)
+    if (result.available && !channel_allowed) {
         result.available = false;
+        result.unavailable_reason = "该版本不在当前渠道（" + options_.channel + "）";
+    }
 
     if (result.available && result.info.rollout < 100) {
         auto device_id = resolve_device_id(options_);
@@ -493,14 +496,27 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
             finish(UpdateState::Failed);
             return device_id.error();
         }
-        if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout)
+        if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout) {
             result.available = false;
+            result.unavailable_reason = "未进入本版本的灰度范围";
+        }
     }
 
     // 用户主动跳过的是“这一个 build”；清单出现更高 build 时照常提示。
     if (result.available && state.value().skipped_build > 0 &&
-        result.info.build == state.value().skipped_build)
+        result.info.build == state.value().skipped_build) {
         result.available = false;
+        result.unavailable_reason = "已跳过该版本";
+    }
+
+    // 最低系统版本 / 架构过滤：不满足时静默不下发，但给出原因。
+    if (result.available) {
+        std::string reason;
+        if (!platform_supports(result.info, &reason)) {
+            result.available = false;
+            result.unavailable_reason = reason;
+        }
+    }
 
     finish(result.available ? UpdateState::Available : UpdateState::UpToDate);
     return result;

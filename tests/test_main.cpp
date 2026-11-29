@@ -8,6 +8,7 @@
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
+#include "relayup/platform_info.h"
 #include "relayup/platform_signature.h"
 #include "relayup/process.h"
 #include "relayup/self_update.h"
@@ -2095,6 +2096,95 @@ void test_multi_baseline_delta()
     remove_tree(root);
 }
 
+void test_platform_filter()
+{
+    const auto &platform = relayup::current_platform();
+    CHECK(!platform.os_version.empty());
+    CHECK(platform.architecture == "x86_64" || platform.architecture == "arm64");
+
+    CHECK(relayup::compare_platform_versions("14.5", "14.4") > 0);
+    CHECK(relayup::compare_platform_versions("14", "14.0") == 0);
+    CHECK(relayup::compare_platform_versions("10.0.19041", "10.0.22621") < 0);
+    CHECK(relayup::compare_platform_versions("9.9", "10.0") < 0);
+    CHECK(relayup::compare_platform_versions("abc", "0") == 0);
+
+    // 清单字段解析（含 Sparkle 风格别名）。
+    const std::string manifest =
+        R"({"version":"2.0.0","build":2,"signature":"sig",)"
+        R"("minimum_system_version":"13.0","supported_architectures":["arm64","amd64"],)"
+        R"("artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"(", "signature":"sig"}})";
+    auto parsed = relayup::parse_manifest(manifest);
+    CHECK(parsed.ok());
+    CHECK(parsed.ok() && parsed.value().info.minimum_os == "13.0");
+    CHECK(parsed.ok() && parsed.value().info.architectures.size() == 2);
+
+    const auto root = make_temp("platform-filter");
+    const auto feed = root / "feed";
+    const auto work = root / "work";
+    const auto install = root / "install";
+    std::filesystem::create_directories(install);
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto write_manifest = [&](const std::string &extra) {
+        write_text(feed / "manifest.json",
+                   R"({"version":"2.0.0","build":2,"signature":"test-signature",)" + extra +
+                       R"("artifact":{"url":"payload","size":0,"sha256":")" +
+                       std::string(64, 'a') + R"(","signature":"test-signature"}})");
+    };
+    auto check = [&] {
+        relayup::UpdateManager manager(
+            options, std::make_unique<relayup::FileSystemProvider>(feed),
+            std::make_shared<TestSignatureVerifier>());
+        return manager.check("1.0.0", 1);
+    };
+
+    // 最低系统版本高于当前：不下发，并说明原因。
+    write_manifest(R"("minimum_os":"999.0",)");
+    {
+        auto checked = check();
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+        CHECK(checked.ok() && !checked.value().unavailable_reason.empty());
+    }
+
+    // 低于当前系统版本：正常下发。
+    write_manifest(R"("minimum_os":"1.0",)");
+    {
+        auto checked = check();
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+    }
+
+    // 架构不匹配：不下发。
+    write_manifest(R"("architectures":["definitely-not-real"],)");
+    {
+        auto checked = check();
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+        CHECK(checked.ok() && checked.value().unavailable_reason.find("架构") !=
+                                  std::string::npos);
+    }
+
+    // 架构匹配（别名 amd64 也应被归一化）：正常下发。
+    const std::string matching_arch =
+        platform.architecture == "arm64" ? "arm64" : "amd64";
+    write_manifest(R"("architectures":[")" + matching_arch + R"("],)");
+    {
+        auto checked = check();
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+    }
+
+    remove_tree(root);
+}
+
 void test_journal_manifest_binding()
 {
     const auto root = make_temp("journal-binding");
@@ -2981,6 +3071,7 @@ int main()
         test_delta_update();
         test_binary_delta_patch();
         test_multi_baseline_delta();
+        test_platform_filter();
         test_journal_manifest_binding();
         test_ffi();
         test_platform_signature();

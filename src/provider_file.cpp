@@ -244,6 +244,21 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     }
     if (const json::Value *url = root.find("release_notes_url"); url && url->is_string())
         bundle.info.release_notes_url = url->string;
+    // 平台过滤字段；minimum_system_version / supported_architectures 为别名（对齐 Sparkle）。
+    const json::Value *minimum = root.find("minimum_os");
+    if (!minimum)
+        minimum = root.find("minimum_system_version");
+    if (minimum && minimum->is_string())
+        bundle.info.minimum_os = minimum->string;
+    const json::Value *architectures = root.find("architectures");
+    if (!architectures)
+        architectures = root.find("supported_architectures");
+    if (architectures && architectures->is_array()) {
+        for (const auto &entry : architectures->children) {
+            if (entry.is_string() && !entry.string.empty())
+                bundle.info.architectures.push_back(entry.string);
+        }
+    }
     // rollout 支持数字或 {"percentage": n}，超出 0-100 时截断。
     bundle.info.rollout = 100;
     if (const json::Value *rollout = root.find("rollout")) {
