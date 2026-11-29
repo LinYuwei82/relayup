@@ -2,7 +2,7 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.2。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.3。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建、`ctest` 与
 > Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`。
@@ -443,7 +443,7 @@ if checked.available {
 ```
 
 - 本地依赖指向 **crate/仓库根**（按实际 checkout 调整）：`relayup = { path = "../relayup" }`，不再指向
-  `rust/relayup`。crate 0.2.2 的 MSRV 为 Rust 1.85；`build.rs` 从 `CARGO_MANIFEST_DIR` 定位自包含 CMake 源码并构建
+  `rust/relayup`。crate 0.2.3 的 MSRV 为 Rust 1.85；`build.rs` 从 `CARGO_MANIFEST_DIR` 定位自包含 CMake 源码并构建
   `relayup_core`（Release；MSVC 多配置同样强制 Release）。构建机需要 CMake 与 C++23 编译器，Linux 还需要 libcurl 开发包。
   当前仅验证 package / publish dry-run，尚未执行真实 crates.io 发布。
 - `public_key` 必填，同时用于清单验签和 journal 绑定；轮换期用
