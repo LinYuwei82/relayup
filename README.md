@@ -90,7 +90,8 @@ tests/
   test_apply_recovery.cpp 安装根校验、幂等、崩溃恢复、备份清理
 rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
   src/{lib,error,types,ffi,manager}.rs
-  examples/update_demo.rs  可运行的 Rust 应用接入示例
+  examples/update_demo.rs  可运行的 Rust 应用接入示例（CLI）
+  examples/app_integration.rs 桌面应用接入示例（后台线程 + 事件通道）
 .github/workflows/
   ci.yml              macOS + Windows 构建与 ctest
 ```
@@ -269,6 +270,60 @@ cargo run --example update_demo -- \
   --relaunch Contents/MacOS/MyApp \
   --version 1.0.0 --build 1 --public-key "$RELAYUP_PUBLIC_KEY" --apply
 ```
+
+桌面应用通常不希望 UI 线程阻塞在下载上：把 `UpdateManager` 放进后台线程，用事件通道驱动界面。
+完整可运行代码见 [examples/app_integration.rs](rust/relayup/examples/app_integration.rs)，核心结构：
+
+```rust
+pub enum UpdateEvent {
+    Checking,
+    UpToDate,
+    Available { version: String, build: i32, channel: String },
+    Progress { done: u64, total: u64 },
+    Staged { journal: String },
+    HandedOff { updater_pid: u64 },
+    Failed { code: ErrorCode, message: String, retryable: bool },
+}
+
+fn run_worker(options: UpdateOptions, provider: Provider,
+              tx: Sender<UpdateEvent>) -> Result<(), relayup::Error> {
+    let mut manager = UpdateManager::new(options, provider, PUBLIC_KEY)?;
+    let _ = tx.send(UpdateEvent::Checking);
+
+    let checked = manager.check(APP_VERSION, APP_BUILD)?;
+    if !checked.available {
+        let _ = tx.send(UpdateEvent::UpToDate);
+        return Ok(());
+    }
+    let _ = tx.send(UpdateEvent::Available {
+        version: checked.version.clone(),
+        build: checked.build,
+        channel: checked.channel.clone(),
+    });
+
+    manager.download_and_stage(|done, total| {
+        let _ = tx.send(UpdateEvent::Progress { done, total });
+    })?;
+    let _ = tx.send(UpdateEvent::Staged { journal: manager.journal_path() });
+
+    let pid = manager.apply_and_relaunch()?;
+    let _ = tx.send(UpdateEvent::HandedOff { updater_pid: pid });
+    std::process::exit(0); // 更新器已接管安装，应用必须退出
+}
+
+// UI 线程：let (tx, rx) = channel(); thread::spawn(move || run_worker(.., tx));
+// for event in rx { match event { .. } }
+```
+
+```bash
+cd rust/relayup
+RELAYUP_FEED=./feed RELAYUP_INSTALL=./MyApp.app RELAYUP_WORK=/tmp/myapp-update \
+RELAYUP_UPDATER=./MyApp.app/Contents/MacOS/relayup_app \
+RELAYUP_PUBLIC_KEY="$RELAYUP_PUBLIC_KEY" \
+cargo run --example app_integration
+```
+
+> `RELAYUP_APPLY=0` 只暂存、不交接，适合联调；默认暂存成功后立即拉起更新器并退出。
 
 > 项目约定：单个源文件不超过 500 行；每个函数只承担单一职责，避免“上帝函数”，
 > 编排函数只做流程串联，细节下沉到匿名命名空间的小函数。测试、Rust 模块与 HTTP 实现都按此约定拆分。
