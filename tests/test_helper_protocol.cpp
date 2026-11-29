@@ -123,7 +123,10 @@ void test_helper_protocol()
         std::cerr << "read_helper_config 失败：" << trusted.error().message
                   << "（sys_error=" << trusted.error().sys_error << "）\n";
 #ifdef _WIN32
-        std::system(("icacls \"" + config_path.string() + "\"").c_str());
+        std::system(("icacls \"" + config_path.string() + "\" >> \"" +
+                     (std::filesystem::temp_directory_path() / "acl-dump.txt").string() +
+                     "\" 2>&1")
+                        .c_str());
 #endif
     }
     CHECK(trusted.ok() && trusted.value().product == config.product);

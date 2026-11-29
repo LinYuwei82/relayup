@@ -146,7 +146,10 @@ void test_apply_install_root_guard()
         std::cerr << "validate_apply_policy 失败：" << guarded.error().message
                   << "（sys_error=" << guarded.error().sys_error << "）\n";
 #ifdef _WIN32
-        std::system(("icacls \"" + fixture.root.string() + "\"").c_str());
+        std::system(("icacls \"" + fixture.root.string() + "\" >> \"" +
+                     (std::filesystem::temp_directory_path() / "acl-dump.txt").string() +
+                     "\" 2>&1")
+                        .c_str());
 #endif
     }
     CHECK(guarded.ok());

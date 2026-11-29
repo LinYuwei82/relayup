@@ -48,8 +48,16 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <ws2tcpip.h>
+// rpcndr.h 会定义 small/interface 等宏，测试代码里用到了 small 变量名。
+#ifdef small
+#undef small
+#endif
+#ifdef interface
+#undef interface
+#endif
 #else
 #include <arpa/inet.h>
 #include <csignal>
@@ -117,22 +125,55 @@ inline std::string current_user_sid_string()
 
 inline bool make_test_protected(const std::filesystem::path &path, bool directory)
 {
-    const std::string target = "\"" + path.string() + "\"";
-    const std::string rights = directory ? "(OI)(CI)F" : "F";
-    if (relayup::is_process_elevated()) {
-        const std::string acl = "icacls " + target +
-                                " /inheritance:r /grant:r *S-1-5-32-544:" + rights +
-                                " *S-1-5-18:" + rights + " >NUL 2>&1";
-        const std::string owner = "icacls " + target + " /setowner *S-1-5-32-544 >NUL 2>&1";
-        return std::system(owner.c_str()) == 0 && std::system(acl.c_str()) == 0;
+    const bool elevated = relayup::is_process_elevated();
+    if (elevated) {
+        const std::string owner =
+            "icacls \"" + path.string() + "\" /setowner *S-1-5-32-544 >NUL 2>&1";
+        if (std::system(owner.c_str()) != 0)
+            return false;
     }
-    // 非提权会话（如托管 CI runner）：保留当前用户为所有者，去掉继承的非特权写 ACE。
-    const std::string sid = current_user_sid_string();
-    if (sid.empty())
+    // 不用 icacls /grant:r：它只替换指定 SID 的显式 ACE，托管 runner 上文件自带的
+    // 显式 runneradmin ACE 会保留下来，触发“允许非特权 SID 写入”校验失败。
+    // 这里直接整表替换 DACL，保证只留下可信 SID。
+    HANDLE file = CreateFileW(path.wstring().c_str(), WRITE_DAC | READ_CONTROL,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT |
+                                  (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0),
+                              nullptr);
+    if (file == INVALID_HANDLE_VALUE)
         return false;
-    const std::string acl = "icacls " + target + " /inheritance:r /grant:r *" + sid + ":" +
-                            rights + " >NUL 2>&1";
-    return std::system(acl.c_str()) == 0;
+    std::vector<unsigned char> storage(sizeof(ACL) +
+                                       3 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE));
+    auto *acl = reinterpret_cast<PACL>(storage.data());
+    bool ok = InitializeAcl(acl, static_cast<DWORD>(storage.size()), ACL_REVISION) != FALSE;
+    const DWORD inherit = directory ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : 0;
+    PSID admin = nullptr;
+    PSID system = nullptr;
+    PSID self = nullptr;
+    if (ok && elevated) {
+        ok = ConvertStringSidToSidW(L"S-1-5-32-544", &admin) &&
+             ConvertStringSidToSidW(L"S-1-5-18", &system) &&
+             AddAccessAllowedAceEx(acl, ACL_REVISION, inherit, FILE_ALL_ACCESS, admin) &&
+             AddAccessAllowedAceEx(acl, ACL_REVISION, inherit, FILE_ALL_ACCESS, system);
+    } else if (ok) {
+        const std::string sid_text = current_user_sid_string();
+        const std::wstring sid_wide(sid_text.begin(), sid_text.end());
+        ok = !sid_text.empty() && ConvertStringSidToSidW(sid_wide.c_str(), &self) &&
+             AddAccessAllowedAceEx(acl, ACL_REVISION, inherit, FILE_ALL_ACCESS, self);
+    }
+    if (ok)
+        ok = SetSecurityInfo(file, SE_FILE_OBJECT,
+                             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                             nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+    if (self)
+        LocalFree(self);
+    if (system)
+        LocalFree(system);
+    if (admin)
+        LocalFree(admin);
+    CloseHandle(file);
+    return ok;
 }
 #endif
 
