@@ -16,7 +16,8 @@ UpdateProvider
             ▼
         HttpTransport
             ├── macOS: NSURLSession
-            └── Windows: WinHTTP
+            ├── Windows: WinHTTP
+            └── Linux: libcurl
 ```
 
 - `HttpTransport` 只负责一次请求：给定 URL、headers、输出文件，返回状态码、响应头、最终 URL、字节数。
@@ -152,7 +153,8 @@ If-Range: <ETag 或 Last-Modified>
 - 默认 `require_https = true`：`http://` 直接拒绝。
 - 证书链、主机名、有效期由系统传输层校验：
   - macOS：`NSURLSession`，证书错误映射为 `Network`；
-  - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`。
+  - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`；
+  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network` 且不重试。
 - 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
@@ -183,13 +185,21 @@ If-Range: <ETag 或 Last-Modified>
 - 逐块 `WinHttpReadData` 写入文件/内存；每块检查 `stop_token`。
 - 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖。
 
+### Linux
+
+- `curl_easy_init` → `curl_easy_perform`，输出文件用 `fopen("wb")`，内存模式直接追加 body。
+- 跟随重定向并限制协议为 `http,https`；最终 URL 取 `CURLINFO_EFFECTIVE_URL` 供复检。
+- 进度回调同时检查 `stop_token`，取消返回 `Cancelled`。
+- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为不可重试的 `Network`。
+- 构建依赖 `libcurl` 开发包；运行依赖系统 `libcurl` 与 CA 信任库。
+
 ## 7. 与 Sparkle 的对照
 
 | 维度 | Sparkle 2 | relayup |
 |---|---|---|
 | 清单 | appcast（XML） | `manifest.json`（JSON） |
 | 签名 | EdDSA（Ed25519） | `Ed25519Verifier`（TweetNaCl），签名覆盖原始字节 |
-| 传输 | URLSession | `HttpTransport`（NSURLSession / WinHTTP） |
+| 传输 | URLSession | `HttpTransport`（NSURLSession / WinHTTP / libcurl） |
 | 多 CDN | 支持 | 清单 `manifest_urls` + 产物 `mirrors/urls`，按序故障转移 |
 | 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
 | 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |
@@ -203,10 +213,12 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
 - 归档产物在清单中声明 `"archive": true` 后，会解包到 `staging_root/payload`：
   - 解包前先列出条目，拒绝绝对路径、盘符和 `..`；
   - 解包后拒绝符号链接和特殊文件；
-  - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`。
-- journal 同时记录 `artifact_sha256`（目录树哈希）和 `archive_sha256`（归档哈希）。
+  - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`，Linux `unzip` / `tar`。
+- journal 同时记录 `artifact_sha256`（目录树哈希或单文件哈希）和 `archive_sha256`（归档哈希）。
+  产物是普通文件时，journal 写 `install_mode=file` 与 `payload_file`，安装层走单文件覆盖。
 - 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 →
   复制旧安装目录 → 逐文件下载替换或应用 RLDP1 补丁 → 执行删除 → 重算目录树哈希。
   `HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
 - 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
 - 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。
+- 已在 Linux（Ubuntu 22.04 / GCC 12.3 / libcurl 7.81）编译并通过全量测试，真实验证了 HTTPS 下载与自签证书拒绝。

@@ -126,7 +126,7 @@
 | `delta` | 复制旧目录、下载增量文件、应用二进制补丁、删除、目标树哈希 | `HashMismatch`、`InvalidPatch`、`InvalidManifest`、`PermissionDenied` |
 | `apply` | journal/更新器检查、权限/沙盒边界、`spawn` | `NotFound`、`PermissionDenied`、`Unsupported`、`Internal` |
 | `helper` | `--xpc-helper` 的安装根/启动路径边界校验 | `InvalidJournal` |
-| `platform-signature` | macOS codesign / Windows WinVerifyTrust | `SignatureInvalid`、`NotFound` |
+| `platform-signature` | macOS codesign / Windows WinVerifyTrust；Linux 开启策略时直接拒绝 | `SignatureInvalid`、`NotFound` |
 | `platform-notarization` | macOS `spctl --assess` | `SignatureInvalid` |
 | `journal-signature` | journal 清单绑定验签与字段核对 | `InvalidJournal`、`SignatureInvalid` |
 | `journal` | 读写/解析 journal | `InvalidJournal`、`PermissionDenied` |
@@ -169,7 +169,7 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
               ▼             ▼
           committed      rolled_back
                               │
-                              │ 回滚时新目录被占用
+                              │ 回滚时新目录/新文件被占用或删除失败
                               ▼
                        rollback_blocked
 ```
@@ -178,12 +178,12 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 
 | state | 含义 | 写入时机 | 再次进入 `apply_journal` 时的处理 |
 |---|---|---|---|
-| `prepared` | journal 已写，更新器尚未开始替换 | 主程序 `download_and_stage()` 末尾 | 常规流程：校验 payload → 备份 → 替换 |
-| `applying` | 已拿锁，可能已把旧目录改名为 backup | 替换前（含最终 backup 路径） | 若 `install_root` 不存在且 backup+payload 存在 → 换入后再启动；若 backup 存在 → 补做启动/健康检查；若 backup 不存在 → 视为尚未开始，走常规流程 |
-| `applied` | 新目录已就位，尚未确认健康 | 替换后、重启前 | 删除可能残留的健康文件，重新启动并等健康检查；失败自动回滚 |
-| `committed` | 新程序健康检查通过 | 健康标记出现后 | **幂等**：不碰安装目录，只按 `keep_backups` 清理旧备份 |
-| `rolled_back` | 旧目录已恢复，旧程序已重启 | 回滚完成后 | 可作为新的更新起点重新尝试 |
-| `rollback_blocked` | 回滚时新目录被占用/删除失败 | 回滚失败时 | **需要人工处理**，不要自动重试 |
+| `prepared` | journal 已写，更新器尚未开始替换 | 主程序 `download_and_stage()` 末尾 | 常规流程：校验 payload → 备份 → 替换（目录 rename / 单文件覆盖） |
+| `applying` | 已拿锁，可能已备份旧目录/旧文件 | 替换前（含最终 backup 路径） | 按目录或单文件恢复矩阵处理：backup 已存在且目标已是新内容 → 补做启动/健康检查；backup 存在但目标仍是旧内容 → 继续替换；backup 不存在 → 视为尚未开始，走常规流程 |
+| `applied` | 新目录/新文件已就位，尚未确认健康 | 替换后、重启前 | 删除可能残留的健康文件，重新启动并等健康检查；失败自动回滚 |
+| `committed` | 新程序健康检查通过 | 健康标记出现后 | **幂等**：不碰安装目标，只按 `keep_backups` 清理旧备份 |
+| `rolled_back` | 旧目录/旧文件已恢复，旧程序已重启 | 回滚完成后 | 可作为新的更新起点重新尝试 |
+| `rollback_blocked` | 回滚时新目录/新文件被占用或删除失败 | 回滚失败时 | **需要人工处理**，不要自动重试 |
 
 ### 2.3 当前实现的边界
 
@@ -194,8 +194,9 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 - 提交后按 `ApplyOptions::keep_backups` 清理备份（默认 1；`<0` 全留；`0` 全删），按修改时间保留最近 N 份。
 - 恢复路径同样受 `ApplyOptions::expected_install_root` 约束，不匹配直接拒绝。
 - 平台签名：journal 记录 `require_platform_signature` / `require_notarization`，或由 `--require-platform-signature`
-  / `--require-notarization` 强制开启。校验点在 `applied` 阶段：新目录已就位、重启之前；
-  失败会删除新目录、恢复 backup、写入 `rolled_back`，不会启动未签名程序。
+  / `--require-notarization` 强制开启。校验点在 `applied` 阶段：新目录/新文件已就位、重启之前；
+  失败会恢复 backup、写入 `rolled_back`，不会启动未签名程序。Linux 没有平台签名实现，
+  开启后按 `SignatureInvalid` 处理。
 - journal 签名绑定：`manifest_raw` / `manifest_signature` 在进入状态机前验签；更新器即使被诱导执行
   被篡改的 journal，也无法把版本/build/产物哈希改成未签名清单之外的值。
 - 单文件模式（`journal.install_mode=file`）：`backup_root` 指向旧文件备份；替换使用目标目录内的
@@ -268,7 +269,8 @@ journal 是主程序写给更新器的交接文件，更新器在关键节点回
 3. journal 必须在启动更新器之前落盘；更新器必须重新校验 payload，不信任 journal 里的路径之外的内容。
 4. 任何预期错误都通过 `Result<T>` 返回，不跨 API 抛异常。
 5. `shutdown()` 幂等，析构兜底调用。
-6. `staging_root` 与 `install_root` 必须在同一文件系统，否则 `rename` 失败。
+6. 目录模式要求 `staging_root` 与 `install_root` 在同一文件系统，否则 `rename` 失败；
+   单文件模式会先复制到目标目录再 `rename`，可以跨文件系统。
 7. 更新器自身不得位于 `install_root` 内。
 8. 替换失败必须能恢复 backup；健康检查失败必须回滚并重启旧版。
 9. 开启平台签名策略时，未通过校验的新程序不得被启动；签名失败按回滚处理。

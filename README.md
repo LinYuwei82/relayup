@@ -9,7 +9,8 @@
 > 同时覆盖 Rust 的 `fmt`、`clippy`、`test` 与 examples 编译。
 > macOS 实际跑通两套端到端流程：主程序交接后替换目录并提交；更新器自更新交接后由新更新器继续完成更新。
 > Windows 已跑通 WinHTTP 本机下载 smoke，以及独立更新器真实替换安装目录的端到端流程（备份 → 替换 → 健康检查 → committed）。
-> Linux 支持两种安装形态：整目录替换，以及**单文件覆盖更新**（备份旧文件 → 原子 rename 覆盖 → 健康检查 → 失败回滚）。
+> Linux 支持两种安装形态：整目录替换，以及**单文件覆盖更新**（备份旧文件 → 原子 rename 覆盖 → 健康检查 → 失败回滚）；
+> 已在 Linux 上跑通真实更新器单文件覆盖 E2E 与真实 HTTPS 下载。
 > 清单与更新器自更新均使用 Ed25519 detached 签名；校验失败、缺失公钥、install_root 不匹配、崩溃恢复等路径都有单测覆盖。
 > 已支持多 CDN 故障转移、渠道/灰度、文件级与二进制增量、自动检查/跳过版本/Release Notes、
 > 最低系统版本与架构过滤、macOS codesign 与 Windows Authenticode 校验，以及沙盒/提权边界。
@@ -29,8 +30,9 @@
 **非目标（留给后续版本）**
 
 - 完整安装器 UI、密钥轮换与多公钥兼容。
-- 真正的 XPC/Mach 服务与 Windows 提权安装器：本项目提供隔离边界、`--xpc-helper` 校验与权限探测，
-  Mach service / LaunchDaemon / UAC manifest 由宿主应用按平台接入。
+- 真正的 XPC/Mach 服务、Windows 提权安装器与 Linux systemd 服务：本项目提供隔离边界、
+  `--xpc-helper` 校验与权限探测，Mach service / LaunchDaemon / UAC manifest / systemd unit
+  由宿主应用按平台接入。
 
 ---
 
@@ -69,7 +71,7 @@ include/relayup/
   process.h           脱离父进程启动、等待退出
   lock.h              单实例锁
   applier.h           备份/替换/健康检查/回滚/崩溃恢复
-  platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust
+  platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust（Linux 返回不支持）
   ffi.h               C ABI：供 Rust 及其他语言调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
@@ -125,8 +127,8 @@ rust/relayup/         Rust crate：C ABI 安全封装与冒烟测试
   apply_and_relaunch() ── spawn ───────► 读 journal
   exit(0)                                等主程序 PID 退出（60s 超时）
                                          复核 payload 哈希
-                                         旧目录 → backup
-                                         payload → install_root
+                                         旧目录/旧文件 → backup
+                                         payload → install_root（目录 rename / 单文件覆盖）
                                          启动新程序
                                          等 health_file（30s）
                                          成功 → committed
@@ -151,7 +153,7 @@ options.health_file = "update-health";
 options.channel = "stable";              // 空表示接受所有渠道
 options.device_id = "";                  // 留空时自动生成并持久化到 work_root/device-id
 options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定，并传给更新器复核
-options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode
+options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode；Linux 请置 false
 options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
 options.require_signing_identity = true;   // 新包签名身份必须与旧版本一致（TeamID/证书指纹）
 // Linux 单文件：install_root 是安装目录，relaunch_exe 是要覆盖的文件名（如 "myapp"）；
@@ -314,8 +316,8 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
 - 归档产物：清单里 `"archive": true`（或 `"kind": "archive"`）时，下载完成后解包到 `staging_root/payload`；解包前校验条目，拒绝绝对路径、盘符、`..`，解包后拒绝符号链接。
-- 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希，`archive_sha256` 保留归档哈希。
-- TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
+- 双哈希：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希（单文件模式为文件哈希），`archive_sha256` 保留归档哈希。
+- TLS：由 NSURLSession / WinHTTP / libcurl 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
 - 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)；与 Sparkle 的完整设计对齐见 [docs/sparkle-alignment.md](docs/sparkle-alignment.md)。
 
 ### 5.3 Rust 接入（C ABI）
@@ -564,7 +566,7 @@ options.updater_exe = "/path/to/relayup_app";
 
 - 清单原始字节验签（`UpdateManager::check`），支持 `signature_url` 指向的 detached 签名资源。
 - 更新器自更新同样用 Ed25519 验签；没有 `--public-key` 时拒绝自更新，绝不回退到“测试签名”。
-- 产物 SHA-256 / 目录树哈希复核（主程序一次，更新器再算一次）。
+- 产物哈希复核（目录树或单文件，主程序一次，更新器再算一次）。
 - 产物签名复核（`download_and_stage`，签名覆盖哈希）。
 - 更新包内拒绝符号链接（`copy_tree` / `sha256_tree`）。
 - `artifact.url` 必须是安全的相对路径（拒绝绝对路径、盘符和 `..`），SHA-256 必须是 64 位小写十六进制。
@@ -574,7 +576,7 @@ options.updater_exe = "/path/to/relayup_app";
 - 备份清理：`ApplyOptions::keep_backups` 默认保留 1 份，按修改时间清理旧备份。
 - 防降级：`work_root/update-state.json` 记录已见最高 build，拒绝“比当前新、但比已见最高旧”的重放清单（状态文件损坏时 fail closed）。
 - 渠道/灰度：清单 `channel` 不匹配或稳定分桶未命中 `rollout` 时不下发；分桶只依赖 `device_id/version/build`，同一设备结果稳定。
-- 多 CDN：清单地址与产物地址都可配置备用源；换源后仍然必须通过清单签名、产物哈希与目录树哈希，降级为一个更弱的信任是不允许的。
+- 多 CDN：清单地址与产物地址都可配置备用源；换源后仍然必须通过清单签名与产物哈希（目录树或单文件），降级为一个更弱的信任是不允许的。
 - 文件级增量：`delta.files` 中的每个文件都要通过 SHA-256 校验，删除路径必须是安全相对路径；合并后的目录树哈希必须等于清单 `artifact.sha256`。
 - 二进制增量：RLDP1 补丁应用前要求旧文件哈希等于 `base_sha256`，应用后要求结果哈希/大小等于 `result_sha256`/`result_size`；
   补丁文件本身也要通过 SHA-256 校验，最终目录树哈希仍然兜底。
@@ -1029,7 +1031,7 @@ feed/
   超大安装包应分文件生成补丁，或后续改为流式索引。
 - **AutoCheckScheduler 只负责定时**：`UpdateManager` 仍是同步 API；下载/安装不要直接在调度线程里阻塞太久，
   建议回调只投递任务到业务线程。`shutdown()` 前必须先 `scheduler.stop()`。
-- **回滚可能被占用阻塞**：新程序仍在运行时无法删除新目录，会留下 `rollback_blocked` 状态。
+- **回滚可能被占用阻塞**：新程序仍在运行时可能无法删除/覆盖新目录或新文件，会留下 `rollback_blocked` 状态。
 - **备份保留策略是本地静态配置**：`ApplyOptions::keep_backups` 按 mtime 保留最近 N 份，不做时间窗口/容量配额。
 - **Rust crate 未发布到 crates.io**：当前通过 path 依赖使用；`build.rs` 依赖本机 CMake 与 C++ 编译器，
   且会随 crate 一起编译 C++ 核心（首次构建较慢）。
