@@ -94,8 +94,8 @@ jobs:
           set -euo pipefail
           rm -rf target/package/unpacked
           mkdir -p target/package/unpacked
-          tar -xzf target/package/relayup-0.2.3.crate -C target/package/unpacked
-          cargo test --manifest-path target/package/unpacked/relayup-0.2.3/Cargo.toml --locked
+          tar -xzf target/package/relayup-0.2.4.crate -C target/package/unpacked
+          cargo test --manifest-path target/package/unpacked/relayup-0.2.4/Cargo.toml --locked
 
   rust-msrv:
     name: rust MSRV 1.85
