@@ -56,7 +56,7 @@ jobs:
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          for bin in relayup_app relayup_demo relayup_sign relayup_delta relayup_integration; do
+          for bin in relayup_app relayup_demo relayup_sign relayup_delta relayup_integration relayup_helper; do
             codesign --force --options runtime --timestamp \
               --sign "$SIGN_IDENTITY" "build-release/$bin"
             codesign --verify --strict --verbose=2 "build-release/$bin"
@@ -73,7 +73,7 @@ jobs:
           cp README.md LICENSE "$stage/"
           cp build-release/relayup_app build-release/relayup_demo \
              build-release/relayup_sign build-release/relayup_delta \
-             build-release/relayup_integration "$stage/"
+             build-release/relayup_integration build-release/relayup_helper "$stage/"
           tar -C "$RUNNER_TEMP" -czf \
             "dist/relayup-${VERSION}-macos-${ARCH}.tar.gz" \
             "relayup-${VERSION}-macos-${ARCH}"
@@ -156,6 +156,7 @@ jobs:
             ${{ github.workspace }}\build-release\Release\relayup_sign.exe
             ${{ github.workspace }}\build-release\Release\relayup_delta.exe
             ${{ github.workspace }}\build-release\Release\relayup_integration.exe
+            ${{ github.workspace }}\build-release\Release\relayup_helper.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -169,7 +170,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           foreach ($file in $files) {
             & $signtool.FullName sign /sha1 $env:THUMBPRINT /fd SHA256 `
@@ -189,12 +190,26 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           foreach ($file in $files) {
             & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD `
               /tr http://timestamp.digicert.com /td SHA256 $file
             if ($LASTEXITCODE -ne 0) { throw "sign failed: $file" }
+          }
+
+      - name: Verify Authenticode signatures
+        if: env.HAS_PFX == 'true' || env.HAS_EV_TOKEN == 'true' || env.HAS_AZURE_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
+            ForEach-Object { "build-release\Release\$_.exe" }
+          foreach ($file in $files) {
+            & $signtool.FullName verify /pa /v $file
+            if ($LASTEXITCODE -ne 0) { throw "signature verify failed: $file" }
           }
 
       - name: Note unsigned build
@@ -206,7 +221,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item README.md, LICENSE -Destination dist/
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration" |
+          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           Compress-Archive -Path $files `
             -DestinationPath "dist\relayup-$env:VERSION-windows-x64.zip" -Force
