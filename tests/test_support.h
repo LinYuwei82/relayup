@@ -217,6 +217,44 @@ inline std::string lower_ascii(std::string value)
     return value;
 }
 
+#ifdef _WIN32
+// 跨卷用例需要与 %TEMP% 不同的固定盘；没有当前会话可写的其他卷时返回空路径，
+// 由调用方跳过（CI 的单一系统卷环境）。
+inline std::filesystem::path make_temp_on_other_volume(const std::string &name)
+{
+    wchar_t buffer[MAX_PATH];
+    const DWORD length = GetTempPathW(MAX_PATH, buffer);
+    if (length == 0)
+        return {};
+    const std::string temp_drive =
+        lower_ascii(std::filesystem::path(buffer).root_name().string());
+    for (wchar_t letter = L'D'; letter <= L'Z'; ++letter) {
+        const std::wstring root{letter, L':', L'\\'};
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED)
+            continue;
+        const std::filesystem::path volume(root);
+        if (lower_ascii(volume.root_name().string()) == temp_drive)
+            continue;
+        std::error_code ec;
+        const auto candidate = volume / ("relayup-test-" +
+                                         std::to_string(relayup::current_pid()) + "-" + name);
+        std::filesystem::remove_all(candidate, ec);
+        std::filesystem::create_directories(candidate, ec);
+        if (ec)
+            continue;
+        std::ofstream probe(candidate / "probe", std::ios::binary);
+        if (!probe) {
+            std::filesystem::remove_all(candidate, ec);
+            continue;
+        }
+        probe.close();
+        std::filesystem::remove(candidate / "probe", ec);
+        return candidate;
+    }
+    return {};
+}
+#endif
+
 inline std::filesystem::path noop_executable()
 {
 #ifdef _WIN32
@@ -622,6 +660,10 @@ void test_apply_crash_recovery();
 void test_health_failure_matrix();
 void test_health_supervisor_reconnect();
 void test_backup_cleanup();
+void test_apply_fault_points();
+void test_apply_crash_points();
+void test_apply_cross_volume();
+void test_apply_locked_install_file();
 void test_bootstrap_fallback_apply();
 void test_bootstrap_recovers_after_backup();
 void test_bootstrap_terminates_hanging_worker();

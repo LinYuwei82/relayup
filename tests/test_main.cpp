@@ -65,6 +65,12 @@ int main()
         test_health_failure_matrix();
         test_health_supervisor_reconnect();
         test_backup_cleanup();
+        test_apply_fault_points();
+        test_apply_crash_points();
+#ifdef _WIN32
+        test_apply_cross_volume();
+        test_apply_locked_install_file();
+#endif
         test_bootstrap_fallback_apply();
         test_bootstrap_recovers_after_backup();
         test_bootstrap_terminates_hanging_worker();

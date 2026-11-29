@@ -1,19 +1,25 @@
 #!/bin/bash
-# Linux 特权助手端到端 smoke：安装 systemd 服务 → 通过 Unix socket 提交 journal →
-# 助手完成边界校验并返回结构化拒绝。需要 root（CI 用 sudo 运行安装/卸载）。
+# Linux 特权助手端到端 smoke：
+#   1) 安装 systemd 服务（Unix socket）；
+#   2) 无效签名的 journal → 结构化拒绝；
+#   3) 有效签名 + 真实 payload → 助手完成换入、降权重启、健康握手并提交。
+# 需要 root（CI 用 sudo 运行安装/卸载，客户端仍以当前用户身份提交）。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # 不用 /tmp：systemd 单元启用 PrivateTmp，助手看不到调用方的 /tmp。
 ROOT="$(mktemp -d "${ROOT_DIR}/.linux-helper-smoke.XXXXXX")"
+# 助手要求安装根位于 root 拥有的受保护目录，因此成功路径放在 /opt 下。
+SUCCESS_ROOT="/opt/relayup-helper-smoke-$$"
+PRODUCT="linux-helper-smoke"
 cleanup() {
   sudo "${ROOT_DIR}/platform/linux/uninstall-helper.sh" >/dev/null 2>&1 || true
+  sudo rm -rf "$SUCCESS_ROOT"
   rm -rf "$ROOT"
 }
 trap cleanup EXIT
 
-mkdir -p "$ROOT/install" "$ROOT/work" "$ROOT/payload"
-PRODUCT="linux-helper-smoke"
+mkdir -p "$ROOT/install" "$ROOT/work" "$ROOT/payload" "$ROOT/work-ok"
 if [[ -n "${SUDO_USER:-}" ]]; then
   CLIENT_UID="$(id -u "$SUDO_USER")"
   CLIENT_GID="$(id -g "$SUDO_USER")"
@@ -25,14 +31,27 @@ KEY="$(cd "$ROOT" && "${ROOT_DIR}/build/relayup_sign" keygen --id ci |
   sed -n 's/^public_key_spec=//p')"
 [[ -n "$KEY" ]] || { echo "keygen failed" >&2; exit 1; }
 
+# 成功路径的安装根与 payload：root 拥有、其他用户只读。
+sudo rm -rf "$SUCCESS_ROOT"
+sudo install -d -m 755 -o root -g root "$SUCCESS_ROOT" "$SUCCESS_ROOT/install" \
+  "$SUCCESS_ROOT/payload"
+sudo install -m 755 -o root -g root "${ROOT_DIR}/build/relayup_fake_worker" \
+  "$SUCCESS_ROOT/install/app"
+printf 'old\n' | sudo tee "$SUCCESS_ROOT/install/old.txt" >/dev/null
+sudo chmod 644 "$SUCCESS_ROOT/install/old.txt"
+sudo install -m 755 -o root -g root "${ROOT_DIR}/build/relayup_fake_worker" \
+  "$SUCCESS_ROOT/payload/app"
+printf 'new\n' | sudo tee "$SUCCESS_ROOT/payload/new.txt" >/dev/null
+sudo chmod 644 "$SUCCESS_ROOT/payload/new.txt"
+
 sudo "${ROOT_DIR}/platform/linux/install-helper.sh" \
   --helper "${ROOT_DIR}/build/relayup_helper" \
   --product "$PRODUCT" \
-  --install-root "$ROOT/install" \
-  --work-root "$ROOT/helper-work" \
+  --install-root "$SUCCESS_ROOT/install" \
+  --work-root "$SUCCESS_ROOT/helper-work" \
   --relaunch-exe app \
   --public-key "$KEY" \
-  --health-timeout-ms 10000 --keep-backups 1 \
+  --health-timeout-ms 15000 --keep-backups 1 \
   --client-uid "$CLIENT_UID" --client-gid "$CLIENT_GID"
 
 for _ in $(seq 1 30); do
@@ -45,32 +64,28 @@ done
   exit 1
 }
 
-python3 - "$ROOT/journal.json" "$PRODUCT" <<'PY'
+write_journal() { # $1=输出路径；$2=manifest 原始字节；$3=manifest 签名
+  python3 - "$1" "$PRODUCT" "$2" "$3" <<'PY'
 import hashlib
 import json
 import struct
 import sys
 
-path, product = sys.argv[1:]
-manifest = json.dumps({
-    "version": "1.1.0",
-    "build": 2,
-    "artifact": {"url": "payload", "size": 0, "sha256": "0" * 64},
-}, separators=(",", ":"))
-signature = "invalid"
+path, product, manifest, signature = sys.argv[1:]
 identity = b"relayup-update-v2\0"
 for value in (product, manifest, signature):
     encoded = value.encode()
     identity += struct.pack(">Q", len(encoded)) + encoded
+info = json.loads(manifest)
 journal = {
     "schema": 2,
     "product": product,
     "update_id": hashlib.sha256(identity).hexdigest(),
     "from_version": "1.0.0",
     "from_build": 1,
-    "to_version": "1.1.0",
-    "to_build": 2,
-    "artifact_sha256": "0" * 64,
+    "to_version": info["version"],
+    "to_build": info["build"],
+    "artifact_sha256": info["artifact"]["sha256"],
     "artifact_size": 0,
     "install_mode": "tree",
     "payload_file": "",
@@ -88,10 +103,15 @@ journal = {
 with open(path, "w", encoding="utf-8") as output:
     json.dump(journal, output)
 PY
+}
+
+# 阶段 1：无效签名必须被助手拒绝（exit 8）。
+INVALID_MANIFEST='{"version":"1.1.0","build":2,"artifact":{"url":"payload","size":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}'
+write_journal "$ROOT/journal.json" "$INVALID_MANIFEST" "invalid"
 
 set +e
 "${ROOT_DIR}/build/relayup_app" --apply "$ROOT/journal.json" --work "$ROOT/work" \
-  --product "$PRODUCT" --install-root "$ROOT/install" --payload "$ROOT/payload" \
+  --product "$PRODUCT" --install-root "$SUCCESS_ROOT/install" --payload "$ROOT/payload" \
   --relaunch-exe app --public-key "$KEY" --no-self-update \
   --helper-service /run/relayup/helper.sock --helper-timeout-ms 5000
 code=$?
@@ -104,4 +124,59 @@ if [[ $code -ne 8 ]]; then
   exit 1
 fi
 grep -q "helper rejected:" "$ROOT/work/relayup.log"
+echo "LINUX_SYSTEMD_HELPER_REJECT_OK"
+
+# 阶段 2：有效签名 + 真实 payload 必须完成安装与健康提交。
+mkdir -p "$ROOT/feed"
+python3 - "$SUCCESS_ROOT/payload" "$ROOT/feed" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+payload, feed = sys.argv[1:]
+names = sorted(name for name in os.listdir(payload)
+               if os.path.isfile(os.path.join(payload, name))
+               and not os.path.islink(os.path.join(payload, name)))
+hasher = hashlib.sha256(b"updater-tree-v1\n")
+for name in names:
+    with open(os.path.join(payload, name), "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    hasher.update(name.encode())
+    hasher.update(b"\0")
+    hasher.update(digest.encode())
+    hasher.update(b"\n")
+manifest = json.dumps({
+    "version": "1.1.0",
+    "build": 2,
+    "artifact": {"url": "payload", "size": 0, "sha256": hasher.hexdigest()},
+}, separators=(",", ":"))
+with open(os.path.join(feed, "manifest.json"), "w", encoding="utf-8") as output:
+    output.write(manifest)
+PY
+"${ROOT_DIR}/build/relayup_sign" sign --key "$ROOT/relayup-signing-key.secret" \
+  --input "$ROOT/feed/manifest.json" --output "$ROOT/feed/manifest.sig" >/dev/null
+write_journal "$ROOT/journal-ok.json" "$(cat "$ROOT/feed/manifest.json")" \
+  "$(cat "$ROOT/feed/manifest.sig")"
+
+"${ROOT_DIR}/build/relayup_app" --apply "$ROOT/journal-ok.json" --work "$ROOT/work-ok" \
+  --product "$PRODUCT" --install-root "$SUCCESS_ROOT/install" \
+  --payload "$SUCCESS_ROOT/payload" \
+  --relaunch-exe app --public-key "$KEY" --no-self-update \
+  --helper-service /run/relayup/helper.sock --helper-timeout-ms 60000
+
+for _ in $(seq 1 60); do
+  grep -qs '"state": "committed"' "$SUCCESS_ROOT"/.relayup-*/journal/journal.json && break
+  sleep 0.5
+done
+if ! grep -qs '"state": "committed"' "$SUCCESS_ROOT"/.relayup-*/journal/journal.json; then
+  sudo journalctl -u relayup-helper -n 80 --no-pager || true
+  echo "helper 未提交事务" >&2
+  exit 1
+fi
+[[ -f "$SUCCESS_ROOT/install/new.txt" ]] || { echo "缺少新版本文件" >&2; exit 1; }
+[[ -f "$SUCCESS_ROOT/install/app" ]] || { echo "缺少新版本可执行文件" >&2; exit 1; }
+[[ ! -f "$SUCCESS_ROOT/install/old.txt" ]] || { echo "旧版本文件残留" >&2; exit 1; }
+grep -qs '"state": "committed"' "$SUCCESS_ROOT"/helper-work/journal-*.json ||
+  { echo "交接 journal 未提交" >&2; exit 1; }
 echo "LINUX_SYSTEMD_HELPER_OK"
