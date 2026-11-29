@@ -142,9 +142,13 @@ void test_apply_install_root_guard()
     CHECK(make_test_protected(fixture.root, true));
 #endif
     auto guarded = relayup::validate_apply_policy(fixture.policy);
-    if (!guarded.ok())
+    if (!guarded.ok()) {
         std::cerr << "validate_apply_policy 失败：" << guarded.error().message
                   << "（sys_error=" << guarded.error().sys_error << "）\n";
+#ifdef _WIN32
+        std::system(("icacls \"" + fixture.root.string() + "\"").c_str());
+#endif
+    }
     CHECK(guarded.ok());
 #ifndef _WIN32
     std::error_code ec;
