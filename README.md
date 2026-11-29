@@ -693,6 +693,38 @@ C ABI 全流程（create/check/stage/apply/free）与 Rust crate 冒烟测试。
 3. `notarytool submit --wait` 提交 DMG，成功后 `stapler staple` 装订；
 4. 最后统一生成 SHA256。
 
+从零接入：
+
+1. 在 Apple Developer 后台创建 **Developer ID Application** 证书，从钥匙串导出为 `.p12`；
+   在 Membership 页面记录 Team ID。
+2. 在 [appleid.apple.com](https://appleid.apple.com) 的“登录与安全”中创建 App 专用密码。
+3. 生成 base64 并写入仓库 secrets（`gh` 会提示输入或读取 stdin）：
+
+```bash
+base64 -i DeveloperID.p12 | tr -d '\n' > cert.p12.b64
+
+gh secret set MACOS_CERT_P12 --repo LinYuwei82/relayup < cert.p12.b64
+gh secret set MACOS_CERT_PASSWORD --repo LinYuwei82/relayup
+gh secret set MACOS_SIGN_IDENTITY --repo LinYuwei82/relayup \
+  --body "Developer ID Application: Example Inc. (ABCDE12345)"
+gh secret set MACOS_NOTARY_APPLE_ID --repo LinYuwei82/relayup --body "dev@example.com"
+gh secret set MACOS_NOTARY_TEAM_ID --repo LinYuwei82/relayup --body "ABCDE12345"
+gh secret set MACOS_NOTARY_PASSWORD --repo LinYuwei82/relayup
+```
+
+4. 推送 `v*` tag 或手动运行 Release，日志中应出现 `notarytool submit` 与 `stapler staple`。
+5. 下载 DMG 在本地复核：
+
+```bash
+xcrun stapler validate relayup-<version>-macos-<arch>.dmg
+spctl --assess --type open --context context:primary-signature -v \
+  relayup-<version>-macos-<arch>.dmg
+codesign --verify --strict --verbose=2 /Volumes/relayup*/relayup_app
+```
+
+公证失败时用 `xcrun notarytool log <submission-id> --apple-id ... --team-id ... --password ...`
+查看原因；常见问题是存在未签名代码、缺少 `--timestamp`，或 hardened runtime 与代码不兼容。
+
 注意：
 
 - 公证只对 `.app` / `.dmg` / `.pkg` 生效，裸 Mach-O 无法装订，因此流水线额外产出 DMG；
@@ -723,23 +755,75 @@ spctl --assess --type open --context context:primary-signature -v app.dmg
    | `AZURE_SIGNING_ACCOUNT` | Artifact Signing 账户名 |
    | `AZURE_SIGNING_PROFILE` | 证书配置文件名 |
 
-   App Registration 需要 “Artifact Signing Certificate Profile Signer” 角色。工作流调用
-   `azure/artifact-signing-action@v2`，支持 GitHub 托管 runner；也可以改用 OIDC 免密钥。
+   接入步骤：
+
+   1. 在 Azure 订阅中注册 `Microsoft.CodeSigning` 资源提供程序；
+   2. 创建 Artifact Signing 账户，完成身份验证后创建 **Public Trust** 证书配置（EV 等效）；
+   3. 在 Entra ID 注册应用并创建客户端密钥，在 Artifact Signing 账户上授予
+      “Artifact Signing Certificate Profile Signer” 角色；
+   4. 写入 secrets：
+
+   ```bash
+   gh secret set AZURE_TENANT_ID --repo LinYuwei82/relayup --body "<tenant-id>"
+   gh secret set AZURE_CLIENT_ID --repo LinYuwei82/relayup --body "<client-id>"
+   gh secret set AZURE_CLIENT_SECRET --repo LinYuwei82/relayup --body "<client-secret>"
+   gh secret set AZURE_SIGNING_ENDPOINT --repo LinYuwei82/relayup \
+     --body "https://eus.codesigning.azure.net/"
+   gh secret set AZURE_SIGNING_ACCOUNT --repo LinYuwei82/relayup --body "<account>"
+   gh secret set AZURE_SIGNING_PROFILE --repo LinYuwei82/relayup --body "<profile>"
+   ```
+
+   5. 运行 Release 后本地验证：
+
+   ```powershell
+   Get-AuthenticodeSignature .\relayup_app.exe | Format-List Status, SignerCertificate
+   signtool verify /pa /all /v .\relayup_app.exe
+   ```
+
+   工作流调用 `azure/artifact-signing-action@v2`，支持 GitHub 托管 runner；也可以改用 OIDC 免密钥。
 
 2. **EV 硬件令牌（自托管 runner）**
 
    硬件令牌（SafeNet、YubiKey 等）中的证书不能导出为 PFX，必须在插有令牌的 Windows
-   runner 上签名：
+   runner 上签名。GitHub 托管 runner 看不到令牌，因此需要自托管 runner：
 
-   1. 在 runner 安装令牌厂商的 CSP/KSP 驱动、中间证书与根证书；
-   2. 将代码签名证书导入 `LocalMachine\My`，确认 runner 服务账号可访问私钥；
-   3. 给 runner 打自定义标签（如 `windows-ev`），并设置仓库变量
-      `WINDOWS_RUNNER=windows-ev`，让 release job 跑在该 runner 上；
-   4. 设置 secret `WINDOWS_EV_CERT_THUMBPRINT`（证书 SHA-1 指纹，去除空格）；
-   5. 流水线会执行
+   1. 安装令牌厂商的 CSP/KSP 驱动、中间证书与根证书，确认系统能识别令牌；
+   2. 确认证书位于 `LocalMachine\My` 并可访问私钥：
+
+   ```powershell
+   Get-ChildItem Cert:\LocalMachine\My |
+     Where-Object { $_.Subject -match "Your Company" } |
+     Format-List Subject, Thumbprint, NotAfter
+   ```
+
+   3. 打开 `certlm.msc` → 个人 → 证书 → 所有任务 → 管理私钥，授予 runner 服务账号
+      读取权限（例如 `NT AUTHORITY\NETWORK SERVICE`）；
+   4. 在 runner 目录配置并安装服务，打上自定义标签：
+
+   ```powershell
+   .\config.cmd --url https://github.com/LinYuwei82/relayup `
+     --token <RUNNER_TOKEN> --labels windows-ev --runasservice
+   ```
+
+   5. 设置仓库变量与 secret（指纹去掉空格）：
+
+   ```bash
+   gh variable set WINDOWS_RUNNER --repo LinYuwei82/relayup --body "windows-ev"
+   gh secret set WINDOWS_EV_CERT_THUMBPRINT --repo LinYuwei82/relayup \
+     --body "<THUMBPRINT>"
+   ```
+
+   6. 运行 Release；流水线执行
       `signtool sign /sha1 <thumbprint> /fd SHA256 /tr <RFC3161> /td SHA256`。
+      本地验证：
 
-   本地验证：`signtool verify /pa /all /v relayup_app.exe`。
+   ```powershell
+   signtool verify /pa /all /v .\relayup_app.exe
+   Get-AuthenticodeSignature .\relayup_app.exe | Format-List Status
+   ```
+
+   安全提示：release 只由 tag 或手动触发；请限制 tag 推送权限，自托管 runner 不要执行
+   不可信 PR 的代码。
 
 3. **PFX 证书（兼容路径）**
 
