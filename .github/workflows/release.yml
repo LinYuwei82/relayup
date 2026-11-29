@@ -467,7 +467,7 @@ jobs:
           [ -n "$body" ] || body="自动化发布：${TAG}"
 
           # 先尝试创建；已存在时改用按标签查询。
-          created=$(curl -sS -X POST "$api/releases" \
+          created=$(curl -sS --max-time 60 --retry 3 --retry-delay 5 -X POST "$api/releases" \
             --data-urlencode "access_token=${GITEE_TOKEN}" \
             --data-urlencode "tag_name=${TAG}" \
             --data-urlencode "name=${TAG}" \
@@ -476,7 +476,7 @@ jobs:
             --data-urlencode "body=${body}")
           rid=$(printf '%s' "$created" | python3 -c 'import sys,json;print(json.loads(sys.stdin.read(),strict=False).get("id",""))')
           if [ -z "$rid" ]; then
-            rid=$(curl -sS "$api/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" \
+            rid=$(curl -sS --max-time 60 --retry 3 --retry-delay 5 "$api/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" \
               | python3 -c 'import sys,json;print(json.loads(sys.stdin.read(),strict=False).get("id",""))')
           fi
           if [ -z "$rid" ]; then
@@ -486,9 +486,10 @@ jobs:
           echo "Gitee release id=${rid}"
 
           # 逐个资产同步：同名旧附件先删除，保证重跑幂等。
+          # 所有请求都带超时与重试：Gitee 上传偶发长时间不返回，不能挂死整个发布。
           for f in dist/*; do
             name=$(basename "$f")
-            curl -sS "$api/releases/${rid}/attach_files?access_token=${GITEE_TOKEN}" \
+            curl -sS --max-time 60 --retry 3 --retry-delay 5 "$api/releases/${rid}/attach_files?access_token=${GITEE_TOKEN}" \
               | python3 -c '
           import json, sys
           assets = json.loads(sys.stdin.read(), strict=False)
@@ -498,11 +499,11 @@ jobs:
           ' "$name" > "${RUNNER_TEMP}/stale-ids.txt"
             while read -r aid; do
               [ -n "$aid" ] || continue
-              curl -sS -o /dev/null -X DELETE \
+              curl -sS --max-time 60 --retry 3 --retry-delay 5 -o /dev/null -X DELETE \
                 "$api/releases/${rid}/attach_files/${aid}?access_token=${GITEE_TOKEN}"
             done < "${RUNNER_TEMP}/stale-ids.txt"
 
-            code=$(curl -sS -o "${RUNNER_TEMP}/upload.json" -w '%{http_code}' \
+            code=$(curl -sS --max-time 600 --retry 3 --retry-delay 5 -o "${RUNNER_TEMP}/upload.json" -w '%{http_code}' \
               -X POST "$api/releases/${rid}/attach_files" \
               -F "access_token=${GITEE_TOKEN}" -F "file=@${f}")
             echo "${name} -> HTTP ${code}"
