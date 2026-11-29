@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include <cstddef>
+
 namespace relayup_tests {
 
 void test_journal_manifest_binding()
@@ -233,6 +235,21 @@ void test_ffi()
     CHECK(relayup::wait_for_exit(pid, std::chrono::seconds(5)).ok());
 #endif
     relayup_manager_destroy(manager);
+
+    // ABI 3 旧调用方：结构体只到 bootstrap_exe 之前，库不得读取追加字段。
+    options.struct_size = offsetof(relayup_options, bootstrap_exe);
+    options.bootstrap_exe = reinterpret_cast<const char *>(0x1);
+    relayup_error legacy_error{};
+    relayup_manager *legacy =
+        relayup_manager_create(&options, &provider, public_key.c_str(), &legacy_error);
+    CHECK(legacy != nullptr);
+    if (legacy) {
+        relayup_manager_destroy(legacy);
+    } else {
+        relayup_error_free(&legacy_error);
+    }
+    options.struct_size = sizeof(options);
+    options.bootstrap_exe = nullptr;
 
     // 更新器本身由 noop 代替，替换动作由 applier 单测覆盖；这里只验证 ABI 流程。
 

@@ -5,6 +5,7 @@
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -152,7 +153,7 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
         return nullptr;
     }
     if (options->abi_version != RELAYUP_ABI_VERSION ||
-        options->struct_size < sizeof(relayup_options)) {
+        options->struct_size < offsetof(relayup_options, bootstrap_exe)) {
         fail(error, relayup::ErrorCode::Unsupported, "relayup_options ABI 版本不匹配", "ffi");
         return nullptr;
     }
@@ -180,6 +181,12 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
             cpp.state_file = path_from_utf8(options->state_file);
         cpp.install_root = path_from_utf8(options->install_root);
         cpp.updater_exe = path_from_utf8(options->updater_exe);
+        // bootstrap_exe 是追加字段：只有调用方结构体确实包含它时才读取。
+        if (options->struct_size >=
+            offsetof(relayup_options, bootstrap_exe) + sizeof(options->bootstrap_exe)) {
+            if (options->bootstrap_exe && options->bootstrap_exe[0] != '\0')
+                cpp.bootstrap_exe = path_from_utf8(options->bootstrap_exe);
+        }
         cpp.relaunch_exe = copy_string(options->relaunch_exe);
         if (options->relaunch_args && options->relaunch_args_len > 0) {
             cpp.relaunch_args.reserve(options->relaunch_args_len);

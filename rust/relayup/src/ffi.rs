@@ -28,6 +28,7 @@ pub(crate) struct RawOptions {
     require_platform_signature: i32,
     require_notarization: i32,
     require_signing_identity: i32,
+    bootstrap_exe: *const c_char,
 }
 
 #[repr(C)]
@@ -190,6 +191,10 @@ pub(crate) fn make_raw_options(
     };
     let install_root = keep.path(&options.install_root)?;
     let updater_exe = keep.path(&options.updater_exe)?;
+    let bootstrap_exe = match &options.bootstrap_exe {
+        Some(path) => keep.path(path)?,
+        None => ptr::null(),
+    };
     let relaunch_exe = keep.text(&options.relaunch_exe)?;
     let health_file = keep.text(&options.health_file)?;
     let updater_manifest = match &options.updater_manifest {
@@ -231,6 +236,7 @@ pub(crate) fn make_raw_options(
         require_platform_signature: i32::from(options.require_platform_signature),
         require_notarization: i32::from(options.require_notarization),
         require_signing_identity: i32::from(options.require_signing_identity),
+        bootstrap_exe,
     })
 }
 

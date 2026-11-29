@@ -44,6 +44,8 @@ pub struct UpdateOptions {
     pub state_file: Option<PathBuf>,
     pub install_root: PathBuf,
     pub updater_exe: PathBuf,
+    /// 可选的稳定 bootstrapper；非空时由它监督 `updater_exe`。
+    pub bootstrap_exe: Option<PathBuf>,
     pub relaunch_exe: String,
     pub relaunch_args: Vec<String>,
     pub health_file: String,
@@ -65,6 +67,7 @@ impl Default for UpdateOptions {
             state_file: None,
             install_root: PathBuf::new(),
             updater_exe: PathBuf::new(),
+            bootstrap_exe: None,
             relaunch_exe: String::new(),
             relaunch_args: Vec::new(),
             health_file: "update-health".into(),

@@ -365,5 +365,9 @@ void test_apply_install_root_guard();
 void test_apply_committed_idempotent();
 void test_apply_crash_recovery();
 void test_backup_cleanup();
+void test_bootstrap_fallback_apply();
+void test_bootstrap_recovers_after_backup();
+void test_bootstrap_terminates_hanging_worker();
+void test_bootstrap_recovers_stale_locks();
 
 } // namespace relayup_tests

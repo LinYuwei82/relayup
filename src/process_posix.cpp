@@ -3,10 +3,32 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
 namespace relayup {
+namespace {
+
+// bootstrapper 拉起的是自己的子进程：退出后会变成僵尸，kill(pid,0) 仍返回成功。
+// 先在非阻塞 waitpid 里收尸；不是子进程时再退回 kill 探测。
+bool reap_child_if_exited(pid_t pid, bool &is_child)
+{
+    int status = 0;
+    const pid_t result = ::waitpid(pid, &status, WNOHANG);
+    if (result == pid) {
+        is_child = true;
+        return true;
+    }
+    if (result == 0) {
+        is_child = true;
+        return false;
+    }
+    is_child = false;
+    return false;
+}
+
+} // namespace
 
 std::uint64_t current_pid()
 {
@@ -58,16 +80,40 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
     return static_cast<std::uint64_t>(pid);
 }
 
+bool is_process_alive(std::uint64_t pid)
+{
+    bool is_child = false;
+    if (reap_child_if_exited(static_cast<pid_t>(pid), is_child))
+        return false;
+    if (is_child)
+        return true;
+
+    if (::kill(static_cast<pid_t>(pid), 0) == 0)
+        return true;
+    return errno == EPERM;
+}
+
+Result<void> terminate_process(std::uint64_t pid)
+{
+    if (::kill(static_cast<pid_t>(pid), SIGKILL) != 0 && errno != ESRCH)
+        return make_error(ErrorCode::Internal, "kill 失败", "terminate", false, errno);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!is_process_alive(pid))
+            return {};
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return make_error(ErrorCode::Timeout, "等待进程结束超时（pid=" + std::to_string(pid) + "）",
+                      "terminate", true);
+}
+
 Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (::kill(static_cast<pid_t>(pid), 0) != 0) {
-            if (errno == ESRCH)
-                return {};
-            if (errno != EPERM)
-                return make_error(ErrorCode::Internal, "检测进程状态失败", "wait", false, errno);
-        }
+        if (!is_process_alive(pid))
+            return {};
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     return make_error(ErrorCode::Timeout,

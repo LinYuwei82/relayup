@@ -125,6 +125,11 @@ typedef struct relayup_options {
     int32_t require_platform_signature; // 0/1
     int32_t require_notarization;       // 0/1，仅 macOS
     int32_t require_signing_identity;   // 0/1，要求新包签名身份与当前安装一致
+
+    // 可空：稳定 bootstrapper 路径。非空时由它监督 updater_exe。
+    // 追加字段：ABI 3 旧调用方可以省略，库通过 struct_size 判断是否读取。
+    // 使用该字段的新调用方必须零初始化整个 relayup_options。
+    const char *bootstrap_exe;
 } relayup_options;
 
 typedef struct relayup_manager relayup_manager;

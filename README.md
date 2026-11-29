@@ -75,6 +75,7 @@ app/
   demo_main.cpp       主程序示例：check → stage → handoff
   integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
+  bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 tests/
@@ -514,6 +515,34 @@ cargo run --example app_integration
 
 bootstrapper 常驻且极小，负责“worker 起不来就重启/回滚”，可以覆盖“旧更新器 ack 后崩溃”这类窗口。
 如果更新器需要长期维护安全补丁，建议直接采用这种两层结构。
+
+### 6.6 独立 bootstrapper（`relayup_boot`）
+
+`relayup_boot` 是可选但推荐的稳定监督进程，用来闭合“进程链整体死亡后没人接手”的窗口：
+
+- 位于安装目录之外，自身不参与自更新；worker 仍由 `relayup_app` 承担，可被替换。
+- 主程序配置 `UpdateOptions::bootstrap_exe` 后，`apply_and_relaunch` 拉起 boot，
+  boot 再把 `updater_exe` 作为 `--worker` 启动。
+- 执行顺序：拿 `supervisor.lock` → 等主程序退出 → 按 `updater_manifest` 可选升级 worker
+  → 启动 worker（固定 `--no-self-update`）→ 监控退出码与总超时。
+- worker 失败或超时：先终止 worker，再由 boot 在进程内复用 `apply_journal` 兜底；
+  `applying/applied` 的崩溃恢复、健康检查与回滚都走同一套逻辑。
+- journal 进入 `committed/rolled_back` 视为完成；`rollback_blocked` 只记录并停止自动重试。
+- `apply.lock` / `supervisor.lock` 支持清理 pid 已不存在的陈旧锁，避免崩溃后永久卡死。
+
+```cpp
+options.bootstrap_exe = "/path/to/relayup_boot";
+options.updater_exe = "/path/to/relayup_app";
+```
+
+```bash
+./relayup_boot --apply <journal> --worker ./relayup_app \
+  --work <work> --install-root <install> --public-key "$RELAYUP_PUBLIC_KEY" \
+  --wait-pid <主程序 pid> --apply-timeout-ms 300000 --max-attempts 2
+```
+
+仍需宿主补齐的部分：如果要求“boot 自身崩溃后立即恢复”，需要 Windows Service / LaunchDaemon
+或登录时的一次性 RunOnce / LaunchAgent；boot 只负责在被启动后把 journal 推进到终态。
 
 ---
 

@@ -24,6 +24,10 @@ struct UpdateOptions {
     std::filesystem::path state_file;
     std::filesystem::path install_root;
     std::filesystem::path updater_exe;
+    // 可选：稳定 bootstrapper。设置后 apply_and_relaunch 拉起它，
+    // 由 bootstrapper 监督 updater_exe 并在失败时兜底 apply。
+    // bootstrapper 应位于安装目录之外且自身不参与自更新。
+    std::filesystem::path bootstrap_exe;
     std::string relaunch_exe;          // 相对 install_root 或绝对路径
     std::vector<std::string> relaunch_args;
     std::string health_file = "update-health";
@@ -66,6 +70,7 @@ struct StagedUpdate {
 };
 
 struct ApplyReceipt {
+    // 配置 bootstrap_exe 时返回 bootstrapper 的 PID，否则为更新器 PID。
     std::uint64_t updater_pid = 0;
     std::filesystem::path journal_path;
 };

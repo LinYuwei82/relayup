@@ -37,6 +37,7 @@ add_library(relayup_core STATIC
   src/auto_check.cpp
   src/ui.cpp
   src/self_update.cpp
+  src/bootstrap.cpp
 )
 
 if(APPLE)
@@ -65,6 +66,10 @@ target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweet
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)
 
+# 稳定 bootstrapper：监督 relayup_app、处理超时与兜底恢复，自身不参与自更新。
+add_executable(relayup_boot app/bootstrap_main.cpp)
+target_link_libraries(relayup_boot PRIVATE relayup_core)
+
 add_executable(relayup_demo app/demo_main.cpp)
 target_link_libraries(relayup_demo PRIVATE relayup_core)
 
@@ -78,6 +83,9 @@ add_executable(relayup_delta app/delta_main.cpp)
 target_link_libraries(relayup_delta PRIVATE relayup_core)
 
 enable_testing()
+add_executable(relayup_fake_worker tests/fake_worker.cpp)
+target_link_libraries(relayup_fake_worker PRIVATE relayup_core)
+
 add_executable(relayup_tests
   tests/test_main.cpp
   tests/test_core.cpp
@@ -88,8 +96,12 @@ add_executable(relayup_tests
   tests/test_platform_isolation.cpp
   tests/test_security.cpp
   tests/test_apply_recovery.cpp
+  tests/test_bootstrap.cpp
 )
 target_link_libraries(relayup_tests PRIVATE relayup_core)
+add_dependencies(relayup_tests relayup_fake_worker)
+target_compile_definitions(relayup_tests PRIVATE
+  "RELAYUP_FAKE_WORKER=\"$<TARGET_FILE:relayup_fake_worker>\"")
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。
   target_link_libraries(relayup_tests PRIVATE ws2_32)

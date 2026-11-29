@@ -21,4 +21,10 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
 // 匿名管道 EOF、pidfd 或（Windows）OpenProcess(SYNCHRONIZE)。
 Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout);
 
+// 进程是否仍然存在。仅用于清理陈旧锁等场景，PID 可能被系统复用。
+bool is_process_alive(std::uint64_t pid);
+
+// 强制结束进程；进程已经消失时视为成功。
+Result<void> terminate_process(std::uint64_t pid);
+
 } // namespace relayup

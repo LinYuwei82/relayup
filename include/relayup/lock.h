@@ -14,6 +14,11 @@ public:
     static Result<ScopedLock> acquire(const std::filesystem::path &directory,
                                       std::chrono::milliseconds wait = std::chrono::milliseconds{0});
 
+    // 与 acquire 相同，但锁目录存在且其中 pid 已不存在时，视为陈旧锁并清理后重试。
+    static Result<ScopedLock> acquire_recovering_stale(
+        const std::filesystem::path &directory,
+        std::chrono::milliseconds wait = std::chrono::milliseconds{0});
+
     ScopedLock() = default;
     ~ScopedLock();
     ScopedLock(const ScopedLock &) = delete;

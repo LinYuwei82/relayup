@@ -2,6 +2,7 @@
 
 #include "relayup/process.h"
 
+#include <cstdint>
 #include <fstream>
 #include <thread>
 
@@ -29,6 +30,31 @@ Result<ScopedLock> ScopedLock::acquire(const std::filesystem::path &directory,
                               "已有更新器在运行：" + directory.string(), "lock");
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+}
+
+Result<ScopedLock> ScopedLock::acquire_recovering_stale(const std::filesystem::path &directory,
+                                                        std::chrono::milliseconds wait)
+{
+    auto first = acquire(directory, wait);
+    if (first)
+        return first;
+    if (first.error().code != ErrorCode::AlreadyRunning)
+        return first;
+
+    std::uint64_t pid = 0;
+    {
+        std::ifstream pid_file(directory / "pid");
+        pid_file >> pid;
+    }
+    if (pid != 0 && is_process_alive(pid))
+        return first;
+
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied,
+                          "清理陈旧更新锁失败：" + ec.message(), "lock", false, ec.value());
+    return acquire(directory, wait);
 }
 
 ScopedLock::~ScopedLock()

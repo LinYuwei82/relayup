@@ -47,6 +47,10 @@ int main()
         test_apply_committed_idempotent();
         test_apply_crash_recovery();
         test_backup_cleanup();
+        test_bootstrap_fallback_apply();
+        test_bootstrap_recovers_after_backup();
+        test_bootstrap_terminates_hanging_worker();
+        test_bootstrap_recovers_stale_locks();
     } catch (const std::exception &error) {
         std::cerr << "unhandled exception: " << error.what() << "\n";
         return 99;

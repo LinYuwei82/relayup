@@ -40,6 +40,16 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
     return args;
 }
 
+// bootstrapper 复用同一组参数，并额外拿到需要监督的 worker 路径。
+std::vector<std::string> bootstrap_args(const UpdateOptions &options,
+                                        const std::filesystem::path &journal_path)
+{
+    std::vector<std::string> args = updater_args(options, journal_path);
+    args.push_back("--worker");
+    args.push_back(options.updater_exe.string());
+    return args;
+}
+
 } // namespace
 
 Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &staged)
@@ -73,13 +83,24 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
         return make_error(ErrorCode::NotFound,
                           "更新器不存在：" + options_.updater_exe.string(), "apply");
     }
+    // bootstrapper 是可选的稳定监督进程；启用后由它拉起并监督 updater_exe。
+    const bool use_bootstrapper = !options_.bootstrap_exe.empty();
+    const std::filesystem::path &spawn_exe =
+        use_bootstrapper ? options_.bootstrap_exe : options_.updater_exe;
+    if (!std::filesystem::is_regular_file(spawn_exe)) {
+        finish(UpdateState::Failed);
+        return make_error(ErrorCode::NotFound,
+                          "更新器/bootstrapper 不存在：" + spawn_exe.string(), "apply");
+    }
     if (!std::filesystem::is_regular_file(staged.journal_path)) {
         finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound, "journal 不存在", "apply");
     }
 
-    auto spawned = spawn_detached(options_.updater_exe,
-                                  updater_args(options_, staged.journal_path),
+    auto spawned = spawn_detached(spawn_exe,
+                                  use_bootstrapper
+                                      ? bootstrap_args(options_, staged.journal_path)
+                                      : updater_args(options_, staged.journal_path),
                                   options_.work_root);
     if (!spawned) {
         finish(UpdateState::Failed);

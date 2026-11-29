@@ -85,6 +85,43 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
     return static_cast<std::uint64_t>(process.dwProcessId);
 }
 
+bool is_process_alive(std::uint64_t pid)
+{
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!process)
+        return false;
+    const DWORD result = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return result == WAIT_TIMEOUT;
+}
+
+Result<void> terminate_process(std::uint64_t pid)
+{
+    HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
+                                 static_cast<DWORD>(pid));
+    if (!process) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_PARAMETER)
+            return {};
+        return make_error(ErrorCode::Internal, "OpenProcess 失败", "terminate", false,
+                          static_cast<int>(error));
+    }
+
+    if (!TerminateProcess(process, 1)) {
+        const DWORD error = GetLastError();
+        CloseHandle(process);
+        return make_error(ErrorCode::Internal, "TerminateProcess 失败", "terminate", false,
+                          static_cast<int>(error));
+    }
+
+    const DWORD result = WaitForSingleObject(process, 5000);
+    CloseHandle(process);
+    if (result == WAIT_TIMEOUT)
+        return make_error(ErrorCode::Timeout, "等待进程结束超时（pid=" + std::to_string(pid) + "）",
+                          "terminate", true);
+    return {};
+}
+
 Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
 {
     HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));

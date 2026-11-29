@@ -274,7 +274,8 @@ int main(int argc, char **argv)
     // 新更新器需要等旧更新器释放锁；普通启动不等待。
     const auto lock_wait = args.ack.empty() ? std::chrono::milliseconds{0}
                                             : std::chrono::seconds{30};
-    auto lock = relayup::ScopedLock::acquire(args.lock, lock_wait);
+    // 旧更新器若在上次交接中崩溃，锁目录会残留；清理 pid 已不存在的陈旧锁。
+    auto lock = relayup::ScopedLock::acquire_recovering_stale(args.lock, lock_wait);
     if (!lock) {
         append_log(args.work, "lock failed: " + lock.error().message);
         return 3;
