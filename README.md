@@ -1152,8 +1152,8 @@ sudo platform/linux/install-helper.sh \
 - systemd 的加固项（`RestrictAddressFamilies=AF_UNIX`、`PrivateTmp`、`NoNewPrivileges`）
   不限制安装根写入；GUI 应用的 `DISPLAY`/`WAYLAND_DISPLAY` 需宿主自行注入或改用用户级服务。
 - 卸载：`sudo platform/linux/uninstall-helper.sh`。
-- CI（ubuntu-latest）已覆盖 Linux 构建、全量单测与 helper 协议；systemd 运行时行为需在真实
-  Linux 主机上执行安装脚本验证。
+- CI（ubuntu-latest）已覆盖 Linux 构建、全量单测，并真实安装 `relayup-helper.service`、
+  通过 Unix socket 提交 journal 完成 systemd → 助手 → 结构化拒绝的往返验证。
 
 **所有平台**
 
