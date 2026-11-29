@@ -1,0 +1,45 @@
+# 发行说明（Release Notes）
+
+每个版本一个文件：`vX.Y.Z.md`，文件名必须与 Git tag 完全一致（含 `v` 前缀）。
+
+发布时按以下顺序取正文：
+
+1. 本目录下的 `vX.Y.Z.md`（首选，面向用户，人工维护）；
+2. 缺失时用 `git log --no-merges v<上一个 tag>..vX.Y.Z` 自动生成（仅兜底，不面向用户）。
+
+GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，否则两端内容会不一致。
+
+## 写法
+
+- 第一行标题固定为 `# relayup vX.Y.Z`，第二行写发布日期（`YYYY-MM-DD`）。
+- 按「新增 / 修复 / 变更 / 升级注意 / 产物」分组，没有内容的组直接省略。
+- 只写用户可感知的变化，不写内部重构细节或纯测试改动。
+- 「升级注意」必须写清协议版本（journal schema / helper protocol / health protocol /
+  C ABI / RLDP）、最低系统版本、是否需要重装 helper。
+- 「产物」列出本次发布的文件名，便于与 Release 资产逐一核对。
+
+## 模板
+
+```markdown
+# relayup vX.Y.Z
+
+YYYY-MM-DD
+
+## 新增
+- ...
+
+## 修复
+- ...
+
+## 升级注意
+- 协议不变：journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2。
+- ...
+
+## 产物
+- macOS arm64：`relayup-vX.Y.Z-macos-arm64.tar.gz`、`.dmg`
+- Windows x64：`relayup-vX.Y.Z-windows-x64.zip`
+- Linux x86_64：`relayup-vX.Y.Z-linux-x86_64.tar.gz`
+- 源码：`relayup-vX.Y.Z-source.tar.gz`
+
+校验：随发布附 `SHA256SUMS-*.txt`。
+```
