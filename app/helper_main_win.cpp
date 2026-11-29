@@ -28,6 +28,7 @@ struct Args {
     std::filesystem::path config;
     std::filesystem::path journal;
     std::optional<std::uint64_t> wait_pid;
+    std::optional<std::uint64_t> client_pid;
     bool check_only = false;
 };
 
@@ -63,6 +64,10 @@ bool parse_args(int argc, char **argv, Args &args)
             if (!next(value))
                 return false;
             args.wait_pid = static_cast<std::uint64_t>(std::stoull(value));
+        } else if (flag == "--client-pid") {
+            if (!next(value))
+                return false;
+            args.client_pid = static_cast<std::uint64_t>(std::stoull(value));
         } else if (flag == "--check") {
             args.check_only = true;
         } else {
@@ -117,14 +122,17 @@ std::filesystem::path process_image(DWORD pid)
     return result;
 }
 
-bool verify_parent(const HelperConfig &config)
+bool verify_client(const HelperConfig &config, std::optional<std::uint64_t> client_pid)
 {
     if (config.client_exe.empty())
         return true;
-    const auto parent = parent_pid(GetCurrentProcessId());
-    if (!parent)
+    // UAC 经由 AppInfo 创建进程，父 PID 不可靠；更新器显式传入 --client-pid。
+    const auto pid = client_pid
+                         ? std::optional<DWORD>(static_cast<DWORD>(*client_pid))
+                         : parent_pid(GetCurrentProcessId());
+    if (!pid)
         return false;
-    const auto image = process_image(*parent);
+    const auto image = process_image(*pid);
     if (image.empty())
         return false;
     return _wcsicmp(image.wstring().c_str(),
@@ -162,7 +170,8 @@ int main(int argc, char **argv)
         Args args;
         if (!parse_args(argc, argv, args)) {
             std::cerr << "usage: relayup_helper --config <relayup-helper.json> "
-                         "[--apply <journal> | --check] [--wait-pid <pid>]\n";
+                         "[--apply <journal> | --check] [--client-pid <pid>] "
+                         "[--wait-pid <pid>]\n";
             return 2;
         }
 
@@ -180,8 +189,9 @@ int main(int argc, char **argv)
             std::cout << "helper config ok: " << config.value().install_root << '\n';
             return 0;
         }
-        if (config.value().require_signed_client && !verify_parent(config.value())) {
-            std::cerr << "拒绝执行：父进程不是受信任的更新器\n";
+        if (config.value().require_signed_client &&
+            !verify_client(config.value(), args.client_pid)) {
+            std::cerr << "拒绝执行：调用方不是受信任的更新器\n";
             return 6;
         }
 

@@ -39,8 +39,10 @@ Result<HelperReply> submit_journal_to_helper(std::string_view helper_exe,
                           "缺少助手配置：" + config.string(), "helper-client");
 
     const std::wstring helper_path = helper.wstring();
-    const std::wstring parameters = L"--config " + quote(config.wstring()) + L" --apply " +
-                                    quote(journal_path.wstring());
+    const std::wstring parameters =
+        L"--config " + quote(config.wstring()) + L" --client-pid " +
+        std::to_wstring(GetCurrentProcessId()) + L" --apply " +
+        quote(journal_path.wstring());
 
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);

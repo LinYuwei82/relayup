@@ -1075,7 +1075,8 @@ feed/
 - 更新器调用：`relayup_app --apply <journal> --helper-service
   "C:\Program Files\relayup\relayup_helper.exe"`；客户端用 `ShellExecuteEx(runas)` 触发 UAC，
   等待提权进程退出码。
-- helper 校验父进程镜像路径必须等于配置的 `client_exe`，再校验 journal 的安装根、启动路径
+- helper 校验更新器显式传入的 `--client-pid` 镜像路径必须等于配置的 `client_exe`
+  （UAC 下父进程会变成 AppInfo，不能依赖 PPID），再校验 journal 的安装根、启动路径
   与签名清单绑定；替换完成后通过 shell 窗口的桌面用户令牌 `CreateProcessWithTokenW` 重启应用，
   避免 GUI 继承高完整性级别。
 - 生产必须用 Authenticode 签名（EV 或 Azure Trusted Signing 均可）；开发可用 `-AllowUnsigned`。
