@@ -1,6 +1,7 @@
 #include "relayup/update_manager.h"
 
 #include "relayup/binary_delta.h"
+#include "relayup/isolation.h"
 #include "relayup/mini_json.h"
 #include "relayup/platform_info.h"
 #include "relayup/process.h"
@@ -795,6 +796,26 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
     auto begun = begin(UpdateState::HandingOff, {UpdateState::Staged}, "apply");
     if (!begun)
         return begun.error();
+
+    // 提权/沙盒边界：当前进程写不了安装目录时，更新器（子进程）同样写不了。
+    // 沙盒应用必须改走 XPC/特权助手；普通应用需要以管理员/root 启动更新器。
+    std::error_code privilege_ec;
+    if (std::filesystem::exists(options_.install_root, privilege_ec) &&
+        !is_directory_writable(options_.install_root)) {
+        const auto privilege = classify_install_privilege(options_.install_root);
+        finish(UpdateState::Failed);
+        if (privilege == InstallPrivilege::BlockedBySandbox) {
+            return make_error(ErrorCode::Unsupported,
+                              "沙盒应用不能直接写入安装目录，请通过 XPC/特权助手安装："
+                                  + options_.install_root.string(),
+                              "apply");
+        }
+        const std::string reason = is_process_elevated()
+                                       ? "安装目录不可写（只读或权限不足）："
+                                       : "安装目录不可写，请以管理员/root 运行更新器或使用特权助手：";
+        return make_error(ErrorCode::PermissionDenied, reason + options_.install_root.string(),
+                          "apply");
+    }
 
     if (!std::filesystem::is_regular_file(options_.updater_exe)) {
         finish(UpdateState::Failed);

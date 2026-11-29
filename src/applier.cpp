@@ -1,5 +1,7 @@
 #include "relayup/applier.h"
 
+#include "relayup/isolation.h"
+
 #include "relayup/platform_signature.h"
 #include "relayup/process.h"
 #include "relayup/provider.h"
@@ -282,6 +284,12 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
         return make_error(ErrorCode::InvalidJournal, "install_root 必须是绝对路径", "apply");
     if (install_root == install_root.root_path())
         return make_error(ErrorCode::InvalidJournal, "拒绝把根目录作为安装目录", "apply");
+    // 特权助手/XPC 边界：除目录一致外，还要求启动路径不越出安装目录。
+    if (options.enforce_helper_boundary) {
+        auto boundary = validate_helper_request(journal, options.expected_install_root);
+        if (!boundary)
+            return boundary.error();
+    }
     if (!options.expected_install_root.empty() &&
         install_root.lexically_normal() !=
             options.expected_install_root.lexically_normal())

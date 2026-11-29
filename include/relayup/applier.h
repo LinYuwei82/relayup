@@ -24,6 +24,9 @@ struct ApplyOptions {
     // journal 绑定的签名清单公钥（base64）。journal 含绑定时必须提供，
     // 由更新器重新验签并核对版本/build/产物哈希。
     std::string manifest_public_key;
+    // 特权助手/XPC 模式：要求 install_root 与 expected_install_root 一致，
+    // 且 relaunch_exe / health_file 不越出安装目录。由 --xpc-helper 开启。
+    bool enforce_helper_boundary = false;
 };
 
 // 更新器侧执行：校验 payload → 备份旧目录 → 原子换目录 → 启动新程序

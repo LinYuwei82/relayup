@@ -5,6 +5,7 @@
 #include "relayup/binary_delta.h"
 #include "relayup/ffi.h"
 #include "relayup/http.h"
+#include "relayup/isolation.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
 #include "relayup/mini_json.h"
@@ -2185,6 +2186,74 @@ void test_platform_filter()
     remove_tree(root);
 }
 
+void test_isolation_boundaries()
+{
+    const auto root = make_temp("isolation");
+
+    // 测试进程不是沙盒应用；探针能识别可写/不存在目录。
+    const bool sandboxed = relayup::is_app_sandboxed();
+    CHECK(!sandboxed);
+    CHECK(relayup::is_directory_writable(root));
+    CHECK(!relayup::is_directory_writable(root / "missing"));
+    CHECK(relayup::classify_install_privilege(root) ==
+          relayup::InstallPrivilege::Writable);
+    if (!sandboxed) {
+        CHECK(relayup::classify_install_privilege(root / "missing") ==
+              relayup::InstallPrivilege::NeedsElevation);
+    }
+
+    const auto install = root / "install";
+    write_text(install / "MyApp", "stub");
+    relayup::Journal journal;
+    journal.install_root = install.string();
+    journal.relaunch_exe = "MyApp";
+    journal.health_file = "update-health";
+
+    CHECK(relayup::validate_helper_request(journal, install).ok());
+    CHECK(!relayup::validate_helper_request(journal, root / "other").ok());
+    CHECK(!relayup::validate_helper_request(journal, {}).ok());
+
+    // relaunch_exe 绝对路径越出安装目录：拒绝。
+    journal.relaunch_exe = (root / "outside" / "evil").string();
+    auto outside = relayup::validate_helper_request(journal, install);
+    CHECK(!outside.ok());
+    CHECK(!outside.ok() && outside.error().code == relayup::ErrorCode::InvalidJournal);
+
+    // 安装目录内的绝对路径：允许。
+    journal.relaunch_exe = (install / "bin" / "MyApp").string();
+    CHECK(relayup::validate_helper_request(journal, install).ok());
+
+    // 相对路径包含 ".."：拒绝。
+    journal.relaunch_exe = "../evil";
+    CHECK(!relayup::validate_helper_request(journal, install).ok());
+
+    // health_file 同样受安装目录约束。
+    journal.relaunch_exe = "MyApp";
+    journal.health_file = (root / "outside-health").string();
+    CHECK(!relayup::validate_helper_request(journal, install).ok());
+    journal.health_file = "update-health";
+    CHECK(relayup::validate_helper_request(journal, install).ok());
+
+    // apply_journal 的助手模式在换目录前就拒绝越界 journal。
+    {
+        relayup::Journal boundary_journal;
+        boundary_journal.product = "test";
+        boundary_journal.install_root = install.string();
+        boundary_journal.staging_root = (root / "staging").string();
+        boundary_journal.relaunch_exe = noop_executable().string();
+        relayup::ApplyOptions options;
+        options.expected_install_root = install;
+        options.enforce_helper_boundary = true;
+        auto applied =
+            relayup::apply_journal(boundary_journal, root / "journal.json", options);
+        CHECK(!applied.ok());
+        CHECK(!applied.ok() &&
+              applied.error().code == relayup::ErrorCode::InvalidJournal);
+    }
+
+    remove_tree(root);
+}
+
 void test_journal_manifest_binding()
 {
     const auto root = make_temp("journal-binding");
@@ -3072,6 +3141,7 @@ int main()
         test_binary_delta_patch();
         test_multi_baseline_delta();
         test_platform_filter();
+        test_isolation_boundaries();
         test_journal_manifest_binding();
         test_ffi();
         test_platform_signature();

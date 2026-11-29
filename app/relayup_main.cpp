@@ -33,6 +33,7 @@ struct Args {
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
+    bool xpc_helper = false;
 };
 
 void append_log(const std::filesystem::path &work, const std::string &message)
@@ -110,6 +111,8 @@ Args parse_args(int argc, char **argv, bool &ok)
             args.require_notarization = true;
         } else if (flag == "--require-signing-identity") {
             args.require_signing_identity = true;
+        } else if (flag == "--xpc-helper") {
+            args.xpc_helper = true;
         } else {
             ok = false;
             return args;
@@ -138,7 +141,7 @@ int main(int argc, char **argv)
                      "[--current-updater-version <ver>] "
                      "[--current-updater-build <n>] [--no-self-update] "
                      "[--require-platform-signature] [--require-notarization] "
-                     "[--require-signing-identity]\n";
+                     "[--require-signing-identity] [--xpc-helper]\n";
         return 2;
     }
 
@@ -177,6 +180,21 @@ int main(int argc, char **argv)
     if (!args.abort.empty() && std::filesystem::exists(args.abort)) {
         append_log(args.work, "self-update abort marker found; exit");
         return 0;
+    }
+
+    // XPC/特权助手模式：只接受带签名绑定的 journal + 预配置安装根，
+    // 避免被沙盒内应用借用助手写入任意目录。
+    if (args.xpc_helper) {
+        if (args.install_root.empty() || args.public_key.empty()) {
+            append_log(args.work,
+                       "xpc-helper rejected: missing --install-root or --public-key");
+            return 6;
+        }
+        if (journal.value().manifest_raw.empty()) {
+            append_log(args.work,
+                       "xpc-helper rejected: journal has no signed manifest binding");
+            return 6;
+        }
     }
 
     if (args.wait_pid) {
@@ -238,6 +256,7 @@ int main(int argc, char **argv)
     options.require_notarization = args.require_notarization;
     options.require_signing_identity = args.require_signing_identity;
     options.manifest_public_key = args.public_key;
+    options.enforce_helper_boundary = args.xpc_helper;
     auto applied = relayup::apply_journal(journal.take(), args.journal, options);
     if (!applied) {
         append_log(args.work, "apply failed at " + applied.error().stage + ": " +
