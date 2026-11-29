@@ -25,4 +25,8 @@ struct PlatformSignatureOptions {
 Result<void> verify_platform_signature(const std::filesystem::path &target,
                                        const PlatformSignatureOptions &options);
 
+// 读取 Authenticode 签名证书的 SHA-1 指纹（大写十六进制，无分隔符）。
+// 仅 Windows 实现；其他平台返回 Unsupported。用于把受信任客户端固定到签名证书。
+Result<std::string> read_signer_thumbprint(const std::filesystem::path &target);
+
 } // namespace relayup

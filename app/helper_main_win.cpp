@@ -4,11 +4,13 @@
 #include "relayup/applier.h"
 #include "relayup/helper_protocol.h"
 #include "relayup/journal.h"
+#include "relayup/platform_signature.h"
 #include "relayup/process.h"
 
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -122,21 +124,67 @@ std::filesystem::path process_image(DWORD pid)
     return result;
 }
 
+bool same_thumbprint(const std::string &actual, const std::string &expected)
+{
+    auto normalize = [](const std::string &value) {
+        std::string output;
+        output.reserve(value.size());
+        for (unsigned char ch : value) {
+            if (std::isspace(ch) != 0)
+                continue;
+            output.push_back(static_cast<char>(std::toupper(ch)));
+        }
+        return output;
+    };
+    return normalize(actual) == normalize(expected);
+}
+
 bool verify_client(const HelperConfig &config, std::optional<std::uint64_t> client_pid)
 {
-    if (config.client_exe.empty())
-        return true;
+    // 受信任更新器必须显式配置镜像路径；缺配置时无法完成任何身份校验。
+    if (config.client_exe.empty()) {
+        std::cerr << "拒绝执行：配置缺少 client_exe\n";
+        return false;
+    }
     // UAC 经由 AppInfo 创建进程，父 PID 不可靠；更新器显式传入 --client-pid。
     const auto pid = client_pid
                          ? std::optional<DWORD>(static_cast<DWORD>(*client_pid))
                          : parent_pid(GetCurrentProcessId());
-    if (!pid)
+    if (!pid) {
+        std::cerr << "拒绝执行：无法获取更新器 PID\n";
         return false;
+    }
     const auto image = process_image(*pid);
-    if (image.empty())
+    if (image.empty()) {
+        std::cerr << "拒绝执行：无法读取更新器镜像路径\n";
         return false;
-    return _wcsicmp(image.wstring().c_str(),
-                    std::filesystem::path(config.client_exe).wstring().c_str()) == 0;
+    }
+    if (_wcsicmp(image.wstring().c_str(),
+                 std::filesystem::path(config.client_exe).wstring().c_str()) != 0) {
+        std::cerr << "拒绝执行：更新器镜像与配置不一致\n";
+        return false;
+    }
+
+    // 路径可能被替换，必须再验证 Authenticode 签名；WinVerifyTrust 同时
+    // 校验证书链与时间戳，保证签名在签名时刻有效。
+    PlatformSignatureOptions options;
+    options.enabled = true;
+    if (auto verified = verify_platform_signature(image, options); !verified) {
+        std::cerr << "拒绝执行：更新器签名校验失败：" << verified.error().message << '\n';
+        return false;
+    }
+    if (!config.client_identifier.empty()) {
+        auto thumbprint = read_signer_thumbprint(image);
+        if (!thumbprint) {
+            std::cerr << "拒绝执行：无法读取更新器签名证书指纹\n";
+            return false;
+        }
+        if (!same_thumbprint(thumbprint.value(), config.client_identifier)) {
+            std::cerr << "拒绝执行：更新器签名证书与配置不一致\n";
+            return false;
+        }
+    }
+    return true;
 }
 
 // 通过 shell 窗口找到桌面用户令牌；提权进程不能把高完整性令牌传给 GUI。

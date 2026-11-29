@@ -25,6 +25,8 @@ struct HelperConfig {
     std::vector<std::string> manifest_public_keys;
     std::string service_name = "com.relayup.helper";
     bool require_signed_client = true;
+    // macOS: bundle identifier；Windows: 允许的客户端签名证书 SHA-1 指纹
+    // （大写十六进制）。为空时只校验 Authenticode 签名有效性，不固定证书。
     std::string client_identifier;
     std::string client_team_id;
     std::string client_exe;

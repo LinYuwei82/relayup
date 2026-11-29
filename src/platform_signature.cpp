@@ -191,6 +191,15 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
     return {};
 }
 
+Result<std::string> read_signer_thumbprint(const std::filesystem::path &target)
+{
+    if (!std::filesystem::is_regular_file(target))
+        return make_error(ErrorCode::NotFound,
+                          "签名指纹目标不存在：" + display_path(target),
+                          "platform-signature");
+    return signer_thumbprint(target);
+}
+
 #elif defined(__APPLE__)
 
 namespace {
@@ -397,6 +406,13 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
     return {};
 }
 
+Result<std::string> read_signer_thumbprint(const std::filesystem::path &)
+{
+    return make_error(ErrorCode::Unsupported,
+                      "当前平台不支持读取 Authenticode 签名指纹",
+                      "platform-signature");
+}
+
 #else // Linux
 
 // Linux 没有统一的系统级可执行文件签名校验机制。
@@ -412,6 +428,13 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
                           "platform-signature");
     return make_error(ErrorCode::SignatureInvalid,
                       "Linux 不支持平台签名校验；请使用清单 Ed25519 签名",
+                      "platform-signature");
+}
+
+Result<std::string> read_signer_thumbprint(const std::filesystem::path &)
+{
+    return make_error(ErrorCode::Unsupported,
+                      "当前平台不支持读取 Authenticode 签名指纹",
                       "platform-signature");
 }
 

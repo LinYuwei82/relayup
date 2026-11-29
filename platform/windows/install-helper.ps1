@@ -53,13 +53,16 @@ if ($PublicKey.Count -eq 0) {
 if ($HealthTimeoutMs -le 0 -or $MaxPayloadBytes -eq 0 -or $MaxPayloadFiles -eq 0) {
   throw "健康超时与资源上限必须大于零"
 }
+$clientThumbprint = ""
 if (-not $AllowUnsigned) {
-  foreach ($binary in @($Helper, $Boot)) {
+  # 受信任更新器同样必须签名；其证书指纹写入 client_identifier 供助手固定。
+  foreach ($binary in @($Helper, $Boot, $ClientExe)) {
     $signature = Get-AuthenticodeSignature -LiteralPath $binary
     if ($signature.Status -ne "Valid") {
       throw "二进制签名无效（${binary}: $($signature.Status)）；生产环境必须 Authenticode 签名，开发可用 -AllowUnsigned"
     }
   }
+  $clientThumbprint = $signature.SignerCertificate.Thumbprint
 }
 
 $systemSid = [Security.Principal.SecurityIdentifier]::new("S-1-5-18")
@@ -131,10 +134,10 @@ $config = [ordered]@{
   relaunch_args              = @($RelaunchArg)
   service_name               = "relayup.helper"
   public_keys                = @($PublicKey)
-  client_identifier          = ""
+  client_identifier          = $clientThumbprint
   client_team_id             = ""
   client_exe                 = (Resolve-Path -LiteralPath $ClientExe).Path
-  require_signed_client      = $true
+  require_signed_client      = (-not $AllowUnsigned)
   require_platform_signature = $RequirePlatformSignature.IsPresent
   require_notarization       = $RequireNotarization.IsPresent
   require_signing_identity   = $RequireSigningIdentity.IsPresent
