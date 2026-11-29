@@ -68,6 +68,9 @@ target_link_libraries(relayup_app PRIVATE relayup_core)
 add_executable(relayup_demo app/demo_main.cpp)
 target_link_libraries(relayup_demo PRIVATE relayup_core)
 
+add_executable(relayup_integration app/integration_main.cpp)
+target_link_libraries(relayup_integration PRIVATE relayup_core)
+
 add_executable(relayup_sign app/sign_main.cpp)
 target_link_libraries(relayup_sign PRIVATE relayup_core)
 

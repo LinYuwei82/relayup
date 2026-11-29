@@ -73,6 +73,7 @@ src/                  对应实现；process_posix.cpp / process_win.cpp 按平�
   http_transport_win.cpp  Windows WinHTTP
 app/
   demo_main.cpp       主程序示例：check → stage → handoff
+  integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
@@ -194,7 +195,47 @@ if (checked && checked.value().available) {
   更新器用受信的 `--public-key` 重新验签，并核对版本、build 与产物哈希。缺公钥或验签失败直接拒绝执行。
 - 完整状态机、journal 持久化状态、自更新交接子状态机与崩溃恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)。
 
-### 5.1 HttpProvider
+### 5.1 应用内接入（后台线程 + 事件队列）
+
+完整可运行代码见 [app/integration_main.cpp](app/integration_main.cpp)：`UpdateManager` 放在工作线程，
+UI 线程只消费事件；用 `std::stop_source` 支持下载中取消，并演示 `skip()`、Release Notes 与错误分类。
+
+```cpp
+std::stop_source stop;
+std::thread worker([&] {
+    relayup::UpdateManager manager(options, provider, verifier);
+    auto checked = manager.check("1.0.0", 1, stop.get_token());
+    if (!checked || !checked.value().available)
+        return; // 投递 UpToDate / Failed 事件
+
+    auto staged = manager.download_and_stage(
+        checked.value().info, stop.get_token(),
+        [&](std::uint64_t done, std::uint64_t total) {
+            // 把进度投递到 UI 事件队列，不要在工作者线程里直接操作界面
+        });
+    if (!staged)
+        return; // Cancelled / 可重试错误
+
+    auto receipt = manager.apply_and_relaunch(staged.value());
+    if (receipt)
+        std::exit(0); // 更新器已接管安装，业务进程必须退出
+});
+
+// UI 线程：窗口关闭时 stop.request_stop(); worker.join();
+```
+
+构建与运行：
+
+```bash
+cmake --build build --target relayup_integration
+RELAYUP_FEED=./feed RELAYUP_INSTALL=./MyApp.app RELAYUP_WORK=/tmp/myapp-update \
+RELAYUP_UPDATER=./MyApp.app/Contents/MacOS/relayup_app \
+RELAYUP_PUBLIC_KEY="$RELAYUP_PUBLIC_KEY" ./build/relayup_integration
+```
+
+`RELAYUP_APPLY=0` 只暂存、不交接；`RELAYUP_SKIP=1` 发现更新后直接调用 `manager.skip()`。
+
+### 5.2 HttpProvider
 
 ```cpp
 relayup::HttpProviderOptions http;
@@ -219,7 +260,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - TLS：由 NSURLSession / WinHTTP 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
 - 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)；与 Sparkle 的完整设计对齐见 [docs/sparkle-alignment.md](docs/sparkle-alignment.md)。
 
-### 5.2 Rust 接入（C ABI）
+### 5.3 Rust 接入（C ABI）
 
 Rust 应用不需要重写更新逻辑：`include/relayup/ffi.h` 提供稳定的 C ABI，
 [rust/relayup](rust/relayup) 是安全封装 crate，复用同一套验签、journal 绑定、增量与回滚。
