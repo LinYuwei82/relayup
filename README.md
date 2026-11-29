@@ -29,8 +29,8 @@
 
 **非目标（留给后续版本）**
 
-- Linux systemd 服务：本项目提供隔离边界、`--xpc-helper` 校验与权限探测；
-  macOS 的 XPC/LaunchDaemon 助手与 Windows UAC 提权安装器已内置（见第 9 节）。
+- GUI 会话集成：Linux systemd 服务以 root 运行并降权重启进程，但不会注入桌面会话的
+  `DISPLAY`/`WAYLAND_DISPLAY`；Windows 常驻服务与 macOS LaunchAgent 同理，由宿主按平台接入。
 
 ---
 
@@ -88,12 +88,14 @@ app/
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
   helper_main.cpp     macOS 特权助手：XPC Mach service 入口
   helper_main_win.cpp Windows 一次性提权安装器：UAC manifest + journal 应用
+  helper_main_linux.cpp Linux 特权助手：systemd + Unix domain socket
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP1 二进制补丁与清单元数据
 assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
 platform/macos/       LaunchDaemon plist 模板与特权助手安装/卸载脚本
 platform/windows/     UAC manifest、资源脚本与提权安装器安装/卸载脚本
+platform/linux/       systemd unit 与特权助手安装/卸载脚本
 tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
@@ -216,6 +218,9 @@ if (checked && checked.value().available) {
 - Windows 提权安装器：`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，
   读取安装时写入的 `relayup-helper.json`，校验父进程后应用 journal，并以桌面用户令牌重启应用；
   `platform/windows/` 提供 PowerShell 安装/卸载脚本。详见第 9 节。
+- Linux 特权服务：`relayup_helper` + `relayup-helper.service` 以 systemd 常驻，监听
+  Unix domain socket；按 `SO_PEERCRED` 校验客户端 uid，校验 journal 后应用更新。
+  `platform/linux/` 提供安装/卸载脚本。详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
   （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。
 - 隔离边界：`classify_install_privilege` 区分可写/需提权/沙盒受限；`apply_and_relaunch` 在不可写时提前拒绝；
@@ -1124,17 +1129,39 @@ sudo platform/macos/install-helper.sh \
 - 完整接入步骤、清单示例、回滚/崩溃恢复与排障见
   [docs/linux-single-file.md](docs/linux-single-file.md)。
 
+**Linux 特权服务（systemd + Unix socket）**
+
+```bash
+sudo platform/linux/install-helper.sh \
+  --helper ./build/relayup_helper \
+  --install-root /opt/MyApp \
+  --public-key "$RELAYUP_PUBLIC_KEY" \
+  --client-uid "$(id -u "$USER")" --client-gid "$(id -g "$USER")"
+```
+
+- 脚本安装 `/usr/local/libexec/relayup/relayup_helper`，写入 `/etc/relayup/helper.json`，
+  安装 `relayup-helper.service` 并 `systemctl enable --now`；`RuntimeDirectory=relayup`
+  创建 `/run/relayup`。
+- 协议与 macOS/Windows 相同，只是传输改为 4 字节大端长度前缀 + JSON 的 Unix socket；
+  默认 `/run/relayup/helper.sock`（配置里的 `service_name`）。
+- 助手用 `SO_PEERCRED` 校验客户端 uid：允许 root 与配置的 `relaunch_uid`；
+  socket 权限 `0660` 并 chown 到 `relaunch_gid`，其他用户无法连接。
+- 更新器调用：`relayup_app --apply <journal> --helper-service /run/relayup/helper.sock`。
+- systemd 的加固项（`RestrictAddressFamilies=AF_UNIX`、`PrivateTmp`、`NoNewPrivileges`）
+  不限制安装根写入；GUI 应用的 `DISPLAY`/`WAYLAND_DISPLAY` 需宿主自行注入或改用用户级服务。
+- 卸载：`sudo platform/linux/uninstall-helper.sh`。
+
 **所有平台**
 
 - 更新器用 `/MT`（Windows）或静态链接，减少目标机缺运行库的失败。
 - 目录模式要求 `staging_root` 和 `install_root` 在同一文件系统，否则 `rename` 会失败；
   单文件模式会把产物复制到目标目录再 `rename`，可以跨文件系统。
 - 备份目录保留策略要明确：立即删除、保留 N 天、或只保留上一版。
-- 系统级安装目录（macOS `/Applications`、Windows `Program Files`）通常不可写：
+- 系统级安装目录（macOS `/Applications`、Windows `Program Files`、Linux `/opt`）通常不可写：
   `apply_and_relaunch` 会提前返回 `PermissionDenied`；需要宿主提供提权机制或改用用户级安装。
   macOS 使用第 9 节的 `relayup_helper`（XPC/LaunchDaemon），Windows 使用 `relayup_helper.exe`
-  （UAC 提权）；`--xpc-helper` 仍保留给由宿主自行拉起的特权进程，它只接受带签名清单绑定的
-  journal 和预配置安装根。
+  （UAC 提权），Linux 使用 systemd + Unix socket 助手；`--xpc-helper` 仍保留给由宿主自行拉起的
+  特权进程，它只接受带签名清单绑定的 journal 和预配置安装根。
 
 ---
 

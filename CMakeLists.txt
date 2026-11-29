@@ -70,7 +70,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(relayup_core PRIVATE
     src/process_posix.cpp
     src/http_transport_linux.cpp
-    src/helper_client_stub.cpp
+    src/helper_client_linux.cpp
   )
   target_link_libraries(relayup_core PUBLIC CURL::libcurl)
 else()
@@ -109,6 +109,10 @@ elseif(WIN32)
   target_link_libraries(relayup_helper PRIVATE relayup_core)
   # rc.exe 需要找到同目录的 manifest。
   target_include_directories(relayup_helper PRIVATE platform/windows)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # systemd 服务：root 运行，监听 Unix domain socket。
+  add_executable(relayup_helper app/helper_main_linux.cpp)
+  target_link_libraries(relayup_helper PRIVATE relayup_core)
 endif()
 
 enable_testing()

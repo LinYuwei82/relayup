@@ -1,0 +1,24 @@
+[Unit]
+Description=Relayup privileged update helper
+Documentation=https://github.com/LinYuwei82/relayup
+After=local-fs.target
+ConditionPathExists=/etc/relayup/helper.json
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/relayup/relayup_helper --config /etc/relayup/helper.json
+RuntimeDirectory=relayup
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
