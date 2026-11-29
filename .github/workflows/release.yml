@@ -86,6 +86,15 @@ jobs:
             -ov -format UDZO \
             "dist/relayup-${VERSION}-macos-${ARCH}.dmg"
 
+      - name: Sign disk image (optional)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          dmg="dist/relayup-${VERSION}-macos-${ARCH}.dmg"
+          codesign --force --timestamp --sign "$SIGN_IDENTITY" "$dmg"
+          codesign --verify --verbose=2 "$dmg"
+
       - name: Notarize and staple (optional)
         if: env.HAS_SIGNING_CERT == 'true' && env.HAS_NOTARY_CREDS == 'true'
         env:
