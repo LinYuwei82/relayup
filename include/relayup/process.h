@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace relayup {
@@ -22,11 +23,27 @@ struct SpawnCredentials {
     void *windows_token = nullptr;
 };
 
-// 启动一个脱离父进程的更新器。父进程随后应尽快退出。
+using SpawnEnvironment = std::vector<std::pair<std::string, std::string>>;
+
+struct SpawnedProcess {
+    std::uint64_t pid = 0;
+    std::string start_id;
+};
+
+// 启动一个脱离父进程的进程，并返回 PID + 启动标识，避免恢复时误认复用 PID。
+Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
+                                         const std::vector<std::string> &args,
+                                         const std::filesystem::path &working_dir = {},
+                                         const SpawnCredentials &credentials = {},
+                                         const SpawnEnvironment &environment = {});
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
                                      const std::vector<std::string> &args,
                                      const std::filesystem::path &working_dir = {},
-                                     const SpawnCredentials &credentials = {});
+                                     const SpawnCredentials &credentials = {},
+                                     const SpawnEnvironment &environment = {});
+
+Result<std::string> process_start_id(std::uint64_t pid);
+bool process_matches(std::uint64_t pid, std::string_view start_id);
 
 // 等待目标进程退出。POSIX 骨架用 kill(pid,0) 轮询；生产环境建议改用
 // 匿名管道 EOF、pidfd 或（Windows）OpenProcess(SYNCHRONIZE)。

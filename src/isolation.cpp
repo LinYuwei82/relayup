@@ -138,49 +138,4 @@ InstallPrivilege classify_install_privilege(const std::filesystem::path &install
     return InstallPrivilege::NeedsElevation;
 }
 
-Result<void> validate_helper_request(const Journal &journal,
-                                     const std::filesystem::path &expected_install_root)
-{
-    if (expected_install_root.empty() || !expected_install_root.is_absolute())
-        return make_error(ErrorCode::InvalidJournal,
-                          "助手模式必须提供绝对路径的预期安装目录", "helper");
-
-    const std::filesystem::path install_root(journal.install_root);
-    if (install_root.empty() || !install_root.is_absolute())
-        return make_error(ErrorCode::InvalidJournal, "install_root 必须是绝对路径", "helper");
-    if (install_root == install_root.root_path())
-        return make_error(ErrorCode::InvalidJournal, "拒绝把根目录作为安装目录", "helper");
-    if (!same_path(install_root, expected_install_root))
-        return make_error(ErrorCode::InvalidJournal,
-                          "journal install_root 与助手预配置目录不一致：" +
-                              install_root.string(),
-                          "helper");
-
-    const std::filesystem::path exe(journal.relaunch_exe);
-    if (exe.empty())
-        return make_error(ErrorCode::InvalidJournal, "journal 缺少 relaunch_exe", "helper");
-    if (exe.is_absolute()) {
-        if (!is_within(exe, install_root))
-            return make_error(ErrorCode::InvalidJournal,
-                              "relaunch_exe 超出安装目录：" + exe.string(), "helper");
-    } else if (!is_safe_relative(exe)) {
-        return make_error(ErrorCode::InvalidJournal,
-                          "relaunch_exe 不是安全的相对路径：" + exe.string(), "helper");
-    }
-
-    if (!journal.health_file.empty()) {
-        const std::filesystem::path health(journal.health_file);
-        if (health.is_absolute()) {
-            if (!is_within(health, install_root))
-                return make_error(ErrorCode::InvalidJournal,
-                                  "health_file 超出安装目录：" + health.string(), "helper");
-        } else if (!is_safe_relative(health)) {
-            return make_error(ErrorCode::InvalidJournal,
-                              "health_file 不是安全的相对路径：" + health.string(), "helper");
-        }
-    }
-
-    return {};
-}
-
 } // namespace relayup

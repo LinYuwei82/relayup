@@ -21,9 +21,10 @@ relayup 的公钥必须内置在客户端与更新器中，绝不从清单动态
 2. 清单未声明 `key_id`：按顺序尝试所有未吊销密钥，任一匹配即通过（旧清单兼容）。
 3. 全部密钥都已吊销：直接拒绝，不会退化为“无签名可用”。
 
-`journal` 会记录验签实际命中的 `manifest_key_id`。更新器重新验签时：
-- 旧 journal 该字段为空 → 行为与旧版本一致（尝试全部可信密钥）；
-- 新 journal 该字段非空 → 只接受该 id 的密钥，并与签名清单中的 `key_id` 交叉核对。
+schema 2 journal 会记录验签实际命中的 `manifest_key_id`。更新器重新验签时：
+- 字段非空 → 只接受该 id 的密钥，并与签名清单中的 `key_id` 交叉核对；
+- 字段为空 → 表示签名清单未选择带 id 的密钥，按顺序尝试全部未吊销可信密钥；
+- v1 journal 不由 v2 兼容读取，不能按旧行为继续安装。
 
 ## 3. 生成本地密钥
 
@@ -88,7 +89,9 @@ relayup::UpdateManager manager(options, std::move(provider),
 更新器与 bootstrapper 的 `--public-key` 可以重复传入，轮换期把新旧规格都带上：
 
 ```bash
-relayup_app --apply journal.json \
+relayup_app --apply /work/journal-<update_id>.json \
+  --product myapp --install-root /opt/myapp \
+  --payload /work/stage-2.0.0/payload --relaunch-exe myapp --work /work \
   --public-key "release-2025-a=$KEY_A" \
   --public-key "release-2026-b=$KEY_B"
 ```

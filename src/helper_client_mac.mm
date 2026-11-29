@@ -65,16 +65,20 @@ void consume_event(const std::shared_ptr<ReplyState> &state, xpc_object_t event)
 
 } // namespace
 
-Result<HelperReply> submit_journal_to_helper(std::string_view service_name,
-                                             const std::filesystem::path &journal_path,
-                                             std::chrono::milliseconds timeout)
+Result<HelperReply> submit_update_to_helper(std::string_view service_name,
+                                            const Journal &update,
+                                            const std::filesystem::path &payload_path,
+                                            std::chrono::milliseconds timeout)
 {
     if (service_name.empty())
         return make_error(ErrorCode::InvalidState, "缺少特权服务名", "helper-client");
-    if (journal_path.empty() || !journal_path.is_absolute())
-        return make_error(ErrorCode::InvalidState, "journal 必须是绝对路径", "helper-client");
+    if (payload_path.empty() || !payload_path.is_absolute())
+        return make_error(ErrorCode::InvalidState, "payload 必须是绝对路径", "helper-client");
+    auto identity = validate_journal_identity(update);
+    if (!identity)
+        return identity.error();
 
-    const std::string request = helper_request_json(journal_path);
+    const std::string request = helper_request_json(update, payload_path);
     const std::string service(service_name);
 
     auto state = std::make_shared<ReplyState>();

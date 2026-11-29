@@ -16,6 +16,7 @@
 //
 // RELAYUP_APPLY=0 只暂存不交接；RELAYUP_SKIP=1 在发现更新后直接跳过该版本。
 
+#include "relayup/health.h"
 #include "relayup/http.h"
 #include "relayup/provider.h"
 #include "relayup/update_manager.h"
@@ -396,6 +397,13 @@ void print_event(const UpdateEvent &event)
 
 int main()
 {
+    if (relayup::health_handoff_active()) {
+        auto ready = relayup::report_update_ready(kAppBuild);
+        if (!ready) {
+            std::cerr << "update health report failed: " << ready.error().message << '\n';
+            return 1;
+        }
+    }
     auto config = load_config();
     if (!config)
         return 2;

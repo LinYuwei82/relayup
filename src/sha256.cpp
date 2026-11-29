@@ -28,16 +28,16 @@ constexpr std::uint32_t rotr(std::uint32_t value, int bits)
     return (value >> bits) | (value << (32 - bits));
 }
 
-class Sha256 {
-public:
-    Sha256()
-    {
-        state_ = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    }
+} // namespace
 
-    void update(const std::uint8_t *data, std::size_t size)
-    {
+Sha256::Sha256()
+{
+    state_ = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+              0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+}
+
+void Sha256::update(const std::uint8_t *data, std::size_t size)
+{
         total_ += size;
         while (size > 0) {
             const std::size_t take = std::min(size, buffer_.size() - used_);
@@ -52,18 +52,18 @@ public:
         }
     }
 
-    void update(std::string_view text)
-    {
-        update(reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
-    }
+void Sha256::update(std::string_view text)
+{
+    update(reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+}
 
-    void update(char value)
-    {
-        update(reinterpret_cast<const std::uint8_t *>(&value), 1);
-    }
+void Sha256::update(char value)
+{
+    update(reinterpret_cast<const std::uint8_t *>(&value), 1);
+}
 
-    std::string finish_hex()
-    {
+std::string Sha256::finish_hex()
+{
         const std::uint64_t bit_length = total_ * 8;
         const std::uint8_t marker = 0x80;
         update(&marker, 1);
@@ -85,9 +85,8 @@ public:
         return output;
     }
 
-private:
-    void transform(const std::uint8_t *block)
-    {
+void Sha256::transform(const std::uint8_t *block)
+{
         std::array<std::uint32_t, 64> w{};
         for (int i = 0; i < 16; ++i) {
             w[static_cast<std::size_t>(i)] =
@@ -143,15 +142,7 @@ private:
         state_[5] += f;
         state_[6] += g;
         state_[7] += h;
-    }
-
-    std::array<std::uint32_t, 8> state_{};
-    std::array<std::uint8_t, 64> buffer_{};
-    std::size_t used_ = 0;
-    std::uint64_t total_ = 0;
-};
-
-} // namespace
+}
 
 std::string sha256_hex(std::string_view data)
 {

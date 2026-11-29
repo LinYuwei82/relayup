@@ -1,6 +1,6 @@
 build/
 build*/
 cmake-build-*/
-rust/relayup/target/
+target/
 .DS_Store
 *.swp

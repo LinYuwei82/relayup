@@ -196,7 +196,8 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
                                   const std::filesystem::path &lock_dir,
                                   std::uint64_t parent_pid,
                                   std::chrono::milliseconds ack_timeout,
-                                  const std::vector<std::string> &manifest_public_keys)
+                                  const std::vector<std::string> &manifest_public_keys,
+                                  const std::vector<std::string> &trusted_policy_args)
 {
     const std::string unique = std::to_string(parent_pid) + "-" +
                                std::to_string(std::chrono::steady_clock::now()
@@ -231,6 +232,7 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
         args.push_back(key);
     }
 
+    args.insert(args.end(), trusted_policy_args.begin(), trusted_policy_args.end());
     auto spawned = spawn_detached(staged_exe, args, work_root_);
     if (!spawned)
         return spawned.error();

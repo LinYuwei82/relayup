@@ -7,414 +7,384 @@ void test_resume_after_interruption()
 {
     const auto root = make_temp("http-resume-interrupt");
     const std::string body = "0123456789";
-    const std::string artifact_url = "https://example.com/pkg.bin";
-
+    const std::string url = "https://example.com/pkg.bin";
     relayup::Artifact artifact;
-    artifact.url = "pkg.bin";
-    artifact.size = body.size();
-    artifact.sha256 = relayup::sha256_hex(body);
-    artifact.signature = "test-signature";
-
-    // 第一次：收到 4 字节后连接中断，返回失败但保留 .part/.meta。
+    artifact.url = "pkg.bin"; artifact.size = body.size();
+    artifact.sha256 = relayup::sha256_hex(body); artifact.signature = "test-signature";
     {
         auto fake = std::make_unique<FakeHttpTransport>();
-        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
-        fake->chunk_size = 4;
-        fake->fail_after_chunks = 1;
-
+        fake->resources[url] = FakeHttpTransport::Resource{body};
+        fake->chunk_size = 4; fake->fail_after_chunks = 1;
         relayup::HttpProviderOptions options;
         options.manifest_url = "https://example.com/manifest.json";
-        options.cache_root = root / "cache";
-        options.max_attempts = 1;
+        options.cache_root = root / "cache"; options.max_attempts = 1;
         options.retry_delay = std::chrono::milliseconds(1);
         relayup::HttpProvider provider(options, std::move(fake));
-
         auto staged = provider.stage_artifact(artifact, root / "stage", {}, {});
-        CHECK(!staged.ok());
         CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Network);
     }
-
     std::filesystem::path part;
-    for (const auto &entry : std::filesystem::directory_iterator(root / "cache")) {
-        if (entry.path().extension() == ".part")
-            part = entry.path();
-    }
+    for (const auto &entry : std::filesystem::directory_iterator(root / "cache"))
+        if (entry.path().extension() == ".part") part = entry.path();
     CHECK(!part.empty());
-    if (!part.empty())
-        CHECK(std::filesystem::file_size(part) == 4);
-
-    // 第二次：模拟进程重启，用新的 provider 从 .part 继续，必须带 Range: bytes=4-。
+    if (!part.empty()) CHECK(std::filesystem::file_size(part) == 4);
     {
         auto fake = std::make_unique<FakeHttpTransport>();
         FakeHttpTransport *raw = fake.get();
-        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
-        fake->chunk_size = 4;
-
+        fake->resources[url] = FakeHttpTransport::Resource{body}; fake->chunk_size = 4;
         relayup::HttpProviderOptions options;
         options.manifest_url = "https://example.com/manifest.json";
-        options.cache_root = root / "cache";
-        options.max_attempts = 2;
+        options.cache_root = root / "cache"; options.max_attempts = 2;
         options.retry_delay = std::chrono::milliseconds(1);
         relayup::HttpProvider provider(options, std::move(fake));
-
         auto staged = provider.stage_artifact(artifact, root / "stage-resume", {}, {});
         CHECK(staged.ok());
-        CHECK(staged.ok() && read_text(staged.value()) == body);
-
-        bool saw_resume = false;
-        for (const auto &request : raw->requests) {
-            if (request_header(request, "Range") == "bytes=4-")
-                saw_resume = true;
-        }
-        CHECK(saw_resume);
+        if (staged.ok()) CHECK(read_text(staged.value()) == body);
+        bool resumed = false;
+        for (const auto &request : raw->requests)
+            if (request_header(request, "Range") == "bytes=4-") resumed = true;
+        CHECK(resumed);
     }
-
     remove_tree(root);
 }
 
 void test_self_signed_certificate_rejected()
 {
     const auto openssl = find_on_path("openssl");
-    if (openssl.empty()) {
-        std::cout << "skip self-signed test: openssl not found\n";
-        return;
-    }
-
+    if (openssl.empty()) { std::cout << "skip self-signed test: openssl not found\n"; return; }
     const auto root = make_temp("tls-self-signed");
-    const auto certificate = root / "cert.pem";
+    const auto cert = root / "cert.pem";
     const auto key = root / "key.pem";
-    if (!generate_self_signed_certificate(openssl, certificate, key)) {
-        std::cout << "skip self-signed test: certificate generation failed\n";
-        remove_tree(root);
-        return;
-    }
-
+    if (!generate_self_signed_certificate(openssl, cert, key)) { remove_tree(root); return; }
     const int port = pick_free_port();
     CHECK(port > 0);
-    if (port <= 0) {
-        remove_tree(root);
-        return;
-    }
-
-    auto server = relayup::spawn_detached(
-        openssl,
-        {"s_server", "-accept", "127.0.0.1:" + std::to_string(port), "-cert",
-         certificate.string(), "-key", key.string(), "-www", "-quiet"},
-        root);
+    if (port <= 0) { remove_tree(root); return; }
+    auto server = relayup::spawn_detached(openssl,
+        {"s_server", "-accept", "127.0.0.1:" + std::to_string(port), "-cert", cert.string(),
+         "-key", key.string(), "-www", "-quiet"}, root);
     CHECK(server.ok());
-    if (!server.ok()) {
-        remove_tree(root);
-        return;
-    }
-
+    if (!server.ok()) { remove_tree(root); return; }
     bool ready = false;
-    for (int attempt = 0; attempt < 100 && !ready; ++attempt) {
+    for (int i = 0; i < 100 && !ready; ++i) {
         ready = port_is_open(port);
-        if (!ready)
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     CHECK(ready);
-
     if (ready) {
         relayup::HttpProviderOptions options;
         options.manifest_url = "https://127.0.0.1:" + std::to_string(port) + "/manifest.json";
-        options.cache_root = root / "cache";
-        options.max_attempts = 1;
+        options.cache_root = root / "cache"; options.max_attempts = 1;
         options.connect_timeout = std::chrono::seconds(2);
         options.request_timeout = std::chrono::seconds(2);
         relayup::HttpProvider provider(options, nullptr);
-
         auto bundle = provider.fetch_manifest({});
-        CHECK(!bundle.ok());
         CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
     }
-
     terminate_process(server.value());
 #ifdef _WIN32
     (void)relayup::wait_for_exit(server.value(), std::chrono::milliseconds(3000));
 #else
     ::waitpid(static_cast<pid_t>(server.value()), nullptr, 0);
 #endif
-
-    std::error_code ec;
-    std::filesystem::remove_all(root, ec);
+    remove_tree(root);
 }
 
 void test_apply_install_root_guard()
 {
-    const auto root = make_temp("apply-guard");
-    const auto install = root / "install";
-    const auto staging = root / "staging";
-    const auto payload = staging / "payload";
-    write_text(install / "old.txt", "old");
-    write_text(payload / "new.txt", "new");
-
-    auto tree_hash = relayup::sha256_tree(payload);
-    CHECK(tree_hash.ok());
-    if (!tree_hash.ok()) {
-        remove_tree(root);
-        return;
-    }
-
-    relayup::Journal journal;
-    journal.product = "demo";
-    journal.install_root = install.string();
-    journal.staging_root = staging.string();
-    journal.backup_root = (root / "backup").string();
-    journal.to_version = "1.1.0";
-    journal.to_build = 31;
-    journal.artifact_sha256 = tree_hash.value();
-    journal.relaunch_exe = noop_executable().string();
-    journal.relaunch_args = noop_args();
-    journal.health_file = (root / "health").string();
-    journal.state = "prepared";
-
-    const auto journal_path = root / "journal.json";
-    CHECK(relayup::write_journal(journal, journal_path).ok());
-
-    // 预期安装目录不匹配：必须在动任何文件之前拒绝。
-    relayup::ApplyOptions options;
-    options.expected_install_root = root / "somewhere-else";
-    options.health_timeout = std::chrono::milliseconds(200);
-    options.poll_interval = std::chrono::milliseconds(10);
-    auto rejected = relayup::apply_journal(journal, journal_path, options);
+    auto fixture = make_apply_fixture("apply-guard");
+    auto bad_policy = fixture.policy;
+    bad_policy.relaunch_exe = "../outside";
+    auto rejected = relayup::apply_journal(fixture.binding.journal, fixture.journal_path, bad_policy);
     CHECK(!rejected.ok());
-    CHECK(!rejected.ok() && rejected.error().code == relayup::ErrorCode::InvalidJournal);
-    CHECK(std::filesystem::exists(install / "old.txt"));
-    CHECK(!std::filesystem::exists(install / "new.txt"));
-    CHECK(std::filesystem::exists(payload / "new.txt"));
-    auto reread = relayup::read_journal(journal_path);
-    CHECK(reread.ok() && reread.value().state == "prepared");
+    CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+    CHECK(std::filesystem::exists(fixture.payload / "new.txt"));
 
-    // 一致时正常提交。
-    options.expected_install_root = install;
-    write_text(root / "health", "ok");
-    auto applied = relayup::apply_journal(journal, journal_path, options);
-    CHECK(applied.ok());
-    CHECK(applied.ok() && std::filesystem::exists(install / "new.txt"));
+    // 即使攻击者向 handoff JSON 注入旧执行路径，v2 也在任何写入前拒绝。
+    auto text = relayup::json::parse(read_text(fixture.journal_path));
+    CHECK(text.ok());
+    text.value().set("install_root", relayup::json::Value::make_string("/tmp/evil"));
+    write_text(fixture.root / "tampered.json", relayup::json::dump(text.value()));
+    auto tampered = relayup::read_journal(fixture.root / "tampered.json");
+    CHECK(!tampered.ok() && tampered.error().code == relayup::ErrorCode::InvalidJournal);
+    CHECK(std::filesystem::exists(fixture.install / "old.txt"));
 
-    remove_tree(root);
+    fixture.policy.enforce_helper_boundary = true;
+#ifdef _WIN32
+    CHECK(make_test_protected(fixture.root, true));
+#endif
+    CHECK(relayup::validate_apply_policy(fixture.policy).ok());
+#ifndef _WIN32
+    std::error_code ec;
+    std::filesystem::permissions(fixture.root, std::filesystem::perms::group_write,
+                                 std::filesystem::perm_options::add, ec);
+    CHECK(!ec);
+    CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
+    std::filesystem::permissions(fixture.root, std::filesystem::perms::group_write,
+                                 std::filesystem::perm_options::remove, ec);
+    CHECK(relayup::validate_apply_policy(fixture.policy).ok());
+
+    const auto transaction = relayup::transaction_root_for(fixture.policy,
+                                                           fixture.binding.journal.update_id);
+    std::filesystem::create_directories(fixture.root / "redirected");
+    std::filesystem::create_directory_symlink(fixture.root / "redirected", transaction, ec);
+    CHECK(!ec);
+    if (!ec) {
+        auto rejected = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                               fixture.policy);
+        CHECK(!rejected.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+    }
+#endif
+    remove_tree(fixture.root);
 }
 
 void test_apply_committed_idempotent()
 {
-    const auto root = make_temp("apply-idempotent");
-    const auto install = root / "install";
-    const auto staging = root / "staging";
-    const auto payload = staging / "payload";
-    write_text(install / "old.txt", "old");
-    write_text(payload / "new.txt", "new");
-
-    auto tree_hash = relayup::sha256_tree(payload);
-    CHECK(tree_hash.ok());
-    if (!tree_hash.ok()) {
-        remove_tree(root);
-        return;
-    }
-
-    relayup::Journal journal;
-    journal.product = "demo";
-    journal.install_root = install.string();
-    journal.staging_root = staging.string();
-    journal.backup_root = (root / "backup").string();
-    journal.to_version = "1.1.0";
-    journal.artifact_sha256 = tree_hash.value();
-    journal.relaunch_exe = noop_executable().string();
-    journal.relaunch_args = noop_args();
-    journal.state = "prepared";
-
-    const auto journal_path = root / "journal.json";
-    CHECK(relayup::write_journal(journal, journal_path).ok());
-
-    relayup::ApplyOptions options;
-    CHECK(relayup::apply_journal(journal, journal_path, options).ok());
-    CHECK(std::filesystem::exists(install / "new.txt"));
-
-    // 提交后再次执行必须幂等：安装目录保持原样，不再要求 payload 存在。
-    write_text(install / "marker.txt", "keep");
-    auto persisted = relayup::read_journal(journal_path);
+    auto fixture = make_apply_fixture("apply-idempotent");
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    CHECK(relayup::apply_journal(fixture.binding.journal, fixture.journal_path, fixture.policy).ok());
+    write_text(fixture.install / "marker.txt", "keep");
+    remove_tree(fixture.payload);
+    auto persisted = relayup::read_journal(fixture.journal_path);
     CHECK(persisted.ok() && persisted.value().state == "committed");
-    auto again = relayup::apply_journal(persisted.take(), journal_path, options);
+    auto again = relayup::apply_journal(persisted.take(), fixture.journal_path, fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
     CHECK(again.ok());
-    CHECK(std::filesystem::exists(install / "new.txt"));
-    CHECK(std::filesystem::exists(install / "marker.txt"));
-    CHECK(!std::filesystem::exists(payload));
-    auto reread = relayup::read_journal(journal_path);
-    CHECK(reread.ok() && reread.value().state == "committed");
+    CHECK(std::filesystem::exists(fixture.install / "marker.txt"));
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    remove_tree(fixture.root);
+}
 
-    remove_tree(root);
+void prepare_applied(ApplyFixture &fixture, const std::string &state, bool new_in_install)
+{
+    const auto transaction = relayup::transaction_root_for(fixture.policy,
+                                                           fixture.binding.journal.update_id);
+    std::filesystem::create_directories(transaction / "journal");
+    std::error_code ec;
+    if (new_in_install) {
+        std::filesystem::rename(fixture.install, transaction / "old", ec);
+        CHECK(!ec);
+        std::filesystem::rename(fixture.payload, fixture.install, ec);
+        CHECK(!ec);
+    } else {
+        std::filesystem::rename(fixture.install, transaction / "old", ec);
+        CHECK(!ec);
+        std::filesystem::rename(fixture.payload, transaction / "new", ec);
+        CHECK(!ec);
+    }
+    fixture.binding.journal.state = state;
+    CHECK(relayup::write_journal(fixture.binding.journal, fixture.journal_path).ok());
 }
 
 void test_apply_crash_recovery()
 {
-    // applied：新目录已就位、备份是旧目录、payload 已消失，补做启动并提交。
     {
-        const auto root = make_temp("apply-recover-commit");
-        const auto install = root / "install";
-        const auto backup = root / "install.backup-old";
-        write_text(install / "new.txt", "new");
-        write_text(backup / "old.txt", "old");
-
-        relayup::Journal journal;
-        journal.product = "demo";
-        journal.install_root = install.string();
-        journal.staging_root = (root / "staging").string();
-        journal.backup_root = backup.string();
-        journal.to_version = "1.1.0";
-        journal.artifact_sha256 = std::string(64, '0');
-        journal.relaunch_exe = noop_executable().string();
-        journal.relaunch_args = noop_args();
-        journal.state = "applied";
-
-        const auto journal_path = root / "journal.json";
-        CHECK(relayup::write_journal(journal, journal_path).ok());
-
-        relayup::ApplyOptions options;
-        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        auto fixture = make_apply_fixture("apply-recover-commit");
+        prepare_applied(fixture, "applied", true);
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
         CHECK(recovered.ok());
-        CHECK(std::filesystem::exists(install / "new.txt"));
-        CHECK(std::filesystem::exists(backup / "old.txt"));
-        auto reread = relayup::read_journal(journal_path);
-        CHECK(reread.ok() && reread.value().state == "committed");
-        remove_tree(root);
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        remove_tree(fixture.root);
     }
-
-    // applied 但重启失败：必须自动回滚旧目录。
     {
-        const auto root = make_temp("apply-recover-rollback");
-        const auto install = root / "install";
-        const auto backup = root / "install.backup-old";
-        write_text(install / "new.txt", "new");
-        write_text(backup / "old.txt", "old");
-
-        relayup::Journal journal;
-        journal.product = "demo";
-        journal.install_root = install.string();
-        journal.staging_root = (root / "staging").string();
-        journal.backup_root = backup.string();
-        journal.to_version = "1.1.0";
-        journal.artifact_sha256 = std::string(64, '0');
-        journal.relaunch_exe = (root / "missing-exe").string();
-        journal.relaunch_args = noop_args();
-        journal.state = "applied";
-
-        const auto journal_path = root / "journal.json";
-        CHECK(relayup::write_journal(journal, journal_path).ok());
-
-        relayup::ApplyOptions options;
-        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        auto fixture = make_apply_fixture("apply-recover-rollback");
+        prepare_applied(fixture, "applied", true);
+        fixture.policy.health_timeout = std::chrono::milliseconds{300};
+        set_test_env("RELAYUP_FAKE_MODE", "early-exit");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
         CHECK(!recovered.ok());
-        CHECK(std::filesystem::exists(install / "old.txt"));
-        CHECK(!std::filesystem::exists(install / "new.txt"));
-        auto reread = relayup::read_journal(journal_path);
-        CHECK(reread.ok() && reread.value().state == "rolled_back");
-        remove_tree(root);
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        remove_tree(fixture.root);
     }
-
-    // applying 且旧目录已移走、新目录尚未换入：把 payload 换进来再提交。
     {
-        const auto root = make_temp("apply-recover-swap");
-        const auto install = root / "install";
-        const auto backup = root / "install.backup-old";
-        const auto payload = root / "staging" / "payload";
-        write_text(backup / "old.txt", "old");
-        write_text(payload / "new.txt", "new");
-
-        auto tree_hash = relayup::sha256_tree(payload);
-        CHECK(tree_hash.ok());
-        if (!tree_hash.ok()) {
-            remove_tree(root);
-            return;
-        }
-
-        relayup::Journal journal;
-        journal.product = "demo";
-        journal.install_root = install.string();
-        journal.staging_root = (root / "staging").string();
-        journal.backup_root = backup.string();
-        journal.to_version = "1.1.0";
-        journal.artifact_sha256 = tree_hash.value();
-        journal.relaunch_exe = noop_executable().string();
-        journal.relaunch_args = noop_args();
-        journal.state = "applying";
-
-        const auto journal_path = root / "journal.json";
-        CHECK(relayup::write_journal(journal, journal_path).ok());
-
-        relayup::ApplyOptions options;
-        auto recovered = relayup::apply_journal(journal, journal_path, options);
+        auto fixture = make_apply_fixture("apply-recover-swap");
+        prepare_applied(fixture, "applying", false);
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
         CHECK(recovered.ok());
-        CHECK(std::filesystem::exists(install / "new.txt"));
-        CHECK(!std::filesystem::exists(payload));
-        auto reread = relayup::read_journal(journal_path);
-        CHECK(reread.ok() && reread.value().state == "committed");
-        remove_tree(root);
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        remove_tree(fixture.root);
     }
+    // copy 故障不触碰旧安装；清除故障后可从 materializing 继续。
+    {
+        auto fixture = make_apply_fixture("apply-fault-copy");
+        set_test_env("RELAYUP_TEST_FAIL_POINT", "copy");
+        auto failed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_TEST_FAIL_POINT");
+        CHECK(!failed.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok());
+        auto recovered = relayup::apply_journal(journal.take(), fixture.journal_path, fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(recovered.ok());
+        remove_tree(fixture.root);
+    }
+    // rename 故障发生在首次备份前，回滚不得误删当前旧目录。
+    {
+        auto fixture = make_apply_fixture("apply-fault-rename");
+        set_test_env("RELAYUP_TEST_FAIL_POINT", "rename");
+        auto failed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_TEST_FAIL_POINT");
+        CHECK(!failed.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        remove_tree(fixture.root);
+    }
+}
+
+void test_health_failure_matrix()
+{
+    for (const std::string mode : {"wrong-nonce", "wrong-build", "failure", "eof"}) {
+        auto fixture = make_apply_fixture("health-" + mode);
+        fixture.policy.health_timeout = std::chrono::milliseconds{300};
+        set_test_env("RELAYUP_FAKE_MODE", mode);
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(!applied.ok());
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        remove_tree(fixture.root);
+    }
+
+    // 超时且业务进程不退出时保留可重试回滚；测试进程显式清理该业务进程。
+    {
+        auto fixture = make_apply_fixture("health-timeout-pending");
+        fixture.policy.health_timeout = std::chrono::milliseconds{200};
+        set_test_env("RELAYUP_FAKE_MODE", "hang");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(!applied.ok());
+        auto pending = relayup::read_journal(fixture.journal_path);
+        CHECK(pending.ok() && pending.value().state == "rollback_pending");
+        if (pending.ok()) {
+            CHECK(relayup::process_matches(pending.value().child_pid,
+                                           pending.value().child_start_id));
+            CHECK(relayup::terminate_process(pending.value().child_pid).ok());
+            auto recovered = relayup::apply_journal(pending.take(), fixture.journal_path,
+                                                    fixture.policy);
+            CHECK(!recovered.ok());
+        }
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        remove_tree(fixture.root);
+    }
+
+    // supervisor 在 ready ack 后崩溃：已持久化的 health_passed 直接提交，不重复启动。
+    {
+        auto fixture = make_apply_fixture("health-passed-commit");
+        prepare_applied(fixture, "health_wait", true);
+        fixture.binding.journal.health_passed = true;
+        CHECK(relayup::write_journal(fixture.binding.journal, fixture.journal_path).ok());
+        auto committed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                                fixture.policy);
+        CHECK(committed.ok());
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        remove_tree(fixture.root);
+    }
+}
+
+void test_health_supervisor_reconnect()
+{
+#ifndef _WIN32
+    auto fixture = make_apply_fixture("health-supervisor-reconnect");
+    const auto endpoint = relayup::health_endpoint_for(fixture.binding.journal.update_id,
+                                                       fixture.binding.journal.health_nonce,
+                                                       fixture.root);
+#ifdef __linux__
+    const std::string expected_base = ::geteuid() == 0 ? "/run/relayup/" : "/tmp/";
+    CHECK(endpoint.rfind(expected_base, 0) == 0);
+#else
+    CHECK(endpoint.rfind("/tmp/", 0) == 0);
+#endif
+    relayup::SpawnEnvironment environment{{"RELAYUP_HEALTH_ENDPOINT", endpoint},
+                                          {"RELAYUP_UPDATE_ID", fixture.binding.journal.update_id},
+                                          {"RELAYUP_HEALTH_NONCE",
+                                           fixture.binding.journal.health_nonce},
+                                          {"RELAYUP_FAKE_MODE", "ready"}};
+    auto child = relayup::spawn_detached_ex(fixture.install / fixture.policy.relaunch_exe, {},
+                                            fixture.install, {}, environment);
+    CHECK(child.ok());
+    if (!child.ok()) {
+        remove_tree(fixture.root);
+        return;
+    }
+
+    relayup::detail::HealthWaitOptions options;
+    options.update_id = fixture.binding.journal.update_id;
+    options.nonce = fixture.binding.journal.health_nonce;
+    options.build = fixture.binding.journal.to_build;
+    options.child_pid = child.value().pid;
+    options.child_start_id = child.value().start_id;
+    options.transaction_root = fixture.root;
+    const auto persisted = fixture.root / "health-passed";
+
+    const pid_t supervisor = ::fork();
+    CHECK(supervisor >= 0);
+    if (supervisor == 0) {
+        (void)::setenv("RELAYUP_TEST_CRASH_POINT", "health_ack", 1);
+        options.on_ready = [&]() -> relayup::Result<void> {
+            write_text(persisted, "passed");
+            return {};
+        };
+        auto report = relayup::detail::wait_for_health_report(options, std::chrono::seconds{5});
+        (void)report;
+        ::_Exit(91);
+    }
+    if (supervisor > 0) {
+        int status = 0;
+        CHECK(::waitpid(supervisor, &status, 0) == supervisor);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 90);
+        CHECK(std::filesystem::exists(persisted));
+
+        options.on_ready = {};
+        auto report = relayup::detail::wait_for_health_report(options, std::chrono::seconds{5});
+        CHECK(report.ok() && report.value().ready);
+        CHECK(relayup::wait_for_exit(child.value().pid, std::chrono::seconds{2}).ok());
+    } else {
+        CHECK(relayup::terminate_process(child.value().pid).ok());
+    }
+    remove_tree(fixture.root);
+#endif
 }
 
 void test_backup_cleanup()
 {
-    auto make_case = [](const std::string &name, int keep) {
-        const auto root = make_temp("backup-cleanup-" + name);
-        const auto install = root / "install";
-        write_text(install / "new.txt", "new");
-
-        std::vector<std::filesystem::path> backups;
-        for (int i = 0; i < 3; ++i) {
-            const auto backup = root / ("install.backup-" + std::to_string(i));
-            write_text(backup / "old.txt", std::to_string(i));
-            std::error_code ec;
-            std::filesystem::last_write_time(
-                backup,
-                std::filesystem::file_time_type::clock::now() -
-                    std::chrono::seconds(30 - i * 10),
-                ec);
-            backups.push_back(backup);
-        }
-
-        relayup::Journal journal;
-        journal.product = "demo";
-        journal.install_root = install.string();
-        journal.staging_root = (root / "staging").string();
-        journal.backup_root = backups.back().string();
-        journal.to_version = "1.1.0";
-        journal.state = "committed";
-
-        const auto journal_path = root / "journal.json";
-        CHECK(relayup::write_journal(journal, journal_path).ok());
-
-        relayup::ApplyOptions options;
-        options.keep_backups = keep;
-        CHECK(relayup::apply_journal(journal, journal_path, options).ok());
-        return root;
-    };
-
-    // keep=1：只保留最新的一个（按修改时间）。
-    {
-        const auto root = make_case("keep1", 1);
-        CHECK(std::filesystem::exists(root / "install.backup-2"));
-        CHECK(!std::filesystem::exists(root / "install.backup-1"));
-        CHECK(!std::filesystem::exists(root / "install.backup-0"));
-        remove_tree(root);
-    }
-    // keep=0：全部删除。
-    {
-        const auto root = make_case("keep0", 0);
-        CHECK(!std::filesystem::exists(root / "install.backup-2"));
-        CHECK(!std::filesystem::exists(root / "install.backup-1"));
-        CHECK(!std::filesystem::exists(root / "install.backup-0"));
-        remove_tree(root);
-    }
-    // keep<0：全部保留。
-    {
-        const auto root = make_case("keepall", -1);
-        CHECK(std::filesystem::exists(root / "install.backup-2"));
-        CHECK(std::filesystem::exists(root / "install.backup-1"));
-        CHECK(std::filesystem::exists(root / "install.backup-0"));
-        remove_tree(root);
+    for (const int keep : {0, 1, -1}) {
+        auto fixture = make_apply_fixture("backup-cleanup-" + std::to_string(keep));
+        fixture.policy.keep_backups = keep;
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        const auto old = relayup::transaction_root_for(fixture.policy,
+                                                       fixture.binding.journal.update_id) / "old";
+        CHECK(std::filesystem::exists(old) == (keep != 0));
+        remove_tree(fixture.root);
     }
 }
-
 
 void test_manager_single_file_stage()
 {
@@ -423,42 +393,29 @@ void test_manager_single_file_stage()
     const auto install = root / "install";
     const std::string content = "single-binary-payload";
     write_text(feed / "app.bin", content);
-    std::filesystem::create_directories(install);
     write_text(install / "app", "old");
-
     const std::string manifest =
         R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
         R"("url":"app.bin","size":)" + std::to_string(content.size()) +
-        R"(,"sha256":")" + relayup::sha256_hex(content) +
-        R"(","signature":"test-signature"}})";
+        R"(,"sha256":")" + relayup::sha256_hex(content) + R"(","signature":"test-signature"}})";
     write_text(feed / "manifest.json", manifest);
-
     relayup::UpdateOptions options;
-    options.product = "test";
-    options.work_root = root / "work";
-    options.install_root = install;
-    options.updater_exe = noop_executable();
+    options.product = "test"; options.work_root = root / "work";
+    options.install_root = install; options.updater_exe = noop_executable();
     options.relaunch_exe = "app";
-
-    relayup::UpdateManager manager(options,
-                                   std::make_unique<relayup::FileSystemProvider>(feed),
+    relayup::UpdateManager manager(options, std::make_unique<relayup::FileSystemProvider>(feed),
                                    std::make_shared<TestSignatureVerifier>());
     auto checked = manager.check("1.0.0", 1);
     CHECK(checked.ok());
-    if (!checked.ok()) {
-        remove_tree(root);
-        return;
-    }
-
+    if (!checked.ok()) { remove_tree(root); return; }
     auto staged = manager.download_and_stage(checked.value().info);
     CHECK(staged.ok());
     if (staged.ok()) {
-        CHECK(std::filesystem::is_regular_file(staged.value().payload));
         CHECK(read_text(staged.value().payload) == content);
         CHECK(staged.value().journal.install_mode == "file");
         CHECK(staged.value().journal.payload_file == "app.bin");
-        CHECK(staged.value().journal.artifact_sha256 == relayup::sha256_hex(content));
-        CHECK(staged.value().journal.artifact_size == content.size());
+        CHECK(staged.value().journal.update_id.size() == 64);
+        CHECK(!staged.value().journal.manifest_signature.empty());
     }
     remove_tree(root);
 }
@@ -466,123 +423,34 @@ void test_manager_single_file_stage()
 #if !defined(_WIN32)
 void test_apply_single_file_commit()
 {
-    const auto root = make_temp("apply-single-file");
-    const auto install = root / "install";
-    const auto staging = root / "staging";
-    const auto health = root / "health";
-    const std::string old_content = "#!/bin/sh\nexit 0\n";
-    write_text(install / "app", old_content);
-    std::error_code ec;
-    std::filesystem::permissions(install / "app", std::filesystem::perms::owner_all,
-                                 std::filesystem::perm_options::add, ec);
-    CHECK(!ec);
-
-    const std::string new_content = "#!/bin/sh\ntouch '" + health.string() + "'\n";
-    write_text(staging / "app.new", new_content);
-    auto hash = relayup::sha256_file(staging / "app.new");
-    CHECK(hash.ok());
-    if (!hash.ok()) {
-        remove_tree(root);
-        return;
-    }
-
-    relayup::Journal journal;
-    journal.product = "demo";
-    journal.install_root = install.string();
-    journal.staging_root = staging.string();
-    journal.backup_root = (root / "backup-single").string();
-    journal.to_version = "1.1.0";
-    journal.to_build = 2;
-    journal.artifact_sha256 = hash.value();
-    journal.artifact_size = new_content.size();
-    journal.install_mode = "file";
-    journal.payload_file = "app.new";
-    journal.relaunch_exe = "app";
-    journal.health_file = health.string();
-    journal.state = "prepared";
-
-    const auto journal_path = root / "journal.json";
-    CHECK(relayup::write_journal(journal, journal_path).ok());
-
-    relayup::ApplyOptions options;
-    options.health_timeout = std::chrono::seconds(10);
-    options.poll_interval = std::chrono::milliseconds(20);
-    auto applied = relayup::apply_journal(journal, journal_path, options);
+    auto fixture = make_apply_fixture("apply-single-file", true);
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
     CHECK(applied.ok());
-    CHECK(read_text(install / "app") == new_content);
-    CHECK(std::filesystem::exists(health));
-    CHECK(std::filesystem::exists(root / "backup-single"));
-    CHECK(read_text(root / "backup-single") == old_content);
-
-    std::error_code status_ec;
-    const auto status = std::filesystem::status(install / "app", status_ec);
-    CHECK(!status_ec &&
-          (status.permissions() & std::filesystem::perms::owner_exec) !=
-              std::filesystem::perms::none);
-
-    auto reread = relayup::read_journal(journal_path);
-    CHECK(reread.ok() && reread.value().state == "committed");
-    remove_tree(root);
+    CHECK(std::filesystem::is_regular_file(fixture.install / fake_relaunch_name()));
+    const auto transaction = relayup::transaction_root_for(fixture.policy,
+                                                           fixture.binding.journal.update_id);
+    CHECK(std::filesystem::is_regular_file(transaction / "old"));
+    auto journal = relayup::read_journal(fixture.journal_path);
+    CHECK(journal.ok() && journal.value().state == "committed");
+    remove_tree(fixture.root);
 }
 
 void test_apply_single_file_rollback()
 {
-    const auto root = make_temp("apply-single-file-rollback");
-    const auto install = root / "install";
-    const auto staging = root / "staging";
-    const auto old_marker = root / "old-ran";
-    const auto health = root / "health";
-    const std::string old_content = "#!/bin/sh\ntouch '" + old_marker.string() + "'\n";
-    write_text(install / "app", old_content);
-    std::error_code ec;
-    std::filesystem::permissions(install / "app", std::filesystem::perms::owner_all,
-                                 std::filesystem::perm_options::add, ec);
-    CHECK(!ec);
-
-    const std::string new_content = "#!/bin/sh\nexit 0\n";
-    write_text(staging / "app.new", new_content);
-    auto hash = relayup::sha256_file(staging / "app.new");
-    CHECK(hash.ok());
-    if (!hash.ok()) {
-        remove_tree(root);
-        return;
-    }
-
-    relayup::Journal journal;
-    journal.product = "demo";
-    journal.install_root = install.string();
-    journal.staging_root = staging.string();
-    journal.backup_root = (root / "backup-single").string();
-    journal.to_version = "1.1.0";
-    journal.to_build = 2;
-    journal.artifact_sha256 = hash.value();
-    journal.artifact_size = new_content.size();
-    journal.install_mode = "file";
-    journal.payload_file = "app.new";
-    journal.relaunch_exe = "app";
-    journal.health_file = health.string();
-    journal.state = "prepared";
-
-    const auto journal_path = root / "journal.json";
-    CHECK(relayup::write_journal(journal, journal_path).ok());
-
-    relayup::ApplyOptions options;
-    options.health_timeout = std::chrono::milliseconds(300);
-    options.poll_interval = std::chrono::milliseconds(20);
-    auto applied = relayup::apply_journal(journal, journal_path, options);
+    auto fixture = make_apply_fixture("apply-single-file-rollback", true);
+    fixture.policy.health_timeout = std::chrono::milliseconds{300};
+    set_test_env("RELAYUP_FAKE_MODE", "early-exit");
+    auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                          fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
     CHECK(!applied.ok());
-    CHECK(!applied.ok() && applied.error().code == relayup::ErrorCode::Internal);
-    CHECK(read_text(install / "app") == old_content);
-    // 回滚后重启旧版本是异步的，等它写出标记。
-    for (int attempt = 0; attempt < 100 && !std::filesystem::exists(old_marker); ++attempt)
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(std::filesystem::exists(old_marker));
-    CHECK(std::filesystem::exists(root / "backup-single"));
-    CHECK(read_text(root / "backup-single") == old_content);
-
-    auto reread = relayup::read_journal(journal_path);
-    CHECK(reread.ok() && reread.value().state == "rolled_back");
-    remove_tree(root);
+    CHECK(std::filesystem::is_regular_file(fixture.install / fake_relaunch_name()));
+    auto journal = relayup::read_journal(fixture.journal_path);
+    CHECK(journal.ok() && journal.value().state == "rolled_back");
+    remove_tree(fixture.root);
 }
 #endif
 

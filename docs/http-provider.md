@@ -203,22 +203,19 @@ If-Range: <ETag 或 Last-Modified>
 | 多 CDN | 支持 | 清单 `manifest_urls` + 产物 `mirrors/urls`，按序故障转移 |
 | 安装 | 安装器解压、校验、替换 | 独立更新器 + journal + 健康检查/回滚 |
 | 断点续传 | 由 URLSession/下载器处理 | `Range` + `If-Range` + `.part/.meta` 显式实现 |
-| 增量 | 支持 delta | 文件级多基线增量 + RLDP1 二进制补丁，均以目录树哈希兜底 |
+| 增量 | 支持 delta | 文件级多基线增量 + RLDP2 二进制补丁，均以目录树哈希兜底 |
 
 Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径，安装层重新校验，TLS 之外还要签名**。
 逐项对齐与差异见 [sparkle-alignment.md](sparkle-alignment.md)。
 
-## 8. 当前边界与后续
+## 8. 归档、增量与当前边界
 
-- 归档产物在清单中声明 `"archive": true` 后，会解包到 `staging_root/payload`：
-  - 解包前先列出条目，拒绝绝对路径、盘符和 `..`；
-  - 解包后拒绝符号链接和特殊文件；
-  - 解包工具：macOS `ditto` / `unzip` / `tar`，Windows `tar.exe`，Linux `unzip` / `tar`。
-- journal 同时记录 `artifact_sha256`（目录树哈希或单文件哈希）和 `archive_sha256`（归档哈希）。
-  产物是普通文件时，journal 写 `install_mode=file` 与 `payload_file`，安装层走单文件覆盖。
-- 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 →
-  复制旧安装目录 → 逐文件下载替换或应用 RLDP1 补丁 → 执行删除 → 重算目录树哈希。
-  `HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
+- 归档产物在签名清单中声明 `"archive": true` 和 `"expanded_size": <普通文件总字节>` 后，解包到 `staging_root/payload`。缺少或错报 `expanded_size` 会失败。
+- 解包只使用 vendored libarchive 3.7.7 + zlib 1.3.1，在进程内逐条创建普通目录/文件，不调用 `ditto`、系统 `tar` 或 `unzip`。
+- 写盘前拒绝绝对路径、盘符/UNC、`..`、反斜杠逃逸、符号/硬链接、特殊文件、重复或平台规范化后冲突的路径。
+- `ExtractLimits` 按实际输出限制条目数、单文件、总展开字节和压缩比；超限立即中止并清理半成品。解包后的目录树哈希仍是最终完整性校验，不能替代过程限制。
+- schema 2 journal 同时记录 `artifact_sha256`（目录树或单文件哈希）、`archive_sha256` 和 `archive_expanded_size`。普通文件产物记录 `install_mode=file` 与 `payload_file`，本地执行路径仍只来自 `ApplyPolicy`。
+- 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 → 复制旧安装目录 → 逐文件下载替换或应用 RLDP2 补丁 → 执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
+- RLDP2 应用采用固定 64 KiB I/O 缓冲并校验结果哈希；生成器的 `memory_budget` 限制索引、窗口和 literal 缓冲。RLDP1 不再兼容。
 - 未实现：代理配置、SPKI pinning（决策见 5.1）、HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖，不再列为缺口。
-- 已在 Windows（VS 2022 17.14 / MSVC 19.44 / Windows SDK 10.0.26100）编译，并通过本机 HTTP 服务的 WinHTTP 下载 smoke、自签证书拒绝与跨进程续传用例；真实 HTTPS/CDN 与代理环境仍需目标机验证。
-- 已在 Linux（Ubuntu 22.04 / GCC 12.3 / libcurl 7.81）编译并通过全量测试，真实验证了 HTTPS 下载与自签证书拒绝。
+- 已在 Ubuntu 22.04 与 Windows 11 完成本机构建和单测。真实 HTTPS/CDN、代理、企业证书和目标网络环境仍应在对应平台做发布前验证；构建与 CI 不能替代这些场景。

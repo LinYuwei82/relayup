@@ -19,7 +19,6 @@ pub(crate) struct RawOptions {
     relaunch_exe: *const c_char,
     relaunch_args: *const *const c_char,
     relaunch_args_len: usize,
-    health_file: *const c_char,
     updater_manifest: *const c_char,
     updater_version: *const c_char,
     updater_build: i32,
@@ -29,6 +28,10 @@ pub(crate) struct RawOptions {
     require_notarization: i32,
     require_signing_identity: i32,
     bootstrap_exe: *const c_char,
+    health_timeout_ms: i32,
+    keep_backups: i32,
+    max_payload_bytes: u64,
+    max_payload_files: u64,
 }
 
 #[repr(C)]
@@ -151,6 +154,12 @@ extern "C" {
     pub(crate) fn relayup_manager_shutdown(manager: *mut RawManager);
     pub(crate) fn relayup_manager_journal_path(manager: *const RawManager) -> *const c_char;
     pub(crate) fn relayup_version() -> *const c_char;
+    pub(crate) fn relayup_report_update_ready(build: i32, error: *mut RawError) -> i32;
+    pub(crate) fn relayup_report_update_failure(
+        build: i32,
+        reason: *const c_char,
+        error: *mut RawError,
+    ) -> i32;
     pub(crate) fn relayup_check_result_free(result: *mut RawCheckResult);
     pub(crate) fn relayup_error_free(error: *mut RawError);
 }
@@ -197,7 +206,6 @@ pub(crate) fn make_raw_options(
         None => ptr::null(),
     };
     let relaunch_exe = keep.text(&options.relaunch_exe)?;
-    let health_file = keep.text(&options.health_file)?;
     let updater_manifest = match &options.updater_manifest {
         Some(path) => keep.path(path)?,
         None => ptr::null(),
@@ -228,7 +236,6 @@ pub(crate) fn make_raw_options(
         relaunch_exe,
         relaunch_args,
         relaunch_args_len,
-        health_file,
         updater_manifest,
         updater_version,
         updater_build: options.updater_build,
@@ -238,6 +245,10 @@ pub(crate) fn make_raw_options(
         require_notarization: i32::from(options.require_notarization),
         require_signing_identity: i32::from(options.require_signing_identity),
         bootstrap_exe,
+        health_timeout_ms: options.health_timeout_ms,
+        keep_backups: options.keep_backups,
+        max_payload_bytes: options.max_payload_bytes,
+        max_payload_files: options.max_payload_files,
     })
 }
 

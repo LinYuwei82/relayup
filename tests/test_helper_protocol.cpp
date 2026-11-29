@@ -1,157 +1,145 @@
 #include "test_support.h"
-
 #include "relayup/helper_protocol.h"
-
-#include <chrono>
-#include <filesystem>
-#include <string>
 
 namespace relayup_tests {
 
 void test_helper_protocol()
 {
-    auto keypair = relayup::generate_ed25519_keypair();
-    CHECK(keypair.ok());
-    if (!keypair.ok())
-        return;
-    const std::string public_key = keypair.value().public_key_base64();
-    const auto app_root =
-        (std::filesystem::temp_directory_path() / "MyApp.app").string();
-    const auto journal_path =
-        (std::filesystem::temp_directory_path() / "work" / "journal.json").string();
+    auto binding = make_test_journal("demo", std::string(64, 'a'));
+    const std::string public_key = binding.key.public_key_base64();
+    const auto app_root = std::filesystem::temp_directory_path() / "MyApp.app";
+    const auto payload = std::filesystem::temp_directory_path() / "work" / "payload";
 
     relayup::HelperConfig config;
+    config.product = "demo";
     config.install_root = app_root;
+    config.work_root = std::filesystem::temp_directory_path() / "relayup-helper-work";
+    config.relaunch_exe = "Contents/MacOS/MyApp";
+    config.relaunch_args = {"--updated"};
     config.manifest_public_keys = {public_key};
     config.client_identifier = "com.example.myapp";
     config.client_team_id = "ABCDE12345";
     CHECK(relayup::validate_helper_config(config).ok());
+    auto policy = relayup::helper_policy(config);
+    CHECK(policy.product == "demo" && policy.relaunch_exe == config.relaunch_exe);
+    CHECK(policy.enforce_helper_boundary);
 
     auto broken = config;
     broken.client_identifier.clear();
     CHECK(!relayup::validate_helper_config(broken).ok());
-
-    broken = config;
     broken.require_signed_client = false;
-    broken.client_identifier.clear();
     CHECK(relayup::validate_helper_config(broken).ok());
-
-    broken = config;
-    broken.install_root = "relative/MyApp.app";
+    broken = config; broken.install_root = "relative/MyApp.app";
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.install_root = "/";
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.manifest_public_keys.clear();
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.manifest_public_keys = {"id=not-base64"};
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.relaunch_exe = "../escape";
     CHECK(!relayup::validate_helper_config(broken).ok());
 
-    broken = config;
-    broken.install_root = "/";
-    CHECK(!relayup::validate_helper_config(broken).ok());
-
-    broken = config;
-    broken.manifest_public_keys.clear();
-    CHECK(!relayup::validate_helper_config(broken).ok());
-
-    broken = config;
-    broken.manifest_public_keys = {"id=not-base64"};
-    CHECK(!relayup::validate_helper_config(broken).ok());
-
-    // 配置文件：macOS 用 identifier，Windows 用 client_exe。
     auto windows = config;
     windows.client_identifier.clear();
     windows.client_team_id.clear();
     windows.client_exe =
         (std::filesystem::temp_directory_path() / "MyApp" / "relayup_app.exe").string();
-    windows.service_name = "relayup.helper";
-    windows.relaunch_uid.reset();
-    windows.relaunch_gid.reset();
+    windows.service_name = "RelayupTestHelper";
+    windows.relaunch_uid = 1000;
+    windows.relaunch_gid = 1001;
     windows.require_platform_signature = true;
+    windows.require_notarization = true;
+    windows.require_signing_identity = true;
+    windows.keep_backups = -1;
+    windows.health_timeout = std::chrono::milliseconds{12345};
+    windows.max_payload_bytes = 1234567;
+    windows.max_payload_files = 4567;
     CHECK(relayup::validate_helper_config(windows).ok());
-
     auto reloaded = relayup::parse_helper_config(relayup::helper_config_json(windows));
     CHECK(reloaded.ok());
     if (reloaded.ok()) {
-        CHECK(reloaded.value().install_root == windows.install_root);
-        CHECK(reloaded.value().client_exe == windows.client_exe);
-        CHECK(reloaded.value().manifest_public_keys == windows.manifest_public_keys);
-        CHECK(reloaded.value().require_platform_signature);
-        CHECK(!reloaded.value().relaunch_uid.has_value());
+        const auto &actual = reloaded.value();
+        CHECK(actual.product == windows.product);
+        CHECK(actual.install_root == windows.install_root);
+        CHECK(actual.work_root == windows.work_root);
+        CHECK(actual.relaunch_exe == windows.relaunch_exe);
+        CHECK(actual.relaunch_args == windows.relaunch_args);
+        CHECK(actual.manifest_public_keys == windows.manifest_public_keys);
+        CHECK(actual.service_name == windows.service_name);
+        CHECK(actual.require_signed_client == windows.require_signed_client);
+        CHECK(actual.client_identifier == windows.client_identifier);
+        CHECK(actual.client_team_id == windows.client_team_id);
+        CHECK(actual.client_exe == windows.client_exe);
+        CHECK(actual.require_platform_signature == windows.require_platform_signature);
+        CHECK(actual.require_notarization == windows.require_notarization);
+        CHECK(actual.require_signing_identity == windows.require_signing_identity);
+        CHECK(actual.keep_backups == -1);
+        CHECK(actual.health_timeout == windows.health_timeout);
+        CHECK(actual.max_payload_bytes == windows.max_payload_bytes);
+        CHECK(actual.max_payload_files == windows.max_payload_files);
+        CHECK(actual.relaunch_uid == windows.relaunch_uid);
+        CHECK(actual.relaunch_gid == windows.relaunch_gid);
     }
-
-    broken = windows;
-    broken.client_exe = "relative/relayup_app.exe";
-    CHECK(!relayup::validate_helper_config(broken).ok());
-
     CHECK(!relayup::parse_helper_config("not json").ok());
-    CHECK(!relayup::parse_helper_config(R"({"install_root":"relative"})").ok());
-    CHECK(!relayup::parse_helper_config(R"({"install_root":"/Applications/MyApp.app"})").ok());
 
-    // 请求 / 回复协议。
-    const std::string request_json = relayup::helper_request_json(journal_path);
+    const std::string request_json = relayup::helper_request_json(binding.journal, payload);
     auto request = relayup::parse_helper_request(request_json);
     CHECK(request.ok());
-    if (request.ok())
-        CHECK(request.value().journal_path == std::filesystem::path(journal_path));
-
-    auto roundtrip = relayup::parse_helper_request(relayup::helper_request_json(journal_path));
-    CHECK(roundtrip.ok());
-    if (roundtrip.ok())
-        CHECK(roundtrip.value().journal_path == std::filesystem::path(journal_path));
-
-    CHECK(!relayup::parse_helper_request("not json").ok());
-    CHECK(!relayup::parse_helper_request(R"({"action":"apply","journal":"/tmp/j"})").ok());
-    CHECK(!relayup::parse_helper_request(
-               R"({"relayup":2,"action":"apply","journal":"/tmp/j"})")
-               .ok());
-    CHECK(!relayup::parse_helper_request(
-               R"({"relayup":1,"action":"status","journal":"/tmp/j"})")
-               .ok());
-    CHECK(!relayup::parse_helper_request(
-               R"({"relayup":1,"action":"apply","journal":"relative/journal.json"})")
-               .ok());
-    CHECK(!relayup::parse_helper_request(R"({"relayup":1,"action":"apply"})").ok());
-
-    relayup::HelperReply reply;
-    reply.ok = true;
-    reply.code = "None";
-    reply.message = "applied";
-    auto parsed_reply = relayup::parse_helper_reply(relayup::helper_reply_json(reply));
-    CHECK(parsed_reply.ok());
-    if (parsed_reply.ok()) {
-        CHECK(parsed_reply.value().ok);
-        CHECK(parsed_reply.value().code == "None");
-        CHECK(parsed_reply.value().message == "applied");
+    if (request.ok()) {
+        CHECK(request.value().update.update_id == binding.journal.update_id);
+        CHECK(request.value().payload_path == payload);
     }
-    // 缺少 ok 字段时按失败回复解析，而不是解析错误。
-    auto default_reply = relayup::parse_helper_reply(R"({"relayup":1})");
-    CHECK(default_reply.ok());
-    if (default_reply.ok())
-        CHECK(!default_reply.value().ok);
+    CHECK(request_json.find("journal_path") == std::string::npos);
+    CHECK(request_json.find("\"journal\"") == std::string::npos);
+    CHECK(!relayup::parse_helper_request("not json").ok());
+    CHECK(!relayup::parse_helper_request(R"({"relayup":1,"action":"apply","journal":"/tmp/j"})").ok());
+    CHECK(!relayup::parse_helper_request(R"({"relayup":2,"action":"apply"})").ok());
+
+    relayup::HelperReply reply{true, "None", "applied"};
+    auto parsed_reply = relayup::parse_helper_reply(relayup::helper_reply_json(reply));
+    CHECK(parsed_reply.ok() && parsed_reply.value().ok);
+    CHECK(!relayup::parse_helper_reply(R"({"relayup":1,"ok":true})").ok());
     CHECK(!relayup::parse_helper_reply(R"({"ok":true})").ok());
-    CHECK(!relayup::parse_helper_reply("broken").ok());
 
-    // journal 边界：安装根、启动路径、签名绑定。
-    relayup::Journal journal;
-    journal.install_root = app_root;
-    journal.relaunch_exe = "Contents/MacOS/MyApp";
-    journal.manifest_raw = R"({"version":"1.1.0","build":2})";
-    journal.manifest_signature = "signature";
-    CHECK(relayup::validate_helper_journal(config, journal).ok());
-
-    auto escaping = journal;
-    escaping.relaunch_exe = "../../evil";
-    CHECK(!relayup::validate_helper_journal(config, escaping).ok());
-
-    auto wrong_root = journal;
-    wrong_root.install_root = "/Applications/Other.app";
-    CHECK(!relayup::validate_helper_journal(config, wrong_root).ok());
-
-    auto unbound = journal;
-    unbound.manifest_raw.clear();
+    CHECK(relayup::validate_helper_journal(config, binding.journal).ok());
+    auto wrong_product = binding.journal;
+    wrong_product.product = "other";
+    wrong_product.update_id = relayup::derive_update_id(
+        wrong_product.product, wrong_product.manifest_raw, wrong_product.manifest_signature);
+    CHECK(!relayup::validate_helper_journal(config, wrong_product).ok());
+    auto unbound = binding.journal;
     unbound.manifest_signature.clear();
     CHECK(!relayup::validate_helper_journal(config, unbound).ok());
 
+    const auto config_root = make_temp("helper-config-trust");
+    const auto config_path = config_root / "helper.json";
+    write_text(config_path, relayup::helper_config_json(config));
+#ifdef _WIN32
+    CHECK(make_test_protected(config_path, false));
+#endif
+    auto trusted = relayup::read_helper_config(config_path);
+    CHECK(trusted.ok() && trusted.value().product == config.product);
+#ifndef _WIN32
+    std::error_code permission_ec;
+    std::filesystem::permissions(config_path, std::filesystem::perms::group_write,
+                                 std::filesystem::perm_options::add, permission_ec);
+    CHECK(!permission_ec);
+    CHECK(!relayup::read_helper_config(config_path).ok());
+    std::filesystem::permissions(config_path, std::filesystem::perms::group_write,
+                                 std::filesystem::perm_options::remove, permission_ec);
+    CHECK(relayup::read_helper_config(config_path).ok());
+    const auto link = config_root / "helper-link.json";
+    std::filesystem::create_symlink(config_path, link, permission_ec);
+    CHECK(!permission_ec);
+    if (!permission_ec)
+        CHECK(!relayup::read_helper_config(link).ok());
+#endif
+    remove_tree(config_root);
+
 #if defined(__APPLE__)
-    // 未安装服务时客户端必须 fail closed（连接错误或超时都算失败）。
-    auto missing = relayup::submit_journal_to_helper(
-        "com.relayup.test.missing", std::filesystem::temp_directory_path() / "missing.json",
-        std::chrono::milliseconds{500});
+    auto missing = relayup::submit_update_to_helper(
+        "com.relayup.test.missing", binding.journal, payload, std::chrono::milliseconds{500});
     CHECK(!missing.ok());
 #endif
 }

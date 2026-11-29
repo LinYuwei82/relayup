@@ -26,7 +26,7 @@ using namespace relayup;
 
 struct Args {
     std::filesystem::path config;
-    std::filesystem::path journal;
+    std::filesystem::path request;
     std::optional<std::uint64_t> wait_pid;
     std::optional<std::uint64_t> client_pid;
     bool check_only = false;
@@ -56,10 +56,10 @@ bool parse_args(int argc, char **argv, Args &args)
             if (!next(value))
                 return false;
             args.config = value;
-        } else if (flag == "--apply") {
+        } else if (flag == "--request") {
             if (!next(value))
                 return false;
-            args.journal = value;
+            args.request = value;
         } else if (flag == "--wait-pid") {
             if (!next(value))
                 return false;
@@ -76,7 +76,7 @@ bool parse_args(int argc, char **argv, Args &args)
     }
     if (args.config.empty())
         args.config = executable_path().parent_path() / "relayup-helper.json";
-    return args.check_only || !args.journal.empty();
+    return args.check_only || !args.request.empty();
 }
 
 std::string read_text(const std::filesystem::path &path)
@@ -170,19 +170,14 @@ int main(int argc, char **argv)
         Args args;
         if (!parse_args(argc, argv, args)) {
             std::cerr << "usage: relayup_helper --config <relayup-helper.json> "
-                         "[--apply <journal> | --check] [--client-pid <pid>] "
+                         "[--request <helper-v2-json> | --check] [--client-pid <pid>] "
                          "[--wait-pid <pid>]\n";
             return 2;
         }
 
-        const std::string text = read_text(args.config);
-        if (text.empty()) {
-            std::cerr << "无法读取助手配置: " << args.config << '\n';
-            return 2;
-        }
-        auto config = parse_helper_config(text);
+        auto config = read_helper_config(args.config);
         if (!config) {
-            std::cerr << "助手配置非法: " << config.error().message << '\n';
+            std::cerr << "助手配置不可信或非法: " << config.error().message << '\n';
             return 2;
         }
         if (args.check_only) {
@@ -203,14 +198,14 @@ int main(int argc, char **argv)
             }
         }
 
-        auto journal = read_journal(args.journal);
-        if (!journal) {
-            std::cerr << "读取 journal 失败: " << journal.error().message << '\n';
+        auto request = parse_helper_request(read_text(args.request));
+        if (!request) {
+            std::cerr << "读取 helper v2 请求失败: " << request.error().message << '\n';
             return 5;
         }
-        auto boundary = validate_helper_journal(config.value(), journal.value());
+        auto boundary = validate_helper_journal(config.value(), request.value().update);
         if (!boundary) {
-            std::cerr << "journal 边界校验失败: " << boundary.error().message << '\n';
+            std::cerr << "更新边界校验失败: " << boundary.error().message << '\n';
             return 6;
         }
 
@@ -220,16 +215,16 @@ int main(int argc, char **argv)
             return 7;
         }
 
-        ApplyOptions options;
-        options.expected_install_root = config.value().install_root;
-        options.enforce_helper_boundary = true;
-        options.manifest_public_keys = config.value().manifest_public_keys;
-        options.require_platform_signature = config.value().require_platform_signature;
-        options.require_notarization = config.value().require_notarization;
-        options.require_signing_identity = config.value().require_signing_identity;
-        options.relaunch_token = token;
+        auto policy = helper_policy(config.value());
+        policy.relaunch_token = token;
+        auto recovered = recover_pending_transactions(policy);
+        if (!recovered)
+            std::cerr << "pending recovery: " << recovered.error().message << '\n';
 
-        auto applied = apply_journal(journal.take(), args.journal, options);
+        policy.payload_path = request.value().payload_path;
+        const auto handoff = policy.work_root /
+                             ("journal-" + request.value().update.update_id + ".json");
+        auto applied = apply_journal(request.value().update, handoff, policy);
         CloseHandle(token);
         if (!applied) {
             std::cerr << "apply 失败: " << applied.error().message << '\n';

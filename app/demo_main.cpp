@@ -1,3 +1,4 @@
+#include "relayup/health.h"
 #include "relayup/provider.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
@@ -103,7 +104,6 @@ relayup::UpdateOptions make_options(const Args &args)
     options.install_root = args.install;
     options.updater_exe = args.updater;
     options.relaunch_exe = args.relaunch;
-    options.health_file = "update-health";
     options.updater_manifest = args.updater_manifest;
     options.updater_version = args.updater_version;
     options.updater_build = args.updater_build;
@@ -166,6 +166,14 @@ int main(int argc, char **argv)
     if (!parse(argc, argv, args)) {
         usage();
         return 2;
+    }
+
+    if (relayup::health_handoff_active()) {
+        auto ready = relayup::report_update_ready(args.current_build);
+        if (!ready) {
+            std::cerr << "update health report failed: " << ready.error().message << '\n';
+            return 1;
+        }
     }
 
     auto verifier = make_verifier(args.public_key);

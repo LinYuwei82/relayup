@@ -1,6 +1,7 @@
 #include "relayup/update_manager.h"
 
 #include "relayup/binary_delta.h"
+#include "relayup/random.h"
 #include "relayup/sha256.h"
 
 #include <filesystem>
@@ -158,9 +159,6 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
 {
     Journal journal;
     journal.product = options.product;
-    journal.install_root = options.install_root.string();
-    journal.staging_root = staging_root.string();
-    journal.backup_root = (options.work_root / ("backup-" + info.version)).string();
     journal.from_version = "";
     journal.from_build = 0;
     journal.to_version = info.version;
@@ -171,17 +169,13 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
     journal.payload_file = payload_info.is_file ? payload.filename().string() : "";
     journal.archive_sha256 = info.artifact.archive ? info.artifact.sha256 : "";
     journal.archive_size = info.artifact.archive ? info.artifact.size : 0;
-    journal.relaunch_exe = options.relaunch_exe;
-    journal.relaunch_args = options.relaunch_args;
-    journal.health_file = options.health_file;
-    journal.require_platform_signature = options.require_platform_signature;
-    journal.require_notarization = options.require_notarization;
-    journal.require_signing_identity = options.require_signing_identity;
-    if (binding.present) {
-        journal.manifest_raw = binding.raw;
-        journal.manifest_signature = binding.signature;
-        journal.manifest_key_id = binding.key_id;
-    }
+    journal.archive_expanded_size = info.artifact.expanded_size;
+    journal.manifest_raw = binding.raw;
+    journal.manifest_signature = binding.signature;
+    journal.manifest_key_id = binding.key_id;
+    journal.update_id = derive_update_id(journal.product, journal.manifest_raw,
+                                         journal.manifest_signature);
+    journal.health_nonce = random_hex(16);
     journal.state = "prepared";
     return journal;
 }
@@ -191,7 +185,7 @@ Result<StagedUpdate> finalize_staged(const UpdateOptions &options, const UpdateI
                                      std::filesystem::path payload, Journal journal)
 {
     const std::filesystem::path journal_path =
-        options.work_root / ("journal-" + info.version + ".json");
+        options.work_root / ("journal-" + journal.update_id + ".json");
     auto written = write_journal(journal, journal_path);
     if (!written)
         return written.error();
@@ -385,14 +379,19 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
         return payload_info.error();
     }
 
-    // 只有配置了公钥、且 info 确实来自最近一次验签的清单时才写绑定。
+    // 只有 info 确实来自最近一次验签清单时才允许交接。
     ManifestBinding binding;
-    if (has_manifest_keys(options_) && have_manifest_binding_ &&
-        info.version == checked_version_ && info.build == checked_build_) {
+    if (have_manifest_binding_ && info.version == checked_version_ &&
+        info.build == checked_build_) {
         binding.present = true;
         binding.raw = manifest_raw_;
         binding.signature = manifest_signature_;
         binding.key_id = manifest_key_id_;
+    }
+    if (!binding.present || binding.raw.empty() || binding.signature.empty()) {
+        finish(UpdateState::Failed);
+        return make_error(ErrorCode::SignatureInvalid,
+                          "拒绝交接未经签名清单绑定的更新", "verify");
     }
 
     Journal journal = build_journal(options_, info, staging_root, staged.value(),

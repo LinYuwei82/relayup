@@ -1,97 +1,69 @@
-# 与 Sparkle 的设计对齐
+# 与 Sparkle 的设计对齐（relayup v2）
 
-relayup 的目标不是复刻 Sparkle 的 macOS 实现，而是沿用它在**信任模型**和**安装时序**上的结论，
-再用 C++23、进程隔离和 journal 把它落到 macOS / Windows / Linux 三端。本文逐项说明哪些已对齐、哪些刻意不同、哪些仍是缺口。
+relayup 不复刻 Sparkle 的 macOS 实现，而是沿用其信任模型和安装时序，并用 C++23、跨平台进程隔离和持久化事务落实到 macOS / Windows / Linux。
 
 ## 1. 信任链
 
-Sparkle 的核心不是“下载一个包再替换”，而是“只相信私钥签过的字节”。relayup 采用同样的结构：
-
-| 信任点 | Sparkle 2 | relayup |
+| 信任点 | Sparkle 2 | relayup v2 |
 |---|---|---|
-| 信任根 | EdDSA 公钥内置在 app 中 | `Ed25519Verifier` 公钥由宿主编译/注入，不从清单读取 |
-| 清单签名 | appcast 的 EdDSA 签名 | `manifest.json` 的 `signature_url` 指向 detached 签名文件，覆盖**原始字节**，不做 JSON 规范化 |
-| 产物完整性 | SHA-256 + 签名 | 清单 `artifact.sha256`（归档）+ `artifact.signature`（产物签名） |
-| 解包后校验 | 安装器重新校验 | journal `artifact_sha256` = 解包后目录树哈希（单文件模式为文件哈希），更新器重算后比对 |
-| 传输 | HTTPS + 系统证书 | HTTPS 强制，NSURLSession / WinHTTP / libcurl 系统证书校验，不 pin（见 [http-provider.md](http-provider.md) §5.1） |
+| 信任根 | app 内置 EdDSA 公钥 | 宿主注入 `Ed25519Verifier`，不从清单读取信任根 |
+| 清单签名 | appcast EdDSA | detached Ed25519 覆盖 `manifest.json` 原始字节，不做 JSON 规范化 |
+| 产物完整性 | 签名和哈希 | 清单 SHA-256、可选产物签名，安装层重新计算 |
+| 解包 | 安装器受控解包 | vendored libarchive/zlib 进程内解包，路径/类型/冲突/资源上限逐项检查 |
+| 解包后校验 | 安装器复核 | 目录树/文件哈希 + 签名清单 `expanded_size` |
+| 本地安装策略 | installer 的可信配置 | `ApplyPolicy`；特权 helper 只信受保护的 `HelperConfig` |
+| 传输 | HTTPS + 系统证书 | NSURLSession / WinHTTP / libcurl，强制 TLS，不做 SPKI pin |
 
-关键约束：**清单签名覆盖原始字节，不覆盖解析后的结构**。因此清单必须先验签、再解析使用；
-任何“字段级签名”或“重排 JSON 后仍能验签”的做法都会扩大攻击面，relayup 不做。
+清单必须先验签再使用。主程序更新的 `artifact.signature` 签的是清单中的 `artifact.sha256` 字符串；更新器自更新的产物签名语义由 updater 清单路径处理。两者都不能替代实际字节哈希。
 
-产物签名的覆盖对象分两种：主程序更新里 `artifact.signature` 签的是清单中的 `artifact.sha256` 字符串；
-更新器自更新里 `artifact.signature` 签的是更新器文件字节。两者都必须先通过 SHA-256 校验，再使用签名结论。
+schema 2 journal 携带签名清单是为了让安装层复核同一更新身份，不是给本地路径签名。`install_root`、启动程序、参数和权限只来自可信策略；`update_id` 把 product、清单原始字节和签名绑定到事务与健康 IPC。
 
 ## 2. 安装层自校验
 
-Sparkle 的安装器不信任 driver 传来的路径和状态。relayup 的更新器同样只信 journal 里的绝对路径，
-并在动手前重新验证：
+与 Sparkle 的 driver/installer 分层一致，relayup 安装层不会直接信任下载层给出的路径或结论：
 
-1. 重新读取 journal，拒绝 `install_root` 为空、非绝对路径或文件系统根目录；
-   并校验 `ApplyOptions::expected_install_root`（来自更新器命令行 `--install-root`），不一致直接拒绝。
-2. 确认 `staging_root/payload` 是目录并重算目录树 SHA-256；单文件模式确认 `payload_file`
-   是普通文件并重算文件 SHA-256。结果必须等于 journal 的 `artifact_sha256`。
-3. 归档解包在下载阶段完成，解包前拒绝绝对路径、盘符、`..`，解包后拒绝符号链接和特殊文件。
-4. 组装完整目录树：按当前 build 选择一条 `deltas` 基线，`files` 逐文件校验 SHA-256；
-   二进制补丁还要求旧文件匹配 `base_sha256`、结果匹配 `result_sha256`；`deletes` 只允许安全相对路径；
-   合并后重新计算目录树 SHA-256，必须等于清单 `artifact.sha256`。
-5. 开启平台签名策略时，用 `codesign --verify --deep --strict` / WinVerifyTrust 校验 `relaunch_exe`；
-   可选 `spctl --assess` 公证评估。Linux 没有平台签名实现，开启后按失败处理。
-   失败按回滚处理，不启动未签名程序。
-6. 备份 `install_root`（目录模式）或目标文件（单文件模式）→ 用 payload 替换 → 重启主程序 → 等健康文件。
-7. 任一步失败或健康检查超时：恢复旧目录/旧文件、`state=rolled_back`。
-8. 重启后如果发现 journal 停在 `applying/applied`，自动补做换入/启动/健康检查/回滚；
-   `committed` 重复执行幂等，并顺带按 `keep_backups` 清理旧备份。
+1. 校验 journal schema、`update_id`、product 和签名清单绑定。
+2. 校验 `ApplyPolicy`：安装根非根目录、父目录可写、relaunch 为安全相对路径，并拒绝链接/reparse point。
+3. helper 把 payload 复制到特权事务目录后再校验，避免把用户可写 staging 直接换入系统目录。
+4. 将任意工作卷的 payload 物化到安装卷 `new`，重算目录树/文件哈希后进入 `ready`。
+5. 开启平台策略时执行 codesign、可选 spctl 或 WinVerifyTrust，以及新旧签名身份比较；Linux 没有统一平台签名实现。
+6. 通过同卷 rename 换入并启动新程序，使用带 nonce/update_id/build/PID 的 ready/failure IPC 判断健康。
+7. 失败时把新实体改名为 `rejected`，再把 `old` rename 回去；无法立即完成时保持可重试 `rollback_pending`。
 
-这与 Sparkle “driver 只负责下载和校验，installer 重新确认后再替换”的分层一致：
-**下载层给出的哈希只是提示，安装层必须自己重算。**
+这与 Sparkle 的核心原则一致：下载结果只是候选，安装器必须独立确认。
 
 ## 3. 进程与时序
 
-| 阶段 | Sparkle 2 | relayup |
+| 阶段 | Sparkle 2 | relayup v2 |
 |---|---|---|
-| 检查 | appcast + 签名 | `UpdateManager::check`：签名 → 版本/build 比较 |
-| 下载 | driver 下载、校验 | `HttpProvider`：Range 续传、重试、SHA-256、归档解包 |
-| 交接 | 启动 installer，driver 退出 | 主程序写 journal → `spawn_detached` 更新器 → 主程序退出 |
-| 安装 | installer 替换 bundle | `relayup_app --apply`：备份、替换、重启、健康检查 |
-| 失败 | 安装器报错/回滚 | 自动回滚 + journal 状态可恢复 |
-| 更新器自更新 | 独立 helper | `SelfUpdater`：验签、落盘、ack/abort 交接 |
+| 检查 | appcast + 签名 | `UpdateManager::check` |
+| 下载 | driver 下载、校验 | Provider 下载/复制、Range 续传、受控解包、RLDP2 增量 |
+| 交接 | 启动 installer，driver 退出 | 写 `journal-<update_id>.json`，启动 boot/worker，主程序退出 |
+| 安装 | installer 替换 bundle | 安装卷物化、同卷换入、平台签名、健康握手 |
+| 崩溃恢复 | installer 恢复 | revision 镜像 + 事务实体矩阵 + pending 扫描 |
+| 更新器自更新 | 独立 helper | `SelfUpdater` 验签、ack/abort/lock 交接 |
 
-relayup 把“等主程序退出”也放进契约：`--wait-pid` 保证更新器不会和运行中的进程抢文件；
-自更新则用 `ack`/`abort` 两个标记避免新旧更新器双重执行。
+`relayup_boot` 可以监督 worker 并在失败时兜底 apply。它只允许终止卡住的 relayup worker，不强杀业务应用。健康 supervisor 崩溃后，存活的新应用可重连而不被重复启动。
 
 ## 4. 刻意不同的部分
 
-- **增量粒度**：Sparkle 支持二进制 delta；relayup 同时支持文件级增量（替换/新增/删除）、
-  多基线 `deltas` 和 RLDP1 二进制补丁（`base_sha256`/`result_sha256` 校验）。
-  补丁算法是块级滚动哈希，不是 bsdiff，胜在跨平台、可审计、无第三方依赖。
-- **无 XPC / 系统服务**：Sparkle 在 macOS 用 XPC 隔离；relayup 用普通独立进程 + 单实例目录锁，
-  Windows 也能复用。`--xpc-helper` 提供助手侧边界校验（签名清单绑定 + 预配置安装根 + 启动路径不越界），
-  但 Mach service / LaunchDaemon / UAC manifest 仍需宿主接入。
-- **清单格式**：Sparkle 用 XML appcast，relayup 用 JSON，便于跨平台和严格字节签名。
-- **归档格式**：relayup 依赖系统解包工具（`ditto`/`unzip`/`tar`、Windows `tar.exe`），Sparkle 用自有解包路径。
-- **最低系统版本**：已支持 `minimum_os` / `architectures` 过滤；渠道与灰度继续由 `channel` / `rollout` 支持。
+- **事务粒度**：目录和单文件共享同一事务状态机；work 与 install 可跨文件系统，因为换入前先物化到安装卷。
+- **增量**：支持文件级多基线 `deltas` 和 RLDP2 二进制补丁。RLDP2 生成使用显式 `memory_budget`，应用固定 64 KiB I/O 缓冲；不读取 RLDP1。
+- **健康语义**：不是健康标记文件，而是 POSIX Unix socket / Windows named pipe 的认证 ready/failure 握手。
+- **特权模式**：macOS LaunchDaemon/XPC、Windows UAC helper + 恢复任务、Linux systemd/Unix socket 均有实现；请求不接受任意 journal 路径作为授权。
+- **清单与 UI**：使用 JSON 清单；同时提供最小 UI、控制台 prompt 和本地 WebView installer 资源。
+- **发布形态**：Rust crate 根就是完整源码仓库根，release 同时提供 AGPL 对应源码包和校验值。
 
-## 5. 尚未对齐的缺口
+## 5. 仍真实存在的边界
 
-1. **本地路径未由密码学证明**：journal 绑定只覆盖签名清单中的版本、build 与产物哈希；
-   `install_root` / `relaunch_exe` 仍依赖 `--install-root` 白名单与更新器运行权限。
-   若威胁模型包含同权限本地攻击者，需要真正的特权分离或系统服务。
-2. **没有完整安装器 UI**：框架提供 `ui.h` 的最小流程与控制台 prompt，但签名安装器界面、授权弹窗需宿主实现。
-3. **系统级提权未内置**：`apply_and_relaunch` 会在安装目录不可写时提前拒绝；
-   macOS 的 SMJobBless/LaunchDaemon、Windows 的 UAC 提权安装器与 Linux 的 systemd 服务需要宿主接入，
-   可复用 `--xpc-helper` 边界。
-4. **公证评估依赖发布环境**：`spctl` 路径已接线，但 CI/本地无法生成真实公证包，需在发布流水线验证。
-
-已在本次迭代闭合的缺口：更新器自更新改为 Ed25519 验签（缺失公钥即跳过）、
-install_root 白名单、崩溃恢复与提交幂等、备份自动清理、多 CDN 故障转移、
-渠道/灰度、文件级与二进制增量、自动检查/跳过版本/Release Notes、
-最低系统版本与架构过滤、macOS codesign / Windows Authenticode 安装后校验、
-签名身份一致性、沙盒/提权探测与 `--xpc-helper`、journal 签名绑定（更新器复核签名清单）、
-Linux 单文件覆盖更新。
+1. 普通用户模式不承诺抵御同权限本地攻击者；该威胁模型必须使用特权 helper 并保护配置、事务目录和客户端身份。
+2. `HttpProvider` 尚未实现代理配置和 SPKI pinning；TLS 依赖系统信任库，Ed25519 仍是独立信任根。
+3. Linux 没有统一平台签名校验，不能模拟 codesign/Authenticode 的策略结论。
+4. root/systemd/helper 重启 GUI 时不自动注入桌面会话环境；宿主需处理 `DISPLAY`、`WAYLAND_DISPLAY` 等。
+5. 业务进程不协作退出时，回滚会保持 pending 并等待后续恢复，不以强杀换取“成功”。
+6. Ubuntu 22.04 与 Windows 11 已完成本机构建和 `ctest`；UAC、杀毒软件占用、目标卷和桌面会话仍应在目标环境做发布前矩阵测试。
+7. macOS 公证评估和 Windows 真实证书签名依赖发布凭据，不能由无凭据的本地构建替代。
 
 ## 6. 结论
 
-对齐 Sparkle 的部分是**原则**：内置公钥、字节级签名、安装层重算、失败可回滚、更新器与主程序隔离。
-不同的部分是**实现**：C++23、JSON 清单、独立进程 + journal、Windows 与 Linux 同等支持。
-后续优先级：真正的 XPC/Mach 服务与系统级提权安装器（密钥轮换与多公钥已支持，见
-[key-rotation.md](key-rotation.md)）。
+已对齐的是原则：内置公钥、字节级签名、安装层重算、可信安装策略、失败可恢复以及主程序与更新器隔离。v2 进一步把健康、跨卷物化、helper 权限和资源上限纳入同一事务协议。详细状态和升级步骤见 [state-machine.md](state-machine.md) 与 [v2-protocol.md](v2-protocol.md)。

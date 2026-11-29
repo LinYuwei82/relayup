@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define RELAYUP_ABI_VERSION 3
+#define RELAYUP_ABI_VERSION 4
 
 // 与 C++ ErrorCode 的值保持一致；新增值只能追加。
 typedef enum relayup_error_code {
@@ -110,10 +110,9 @@ typedef struct relayup_options {
     const char *state_file;      // 可空
     const char *install_root;
     const char *updater_exe;
-    const char *relaunch_exe;    // 相对 install_root 或绝对路径
+    const char *relaunch_exe;    // 必填，相对于 install_root 的安全相对路径
     const char *const *relaunch_args;
     size_t relaunch_args_len;
-    const char *health_file;     // 可空，默认 "update-health"
 
     const char *updater_manifest; // 可空
     const char *updater_version;  // 可空
@@ -127,9 +126,13 @@ typedef struct relayup_options {
     int32_t require_signing_identity;   // 0/1，要求新包签名身份与当前安装一致
 
     // 可空：稳定 bootstrapper 路径。非空时由它监督 updater_exe。
-    // 追加字段：ABI 3 旧调用方可以省略，库通过 struct_size 判断是否读取。
-    // 使用该字段的新调用方必须零初始化整个 relayup_options。
+    // ABI 4 要求 struct_size 覆盖完整结构体；调用方必须零初始化后逐字段填写。
     const char *bootstrap_exe;
+
+    int32_t health_timeout_ms;       // <=0 用默认 30000
+    int32_t keep_backups;            // <0 全部保留，0 清理，>0 保留数量
+    uint64_t max_payload_bytes;      // 0 用默认 8 GiB
+    uint64_t max_payload_files;      // 0 用默认 100000
 } relayup_options;
 
 typedef struct relayup_manager relayup_manager;
@@ -155,7 +158,7 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
                                         const char *public_key_base64,
                                         relayup_error *error);
 
-// 多公钥版本（ABI 3 追加）：每项为 "id=base64" 或 "base64"（"!" 前缀表示已吊销）。
+// 多公钥版本：每项为 "id=base64" 或 "base64"（"!" 前缀表示已吊销）。
 // 用于密钥轮换期间同时信任新旧密钥；清单带 key_id 时只接受同 id 的密钥。
 // 数组仅在本调用期间借用，库内部会复制。
 relayup_manager *relayup_manager_create_with_keys(const relayup_options *options,
@@ -197,6 +200,10 @@ void relayup_manager_shutdown(relayup_manager *manager);
 const char *relayup_manager_journal_path(const relayup_manager *manager);
 
 const char *relayup_version(void);
+
+// 更新后的宿主在真正可用后报告 ready；收到匹配 ack 才返回 RELAYUP_ERROR_NONE。
+int32_t relayup_report_update_ready(int32_t build, relayup_error *error);
+int32_t relayup_report_update_failure(int32_t build, const char *reason, relayup_error *error);
 
 void relayup_check_result_free(relayup_check_result *result);
 void relayup_error_free(relayup_error *error);

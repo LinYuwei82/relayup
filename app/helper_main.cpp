@@ -49,6 +49,20 @@ bool parse_args(int argc, char **argv, Args &args)
         if (flag == "--service") {
             if (!next(args.config.service_name))
                 return false;
+        } else if (flag == "--product") {
+            if (!next(args.config.product))
+                return false;
+        } else if (flag == "--work-root") {
+            if (!next(value))
+                return false;
+            args.config.work_root = value;
+        } else if (flag == "--relaunch-exe") {
+            if (!next(args.config.relaunch_exe))
+                return false;
+        } else if (flag == "--relaunch-arg") {
+            if (!next(value))
+                return false;
+            args.config.relaunch_args.push_back(value);
         } else if (flag == "--install-root") {
             if (!next(value))
                 return false;
@@ -71,6 +85,22 @@ bool parse_args(int argc, char **argv, Args &args)
             args.config.require_notarization = true;
         } else if (flag == "--require-signing-identity") {
             args.config.require_signing_identity = true;
+        } else if (flag == "--keep-backups") {
+            if (!next(value))
+                return false;
+            args.config.keep_backups = std::stoi(value);
+        } else if (flag == "--health-timeout-ms") {
+            if (!next(value))
+                return false;
+            args.config.health_timeout = std::chrono::milliseconds(std::stoll(value));
+        } else if (flag == "--max-payload-bytes") {
+            if (!next(value))
+                return false;
+            args.config.max_payload_bytes = std::stoull(value);
+        } else if (flag == "--max-payload-files") {
+            if (!next(value))
+                return false;
+            args.config.max_payload_files = std::stoull(value);
         } else if (flag == "--relaunch-uid") {
             if (!next(value))
                 return false;
@@ -184,32 +214,18 @@ HelperReply apply_from_client(const HelperConfig &config, std::string_view paylo
         return reply;
     }
 
-    auto journal = read_journal(request.value().journal_path);
-    if (!journal) {
-        reply.code = to_string(journal.error().code);
-        reply.message = journal.error().message;
-        return reply;
-    }
-
-    auto boundary = validate_helper_journal(config, journal.value());
+    auto boundary = validate_helper_journal(config, request.value().update);
     if (!boundary) {
         reply.code = to_string(boundary.error().code);
         reply.message = boundary.error().message;
         return reply;
     }
 
-    ApplyOptions options;
-    options.expected_install_root = config.install_root;
-    options.enforce_helper_boundary = true;
-    options.manifest_public_keys = config.manifest_public_keys;
-    options.require_platform_signature = config.require_platform_signature;
-    options.require_notarization = config.require_notarization;
-    options.require_signing_identity = config.require_signing_identity;
-    options.relaunch_uid = config.relaunch_uid;
-    options.relaunch_gid = config.relaunch_gid;
-
-    auto applied =
-        apply_journal(journal.take(), request.value().journal_path, options);
+    auto policy = helper_policy(config);
+    policy.payload_path = request.value().payload_path;
+    const auto handoff = policy.work_root /
+                         ("journal-" + request.value().update.update_id + ".json");
+    auto applied = apply_journal(request.value().update, handoff, policy);
     if (!applied) {
         reply.code = to_string(applied.error().code);
         reply.message = applied.error().message;
@@ -255,6 +271,9 @@ void handle_message(xpc_connection_t peer, xpc_object_t message,
 
 int serve(const HelperConfig &config)
 {
+    auto recovered = recover_pending_transactions(helper_policy(config));
+    if (!recovered)
+        log_line("pending recovery: " + recovered.error().message);
     dispatch_queue_t queue =
         dispatch_queue_create("com.relayup.helper.listener", DISPATCH_QUEUE_SERIAL);
     xpc_connection_t listener = xpc_connection_create_mach_service(
@@ -298,11 +317,14 @@ int main(int argc, char **argv)
     try {
         Args args;
         if (!parse_args(argc, argv, args)) {
-            std::cerr << "usage: relayup_helper --install-root <dir> "
-                         "--public-key <base64|id=base64>... [--service <name>] "
+            std::cerr << "usage: relayup_helper --product <name> --install-root <dir> "
+                         "--relaunch-exe <relative> --public-key <base64|id=base64>... "
+                         "[--work-root <dir>] [--service <name>] "
                          "[--client-identifier <id>] [--client-team-id <team>] "
                          "[--allow-unsigned-client] [--relaunch-uid <n>] "
-                         "[--relaunch-gid <n>] [--require-platform-signature] "
+                         "[--relaunch-gid <n>] [--keep-backups <n>] "
+                         "[--health-timeout-ms <n>] [--max-payload-bytes <n>] "
+                         "[--max-payload-files <n>] [--require-platform-signature] "
                          "[--require-notarization] [--require-signing-identity] [--check]\n";
             return 2;
         }

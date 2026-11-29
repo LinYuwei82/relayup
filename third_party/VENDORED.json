@@ -1,0 +1,36 @@
+{
+  "tweetnacl": {
+    "version": "20140427",
+    "source": [
+      "https://tweetnacl.cr.yp.to/20140427/tweetnacl.c",
+      "https://tweetnacl.cr.yp.to/20140427/tweetnacl.h"
+    ],
+    "directory": "tweetnacl",
+    "license": "tweetnacl/LICENSE",
+    "local_sha256": {
+      "tweetnacl.c": "ec9985ce988d3a2c628d156609542fe57aae708924c20d951749820b63284d49",
+      "tweetnacl.h": "ff7da15d616ff9bc437ed1b903d96c09bff254d94037ea6fa945d7598b8c5239"
+    },
+    "local_modifications": [
+      "tweetnacl.c/tweetnacl.h: prepended version, author, public-domain, provenance and usage comments; remaining bytes match upstream"
+    ]
+  },
+  "libarchive": {
+    "version": "3.7.7",
+    "source": "https://github.com/libarchive/libarchive/releases/download/v3.7.7/libarchive-3.7.7.tar.gz",
+    "sha256": "4cc540a3e9a1eebdefa1045d2e4184831100667e6d7d5b315bb1cbc951f8ddff",
+    "directory": "libarchive",
+    "license": "libarchive/COPYING",
+    "local_modifications": [
+      "libarchive/CMakeLists.txt: RELAYUP_MINIMAL_READER source allowlist; upstream source unchanged"
+    ]
+  },
+  "zlib": {
+    "version": "1.3.1",
+    "source": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+    "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+    "directory": "zlib",
+    "license": "zlib/LICENSE",
+    "local_modifications": []
+  }
+}

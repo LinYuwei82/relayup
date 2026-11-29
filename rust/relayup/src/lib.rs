@@ -42,7 +42,30 @@ pub use manager::{CancelToken, UpdateManager};
 pub use types::{CheckResult, HttpOptions, Provider, UpdateOptions, UpdateState};
 
 /// C ABI 版本；与 `include/relayup/ffi.h` 的 `RELAYUP_ABI_VERSION` 保持一致。
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
+
+/// 在更新后的 UI/主循环真正可用后报告 ready，并等待 supervisor ack。
+pub fn report_update_ready(build: i32) -> Result<(), Error> {
+    let mut error = ffi::RawError::zeroed();
+    let code = unsafe { ffi::relayup_report_update_ready(build, &mut error) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ffi::take_error(&mut error))
+    }
+}
+
+/// 显式报告本次更新不可用；宿主随后必须在提供服务前退出。
+pub fn report_update_failure(build: i32, reason: &str) -> Result<(), Error> {
+    let reason = ffi::cstring(reason)?;
+    let mut error = ffi::RawError::zeroed();
+    let code = unsafe { ffi::relayup_report_update_failure(build, reason.as_ptr(), &mut error) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ffi::take_error(&mut error))
+    }
+}
 
 /// 底层 C ABI 版本。
 pub fn version() -> &'static str {

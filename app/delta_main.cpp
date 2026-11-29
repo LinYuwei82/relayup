@@ -1,6 +1,7 @@
 #include "relayup/binary_delta.h"
 #include "relayup/sha256.h"
 
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -10,8 +11,9 @@ namespace {
 
 void usage()
 {
-    std::cout << "usage: relayup_delta --old <file> --new <file> --output <patch>\n"
-                 "  生成 RLDP1 二进制补丁，并向 stdout 输出可直接放进清单的 JSON 元数据。\n";
+    std::cout << "usage: relayup_delta --old <file> --new <file> --output <patch>"
+                 " [--memory-budget <bytes>]\n"
+                 "  生成有界内存 RLDP2 补丁，并输出清单 JSON 元数据。\n";
 }
 
 std::uint64_t size_of(const std::filesystem::path &path)
@@ -28,6 +30,7 @@ int main(int argc, char **argv)
     std::filesystem::path old_file;
     std::filesystem::path new_file;
     std::filesystem::path patch_file;
+    std::uint64_t memory_budget = relayup::kDefaultDeltaMemoryBudget;
     for (int i = 1; i < argc; ++i) {
         const std::string flag = argv[i];
         auto next = [&](std::filesystem::path &out) {
@@ -45,6 +48,14 @@ int main(int argc, char **argv)
         } else if (flag == "--output") {
             if (!next(patch_file))
                 return 2;
+        } else if (flag == "--memory-budget") {
+            if (i + 1 >= argc)
+                return 2;
+            const std::string value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(),
+                                                memory_budget);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+                return 2;
         } else {
             std::cerr << "unknown argument: " << flag << '\n';
             return 2;
@@ -56,7 +67,8 @@ int main(int argc, char **argv)
     }
 
     relayup::DeltaPatchStats stats;
-    auto created = relayup::create_binary_patch(old_file, new_file, patch_file, &stats);
+    auto created = relayup::create_binary_patch(old_file, new_file, patch_file, &stats,
+                                                memory_budget);
     if (!created) {
         std::cerr << "create patch failed: " << created.error().message << '\n';
         return 1;
@@ -70,12 +82,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    std::cout << "{\"base_sha256\":\"" << base_hash.value() << "\",\"result_sha256\":\""
-              << result_hash.value() << "\",\"patch_sha256\":\"" << patch_hash.value()
+    std::cout << "{\"format\":\"RLDP2\",\"base_sha256\":\"" << base_hash.value()
+              << "\",\"result_sha256\":\"" << result_hash.value()
+              << "\",\"patch_sha256\":\"" << patch_hash.value()
               << "\",\"patch_size\":" << size_of(patch_file)
               << ",\"result_size\":" << size_of(new_file)
               << ",\"op_count\":" << stats.op_count
               << ",\"copied_bytes\":" << stats.copied_bytes
-              << ",\"literal_bytes\":" << stats.literal_bytes << "}\n";
+              << ",\"literal_bytes\":" << stats.literal_bytes
+              << ",\"memory_budget\":" << stats.memory_budget
+              << ",\"memory_bytes\":" << stats.memory_bytes
+              << ",\"index_slots\":" << stats.index_slots << "}\n";
     return 0;
 }

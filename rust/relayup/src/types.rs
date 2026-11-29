@@ -36,7 +36,7 @@ impl UpdateState {
     }
 }
 
-/// 更新器选项；`health_file` 默认 `"update-health"`。
+/// 更新器选项。健康状态通过认证 IPC 汇报，不再使用安装目录标记文件。
 #[derive(Clone, Debug)]
 pub struct UpdateOptions {
     pub product: String,
@@ -46,9 +46,13 @@ pub struct UpdateOptions {
     pub updater_exe: PathBuf,
     /// 可选的稳定 bootstrapper；非空时由它监督 `updater_exe`。
     pub bootstrap_exe: Option<PathBuf>,
+    /// 更新成功后要启动的程序；必须是相对于 `install_root` 的安全相对路径。
     pub relaunch_exe: String,
     pub relaunch_args: Vec<String>,
-    pub health_file: String,
+    pub health_timeout_ms: i32,
+    pub keep_backups: i32,
+    pub max_payload_bytes: u64,
+    pub max_payload_files: u64,
     pub updater_manifest: Option<PathBuf>,
     pub updater_version: String,
     pub updater_build: i32,
@@ -70,7 +74,10 @@ impl Default for UpdateOptions {
             bootstrap_exe: None,
             relaunch_exe: String::new(),
             relaunch_args: Vec::new(),
-            health_file: "update-health".into(),
+            health_timeout_ms: 30000,
+            keep_backups: 1,
+            max_payload_bytes: 8 * 1024 * 1024 * 1024,
+            max_payload_files: 100000,
             updater_manifest: None,
             updater_version: String::new(),
             updater_build: 0,

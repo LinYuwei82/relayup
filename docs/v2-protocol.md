@@ -1,0 +1,141 @@
+# relayup v2 协议与破坏性升级说明
+
+v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2、Rust crate 0.2.0**。
+
+## 1. 破坏性变更与升级顺序
+
+v2 **不读取或静默回退到 v1 journal、v1 helper 请求或 RLDP1 补丁**。旧数据会得到 `Unsupported`、协议版本或格式错误，不会按旧语义继续执行。旧健康文件不再是提交依据，`health_file` 配置字段也已删除。
+
+部署时必须成套升级宿主、`relayup_app`、`relayup_boot` 与平台 `relayup_helper`：
+
+1. 先让旧事务进入 `committed` 或 `rolled_back` 终态，不要在旧事务中途替换更新组件。
+2. 同时部署 v2 组件；保留旧事务目录仅作诊断，不把旧 journal 交给 v2。
+3. 宿主改用 v2 `UpdateOptions` / C ABI 4 / Rust 0.2.0，并在应用真正可用后接入 ready 报告。
+4. 特权安装重新运行 v2 helper 安装命令，写入包含 `product`、`relaunch_exe`、公钥和资源上限的可信配置。
+5. 发布端将归档清单补上 `expanded_size`，并用 `relayup_delta` 重新生成 RLDP2 补丁。
+
+C++ `UpdateOptions` 保留主程序门面职责；直接应用、更新器与 bootstrap 使用统一的 `ApplyPolicy`。特权 helper 只从 root/Administrator 所有的 `HelperConfig` 构造策略，不接受请求中的执行路径作为授权。
+
+## 2. 更新身份与 journal
+
+`update_id` 按以下带长度和域分隔的输入计算 SHA-256：
+
+```text
+SHA256(domain || len(product) || product ||
+       len(manifest_raw) || manifest_raw ||
+       len(manifest_signature) || manifest_signature)
+```
+
+长度是 64 位大端整数。`update_id` 同时用于事务目录、健康 IPC 端点和防重放身份。
+
+主程序写出的交接 journal 位于：
+
+```text
+<work_root>/journal-<update_id>.json
+```
+
+schema 2 保存更新身份、签名清单及 key id、版本/build、产物摘要、`expanded_size`、事务状态、`revision`、健康 nonce、子进程身份和恢复计数。它不保存 `install_root`、staging/backup/relaunch 路径或启动参数；这些均来自可信 `ApplyPolicy` / `HelperConfig`，或按 `update_id` 派生。
+
+事务 journal 位于安装根旁的事务目录内：
+
+```text
+.relayup-<product>-<update_id>/
+  new/
+  old/
+  rejected/
+  journal/journal.json
+```
+
+product 会经过安全规范化。交接 journal 与事务 journal 互为镜像，恢复时使用 `revision` 较新的实体。payload 可以先位于任意工作卷；进入 `ready` 前会流式物化到安装卷的 `new` 并重新计算哈希，之后的换入、备份和回滚均只在同卷 rename。
+
+## 3. 可信 ApplyPolicy
+
+`ApplyPolicy` 包含：
+
+- `product`、`install_root`、`work_root`、可选 `staging_root` / `payload_path`；
+- 可选 `transaction_root`，但必须位于安装根旁；
+- `relaunch_exe`（安装根内安全相对路径）、`relaunch_args`；
+- 清单公钥、平台签名/公证/签名身份策略；
+- 备份保留、健康超时、最大 payload 字节数和文件数；
+- 特权模式所需的降权 uid/gid 或 Windows token。
+
+安装根不能是文件系统根，安装根**父目录**必须可写。策略校验拒绝越界路径、符号链接/reparse point；helper 还校验配置和相关目录的所有者与权限。普通用户模式不承诺抵御同权限本地攻击者；需要该威胁模型时必须使用特权 helper。
+
+## 4. 事务状态与健康握手
+
+持久化状态为：
+
+```text
+prepared → materializing → ready → applying → applied
+         → health_wait → health_passed → committed
+```
+
+失败进入可重试的 `rollback_pending`，旧版恢复后进入 `rolled_back`。回滚先把当前新安装改名为 `rejected`，再把 `old` rename 回安装位置；第二步失败时旧版仍完整保留，下一次恢复可以继续。框架不强杀业务应用。
+
+新进程在 UI/主循环真正可用后调用：
+
+```cpp
+#include "relayup/health.h"
+
+auto ready = relayup::report_update_ready(APP_BUILD);
+if (!ready) {
+    // 在对外提供服务前退出；由 supervisor 回滚。
+    return 1;
+}
+```
+
+明确知道初始化失败时可调用 `report_update_failure(build, reason)`，随后同样退出。Rust 对应 `relayup::report_update_ready(build)` 和 `report_update_failure(build, reason)`。没有更新交接环境时，普通启动不需要报告。
+
+updater/boot 通过继承环境传递 IPC endpoint、`update_id` 和随机 nonce，不把 nonce 放到命令行。POSIX 使用私有 Unix domain socket，Windows 使用带 ACL 的 named pipe。服务端校验 protocol、nonce、update_id、build、PID 和进程启动标识，并在返回 ready ack 前持久化 `health_passed`。错误消息、显式 failure、提前退出、EOF 和超时都进入回滚。
+
+supervisor 崩溃后会重建同一 endpoint：子进程仍存活时等待重连而不重复启动；已记录 `health_passed` 时直接 commit；子进程未通过健康检查就退出时回滚。无法与仍存活的新业务进程协作退出时保持 `rollback_pending`，等待下一次 `--recover` / `--recover-pending`。
+
+## 5. 受控归档与 expanded_size
+
+解包完全在进程内使用 vendored libarchive 3.7.7 + zlib 1.3.1，不调用系统 `tar` / `unzip` / `ditto`。只创建普通目录和文件，并在写盘前拒绝绝对路径、盘符/UNC、`..`、反斜杠逃逸、链接、特殊文件以及规范化后冲突。
+
+`archive=true` 的签名清单必须声明：
+
+```json
+{
+  "artifact": {
+    "url": "payload.tar.gz",
+    "archive": true,
+    "size": 123456,
+    "expanded_size": 4567890,
+    "sha256": "<archive-sha256>"
+  }
+}
+```
+
+实际展开普通文件总字节必须精确等于 `expanded_size`。`ExtractLimits` 同时限制条目数、单文件、总展开字节和压缩比，按实际输出计数，超限立即失败并清理半成品。解包后的 `sha256_tree` 仍是最终完整性校验，但不替代解包过程限制。
+
+## 6. RLDP2 与 memory budget
+
+RLDP2 包含 magic、old/new size、结果 SHA-256 和 copy/insert/EOF 操作流。应用使用固定 64 KiB I/O 缓冲，严格检查规范 varint、溢出、截断、copy 越界、最终大小、EOF 后尾随数据和结果哈希。RLDP1 没有兼容读取路径。
+
+生成器使用显式 `memory_budget` 决定旧文件哈希索引槽位、新文件窗口和 literal 缓冲；默认预算 16 MiB。冲突只降低压缩率，不突破预算。新文件经过两遍扫描，补丁先写临时文件再原子替换：
+
+```bash
+./build/relayup_delta --old old/MyLib --new new/MyLib \
+  --output feed/delta/MyLib.rdp --memory-budget 16777216
+```
+
+输出的 `format` 为 `RLDP2`；发布时仍把 `patch_sha256` / `patch_size` 填入清单文件的 `sha256` / `size`，并保留 `base_sha256`、`result_sha256`、`result_size`。
+
+## 7. Rust crate 根与 AGPL 对应源码
+
+Cargo package 根就是仓库根，不再是 `rust/relayup`：
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo package --allow-dirty --locked
+cargo publish --dry-run --allow-dirty --locked
+cargo run --example update_demo -- --help
+```
+
+本地 path 依赖指向仓库根，例如 `relayup = { path = "../relayup" }`。crate 版本为 0.2.0，声明并验证的 MSRV 为 Rust 1.85；构建仍需要 CMake、C++23 编译器，Linux 还需要 libcurl 开发包。这里只保证 package 与 publish dry-run 流程，不代表已经真实发布到 crates.io。
+
+项目继续采用 **AGPL-3.0-only**。release 的完整对应源码包与二进制使用同一 tag/commit，包含全部 vendored 源码、构建脚本、`Cargo.lock`、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit 与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。

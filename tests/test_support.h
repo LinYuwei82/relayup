@@ -6,6 +6,7 @@
 #include "relayup/binary_delta.h"
 #include "relayup/ffi.h"
 #include "relayup/helper_protocol.h"
+#include "relayup/health.h"
 #include "relayup/http.h"
 #include "relayup/isolation.h"
 #include "relayup/journal.h"
@@ -14,6 +15,7 @@
 #include "relayup/platform_info.h"
 #include "relayup/platform_signature.h"
 #include "relayup/process.h"
+#include "relayup/random.h"
 #include "relayup/self_update.h"
 #include "relayup/sha256.h"
 #include "relayup/signer.h"
@@ -85,6 +87,23 @@ inline void remove_tree(const std::filesystem::path &path)
     std::filesystem::remove_all(path, ec);
 }
 
+#ifdef _WIN32
+// 提权会话下 Windows 的 helper 信任规则要求配置与目录属于 Administrators/SYSTEM。
+// 测试临时目录默认属于当前用户，需要显式收紧 ACL 才能覆盖“可信配置被接受”的路径。
+inline bool make_test_protected(const std::filesystem::path &path, bool directory)
+{
+    if (!relayup::is_process_elevated())
+        return true;
+    const std::string target = "\"" + path.string() + "\"";
+    const std::string rights = directory ? "(OI)(CI)F" : "F";
+    const std::string acl = "icacls " + target +
+                            " /inheritance:r /grant:r *S-1-5-32-544:" + rights +
+                            " *S-1-5-18:" + rights + " >NUL 2>&1";
+    const std::string owner = "icacls " + target + " /setowner *S-1-5-32-544 >NUL 2>&1";
+    return std::system(owner.c_str()) == 0 && std::system(acl.c_str()) == 0;
+}
+#endif
+
 inline void write_text(const std::filesystem::path &path, const std::string &text)
 {
     std::filesystem::create_directories(path.parent_path());
@@ -99,21 +118,22 @@ inline std::string read_text(const std::filesystem::path &path)
                        std::istreambuf_iterator<char>());
 }
 
+struct TestArchiveEntry {
+    std::string path;
+    std::string data;
+    std::string link;
+    char type = '0';
+};
+
+bool make_zip_entries(const std::filesystem::path &archive,
+                      const std::vector<TestArchiveEntry> &entries, bool deflate = false);
+bool make_tar_entries(const std::filesystem::path &archive,
+                      const std::vector<TestArchiveEntry> &entries, bool gzip = false);
+
 inline bool make_zip(const std::filesystem::path &source_file, const std::filesystem::path &archive)
 {
-    std::filesystem::create_directories(archive.parent_path());
-#ifdef _WIN32
-    const std::string command = "tar.exe -a -cf \"" + archive.string() + "\" -C \"" +
-                                source_file.parent_path().string() + "\" \"" +
-                                source_file.filename().string() + "\"";
-#elif defined(__APPLE__)
-    const std::string command = "/usr/bin/ditto -c -k --norsrc \"" + source_file.string() +
-                                "\" \"" + archive.string() + "\"";
-#else
-    const std::string command = "zip -q -j \"" + archive.string() + "\" \"" +
-                                source_file.string() + "\"";
-#endif
-    return std::system(command.c_str()) == 0;
+    return make_zip_entries(archive,
+                            {{source_file.filename().string(), read_text(source_file), "", '0'}});
 }
 
 inline std::string lower_ascii(std::string value)
@@ -317,6 +337,155 @@ inline bool generate_self_signed_certificate(const std::filesystem::path &openss
 #endif
 }
 
+inline void set_test_env(const char *name, const std::string &value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
+inline void clear_test_env(const char *name)
+{
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+
+inline std::string fake_relaunch_name()
+{
+#ifdef _WIN32
+    return "app.exe";
+#else
+    return "app";
+#endif
+}
+
+inline void copy_fake_worker(const std::filesystem::path &target)
+{
+#ifdef RELAYUP_FAKE_WORKER
+    std::filesystem::create_directories(target.parent_path());
+    std::error_code ec;
+    std::filesystem::copy_file(RELAYUP_FAKE_WORKER, target,
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+#ifndef _WIN32
+    std::filesystem::permissions(target, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::add, ec);
+#endif
+#else
+    (void)target;
+    CHECK(false);
+#endif
+}
+
+struct TestJournalBinding {
+    relayup::Ed25519KeyPair key;
+    relayup::Journal journal;
+};
+
+inline TestJournalBinding make_test_journal(std::string product, const std::string &artifact_hash,
+                                            int build = 2)
+{
+    TestJournalBinding binding;
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (!key.ok())
+        return binding;
+    binding.key = key.value();
+    auto &journal = binding.journal;
+    journal.product = std::move(product);
+    journal.to_version = "2.0.0";
+    journal.to_build = build;
+    journal.artifact_sha256 = artifact_hash;
+    journal.manifest_raw = std::string(R"({"version":"2.0.0","build":)") +
+                           std::to_string(build) + R"(,"signature":"bound","artifact":{)" +
+                           R"("url":"payload","size":0,"sha256":")" + artifact_hash + R"("}})";
+    auto signature = relayup::ed25519_sign(binding.key, journal.manifest_raw);
+    CHECK(signature.ok());
+    if (signature.ok())
+        journal.manifest_signature = signature.value();
+    journal.update_id = relayup::derive_update_id(journal.product, journal.manifest_raw,
+                                                  journal.manifest_signature);
+    journal.health_nonce = relayup::random_hex(16);
+    return binding;
+}
+
+struct ApplyFixture {
+    std::filesystem::path root;
+    std::filesystem::path work;
+    std::filesystem::path install;
+    std::filesystem::path staging;
+    std::filesystem::path payload;
+    std::filesystem::path journal_path;
+    TestJournalBinding binding;
+    relayup::ApplyPolicy policy;
+};
+
+inline ApplyFixture make_apply_fixture(const std::string &name, bool single_file = false)
+{
+    ApplyFixture fixture;
+    fixture.root = make_temp(name);
+    fixture.work = fixture.root / "work";
+    fixture.install = fixture.root / "install";
+    fixture.staging = fixture.root / "staging";
+    fixture.payload = single_file ? fixture.staging / "new-app" : fixture.staging / "payload";
+    const auto app = fixture.install / fake_relaunch_name();
+    copy_fake_worker(app);
+    if (single_file) {
+        write_text(fixture.install / "old.txt", "old");
+        copy_fake_worker(fixture.payload);
+    } else {
+        write_text(fixture.install / "old.txt", "old");
+        copy_fake_worker(fixture.payload / fake_relaunch_name());
+        write_text(fixture.payload / "new.txt", "new");
+    }
+    auto digest = single_file ? relayup::sha256_file(fixture.payload)
+                              : relayup::sha256_tree(fixture.payload);
+    CHECK(digest.ok());
+    fixture.binding = make_test_journal("demo", digest.ok() ? digest.value() : std::string(64, '0'));
+    auto &journal = fixture.binding.journal;
+    if (single_file) {
+        journal.install_mode = "file";
+        journal.payload_file = "new-app";
+        journal.artifact_size = std::filesystem::file_size(fixture.payload);
+    }
+    fixture.journal_path = fixture.work / "journal.json";
+    CHECK(relayup::write_journal(journal, fixture.journal_path).ok());
+    fixture.policy.product = journal.product;
+    fixture.policy.install_root = fixture.install;
+    fixture.policy.work_root = fixture.work;
+    fixture.policy.staging_root = fixture.staging;
+    fixture.policy.payload_path = fixture.payload;
+    fixture.policy.relaunch_exe = fake_relaunch_name();
+    fixture.policy.manifest_public_key = fixture.binding.key.public_key_base64();
+    fixture.policy.health_timeout = std::chrono::seconds{5};
+    fixture.policy.poll_interval = std::chrono::milliseconds{10};
+    return fixture;
+}
+
+inline relayup::ApplyPolicy make_test_policy(const relayup::UpdateOptions &options,
+                                             const std::filesystem::path &payload)
+{
+    relayup::ApplyPolicy policy;
+    policy.product = options.product;
+    policy.install_root = options.install_root;
+    policy.work_root = options.work_root;
+    policy.payload_path = payload;
+    policy.relaunch_exe = options.relaunch_exe;
+    policy.relaunch_args = options.relaunch_args;
+    policy.manifest_public_key = options.manifest_public_key;
+    policy.manifest_public_keys = options.manifest_public_keys;
+    policy.require_platform_signature = options.require_platform_signature;
+    policy.require_notarization = options.require_notarization;
+    policy.require_signing_identity = options.require_signing_identity;
+    policy.health_timeout = std::chrono::seconds{5};
+    return policy;
+}
+
 // 仅用于状态机等与签名无关的单测；生产路径一律使用 Ed25519Verifier。
 class TestSignatureVerifier final : public relayup::SignatureVerifier {
 public:
@@ -351,12 +520,14 @@ void test_installer_protocol();
 void test_installer_flow();
 void test_helper_protocol();
 void test_archive_extraction();
+void test_archive_security();
 void test_manager_archive_journal();
 void test_http_provider();
 void test_multi_cdn();
 void test_channel_rollout();
 void test_delta_update();
 void test_binary_delta_patch();
+void test_delta_streaming();
 void test_multi_baseline_delta();
 void test_platform_filter();
 void test_isolation_boundaries();
@@ -373,11 +544,14 @@ void test_self_update_ed25519();
 void test_apply_install_root_guard();
 void test_apply_committed_idempotent();
 void test_apply_crash_recovery();
+void test_health_failure_matrix();
+void test_health_supervisor_reconnect();
 void test_backup_cleanup();
 void test_bootstrap_fallback_apply();
 void test_bootstrap_recovers_after_backup();
 void test_bootstrap_terminates_hanging_worker();
 void test_bootstrap_recovers_stale_locks();
+void test_manager_handoff_policy();
 void test_manager_single_file_stage();
 void test_apply_single_file_commit();
 void test_apply_single_file_rollback();

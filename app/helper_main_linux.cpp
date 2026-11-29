@@ -151,40 +151,24 @@ void handle_client(int fd, const HelperConfig &config)
                         reply.code = to_string(request.error().code);
                         reply.message = request.error().message;
                     } else {
-                        auto journal = read_journal(request.value().journal_path);
-                        if (!journal) {
-                            reply.code = to_string(journal.error().code);
-                            reply.message = journal.error().message;
+                        auto boundary =
+                            validate_helper_journal(config, request.value().update);
+                        if (!boundary) {
+                            reply.code = to_string(boundary.error().code);
+                            reply.message = boundary.error().message;
                         } else {
-                            auto boundary =
-                                validate_helper_journal(config, journal.value());
-                            if (!boundary) {
-                                reply.code = to_string(boundary.error().code);
-                                reply.message = boundary.error().message;
+                            auto policy = helper_policy(config);
+                            policy.payload_path = request.value().payload_path;
+                            const auto handoff = policy.work_root /
+                                ("journal-" + request.value().update.update_id + ".json");
+                            auto applied = apply_journal(request.value().update, handoff, policy);
+                            if (!applied) {
+                                reply.code = to_string(applied.error().code);
+                                reply.message = applied.error().message;
                             } else {
-                                ApplyOptions options;
-                                options.expected_install_root = config.install_root;
-                                options.enforce_helper_boundary = true;
-                                options.manifest_public_keys =
-                                    config.manifest_public_keys;
-                                options.require_platform_signature =
-                                    config.require_platform_signature;
-                                options.require_notarization = config.require_notarization;
-                                options.require_signing_identity =
-                                    config.require_signing_identity;
-                                options.relaunch_uid = config.relaunch_uid;
-                                options.relaunch_gid = config.relaunch_gid;
-                                auto applied = apply_journal(
-                                    journal.take(), request.value().journal_path,
-                                    options);
-                                if (!applied) {
-                                    reply.code = to_string(applied.error().code);
-                                    reply.message = applied.error().message;
-                                } else {
-                                    reply.ok = true;
-                                    reply.code = "None";
-                                    reply.message = "applied";
-                                }
+                                reply.ok = true;
+                                reply.code = "None";
+                                reply.message = "applied";
                             }
                         }
                     }
@@ -203,6 +187,9 @@ void handle_client(int fd, const HelperConfig &config)
 
 int serve(const HelperConfig &config, const std::filesystem::path &socket_path)
 {
+    auto recovered = recover_pending_transactions(helper_policy(config));
+    if (!recovered)
+        std::cerr << "[relayup-helper] pending recovery: " << recovered.error().message << '\n';
     int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         std::cerr << "socket 创建失败: " << std::strerror(errno) << '\n';
@@ -269,14 +256,9 @@ int main(int argc, char **argv)
             return 2;
         }
 
-        const std::string text = read_text(args.config);
-        if (text.empty()) {
-            std::cerr << "无法读取助手配置: " << args.config << '\n';
-            return 2;
-        }
-        auto config = parse_helper_config(text);
+        auto config = read_helper_config(args.config);
         if (!config) {
-            std::cerr << "助手配置非法: " << config.error().message << '\n';
+            std::cerr << "助手配置不可信或非法: " << config.error().message << '\n';
             return 2;
         }
 

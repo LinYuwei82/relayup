@@ -36,7 +36,8 @@ void test_manager_archive_journal()
         R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
         R"("url":"app.zip","size":)" + std::to_string(archive_size) +
         R"(,"sha256":")" + archive_hash.value() +
-        R"(","signature":"test-signature","archive":true}})";
+        R"(","signature":"test-signature","archive":true,"expanded_size":)" +
+        std::to_string(content.size()) + "}}";
     write_text(source_root / "manifest.json", manifest);
 
     std::filesystem::create_directories(root / "install");
@@ -46,7 +47,6 @@ void test_manager_archive_journal()
     options.install_root = root / "install";
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
-    options.health_file = "health";
 
     auto verifier = std::make_shared<TestSignatureVerifier>();
     relayup::UpdateManager manager(options,
@@ -62,6 +62,8 @@ void test_manager_archive_journal()
             CHECK(read_text(staged.value().payload / "app.bin") == content);
             CHECK(staged.value().journal.archive_sha256 == archive_hash.value());
             CHECK(staged.value().journal.archive_size == archive_size);
+            CHECK(staged.value().journal.archive_expanded_size &&
+                  *staged.value().journal.archive_expanded_size == content.size());
             auto tree_hash = relayup::sha256_tree(staged.value().payload);
             CHECK(tree_hash.ok());
             CHECK(tree_hash.ok() &&
@@ -115,8 +117,7 @@ void test_delta_update()
         options.install_root = install;
         options.updater_exe = noop_executable();
         options.relaunch_exe = options.updater_exe.string();
-        options.health_file = "health";
-        return options;
+            return options;
     };
 
     // 1. base_build 匹配：只下载增量文件，结果为完整目标树。

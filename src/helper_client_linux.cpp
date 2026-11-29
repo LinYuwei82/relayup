@@ -80,16 +80,20 @@ bool read_all(int fd, void *buffer, std::size_t size,
 
 } // namespace
 
-Result<HelperReply> submit_journal_to_helper(std::string_view socket_path,
-                                             const std::filesystem::path &journal_path,
-                                             std::chrono::milliseconds timeout)
+Result<HelperReply> submit_update_to_helper(std::string_view socket_path,
+                                            const Journal &update,
+                                            const std::filesystem::path &payload_path,
+                                            std::chrono::milliseconds timeout)
 {
     const std::filesystem::path path(socket_path);
     if (path.empty() || !path.is_absolute())
         return make_error(ErrorCode::InvalidState,
                           "Linux 需要绝对的 helper socket 路径", "helper-client");
-    if (journal_path.empty() || !journal_path.is_absolute())
-        return make_error(ErrorCode::InvalidState, "journal 必须是绝对路径", "helper-client");
+    if (payload_path.empty() || !payload_path.is_absolute())
+        return make_error(ErrorCode::InvalidState, "payload 必须是绝对路径", "helper-client");
+    auto identity = validate_journal_identity(update);
+    if (!identity)
+        return identity.error();
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -110,7 +114,7 @@ Result<HelperReply> submit_journal_to_helper(std::string_view socket_path,
 
     const auto deadline =
         std::chrono::steady_clock::now() + std::max(timeout, std::chrono::milliseconds{0});
-    const std::string payload = helper_request_json(journal_path);
+    const std::string payload = helper_request_json(update, payload_path);
     const std::uint32_t network_size = htonl(static_cast<std::uint32_t>(payload.size()));
 
     Result<HelperReply> result =

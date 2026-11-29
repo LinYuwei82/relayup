@@ -6,13 +6,21 @@ set -euo pipefail
 LABEL="com.relayup.helper"
 SERVICE="com.relayup.helper"
 HELPER=""
+PRODUCT=""
 INSTALL_ROOT=""
+WORK_ROOT=""
+RELAUNCH_EXE=""
 CLIENT_IDENTIFIER=""
 CLIENT_TEAM_ID=""
 CONSOLE_USER=""
+KEEP_BACKUPS=1
+HEALTH_TIMEOUT_MS=30000
+MAX_PAYLOAD_BYTES=8589934592
+MAX_PAYLOAD_FILES=100000
 ALLOW_UNSIGNED=0
 DRY_RUN=0
 KEYS=()
+RELAUNCH_ARGS=()
 EXTRA=()
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,10 +31,12 @@ LOG_PATH="/Library/Logs/relayup-helper.log"
 
 usage() {
   cat <<EOF
-用法: sudo $0 --helper <relayup_helper> --install-root <MyApp.app> \\
-       --public-key <base64|id=base64> [--public-key ...] \\
+用法: sudo $0 --helper <relayup_helper> --product <name> --install-root <MyApp.app> \\
+       --relaunch-exe <relative-path> --public-key <base64|id=base64> [--public-key ...] \\
        --client-identifier <bundle-id> [--client-team-id <team-id>] \\
-       [--console-user <user>] [--label <label>] [--service <mach-service>] \\
+       [--work-root <dir>] [--relaunch-arg <arg>] [--console-user <user>] \\
+       [--label <label>] [--service <mach-service>] [--keep-backups <n>] \\
+       [--health-timeout-ms <n>] [--max-payload-bytes <n>] [--max-payload-files <n>] \\
        [--require-platform-signature] [--require-notarization] \\
        [--require-signing-identity] [--allow-unsigned] [--dry-run]
 EOF
@@ -35,13 +45,21 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --helper) HELPER="${2:-}"; shift 2 ;;
+    --product) PRODUCT="${2:-}"; shift 2 ;;
     --install-root) INSTALL_ROOT="${2:-}"; shift 2 ;;
+    --work-root) WORK_ROOT="${2:-}"; shift 2 ;;
+    --relaunch-exe) RELAUNCH_EXE="${2:-}"; shift 2 ;;
+    --relaunch-arg) RELAUNCH_ARGS+=("${2:-}"); shift 2 ;;
     --public-key) KEYS+=("${2:-}"); shift 2 ;;
     --client-identifier) CLIENT_IDENTIFIER="${2:-}"; shift 2 ;;
     --client-team-id) CLIENT_TEAM_ID="${2:-}"; shift 2 ;;
     --console-user) CONSOLE_USER="${2:-}"; shift 2 ;;
     --label) LABEL="${2:-}"; shift 2 ;;
     --service) SERVICE="${2:-}"; shift 2 ;;
+    --keep-backups) KEEP_BACKUPS="${2:-}"; shift 2 ;;
+    --health-timeout-ms) HEALTH_TIMEOUT_MS="${2:-}"; shift 2 ;;
+    --max-payload-bytes) MAX_PAYLOAD_BYTES="${2:-}"; shift 2 ;;
+    --max-payload-files) MAX_PAYLOAD_FILES="${2:-}"; shift 2 ;;
     --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --require-platform-signature|--require-notarization|--require-signing-identity)
@@ -54,12 +72,23 @@ done
 PLIST="/Library/LaunchDaemons/${LABEL}.plist"
 HELPER_PATH="/Library/PrivilegedHelperTools/${LABEL}"
 
-[[ ${EUID:-$(id -u)} -eq 0 ]] || { echo "需要 root：请用 sudo 运行" >&2; exit 1; }
+if [[ $DRY_RUN -eq 0 && ${EUID:-$(id -u)} -ne 0 ]]; then
+  echo "需要 root：请用 sudo 运行" >&2
+  exit 1
+fi
 [[ -n "$HELPER" && -x "$HELPER" ]] || { echo "缺少可执行的 --helper" >&2; exit 1; }
+[[ -n "$PRODUCT" ]] || { echo "缺少 --product" >&2; exit 1; }
 [[ -n "$INSTALL_ROOT" && "$INSTALL_ROOT" = /* ]] || {
   echo "--install-root 必须是绝对路径" >&2; exit 1;
 }
 [[ -d "$INSTALL_ROOT" ]] || { echo "安装目录不存在: $INSTALL_ROOT" >&2; exit 1; }
+[[ -n "$RELAUNCH_EXE" && "$RELAUNCH_EXE" != /* ]] || {
+  echo "--relaunch-exe 必须是相对安装根的路径" >&2; exit 1;
+}
+if [[ -z "$WORK_ROOT" ]]; then
+  WORK_ROOT="/Library/Application Support/${LABEL}/work"
+fi
+[[ "$WORK_ROOT" = /* ]] || { echo "--work-root 必须是绝对路径" >&2; exit 1; }
 [[ ${#KEYS[@]} -gt 0 ]] || { echo "至少需要一个 --public-key" >&2; exit 1; }
 [[ -f "$TEMPLATE" ]] || { echo "缺少 plist 模板: $TEMPLATE" >&2; exit 1; }
 if [[ -z "$CLIENT_IDENTIFIER" && $ALLOW_UNSIGNED -ne 1 ]]; then
@@ -84,13 +113,22 @@ if [[ $ALLOW_UNSIGNED -eq 0 ]]; then
   fi
 fi
 
-CHECK_ARGS=(--check --service "$SERVICE" --install-root "$INSTALL_ROOT"
-            --relaunch-uid "$CONSOLE_UID" --relaunch-gid "$CONSOLE_GID")
-[[ -n "$CLIENT_IDENTIFIER" ]] && CHECK_ARGS+=(--client-identifier "$CLIENT_IDENTIFIER")
-[[ -n "$CLIENT_TEAM_ID" ]] && CHECK_ARGS+=(--client-team-id "$CLIENT_TEAM_ID")
-for key in "${KEYS[@]}"; do CHECK_ARGS+=(--public-key "$key"); done
-for flag in "${EXTRA[@]}"; do CHECK_ARGS+=("$flag"); done
-"$HELPER" "${CHECK_ARGS[@]}"
+HELPER_ARGS=(--service "$SERVICE" --product "$PRODUCT" --install-root "$INSTALL_ROOT"
+             --work-root "$WORK_ROOT" --relaunch-exe "$RELAUNCH_EXE"
+             --keep-backups "$KEEP_BACKUPS" --health-timeout-ms "$HEALTH_TIMEOUT_MS"
+             --max-payload-bytes "$MAX_PAYLOAD_BYTES" --max-payload-files "$MAX_PAYLOAD_FILES"
+             --relaunch-uid "$CONSOLE_UID" --relaunch-gid "$CONSOLE_GID")
+[[ -n "$CLIENT_IDENTIFIER" ]] && HELPER_ARGS+=(--client-identifier "$CLIENT_IDENTIFIER")
+[[ -n "$CLIENT_TEAM_ID" ]] && HELPER_ARGS+=(--client-team-id "$CLIENT_TEAM_ID")
+[[ $ALLOW_UNSIGNED -eq 1 ]] && HELPER_ARGS+=(--allow-unsigned-client)
+if [[ ${#RELAUNCH_ARGS[@]} -gt 0 ]]; then
+  for arg in "${RELAUNCH_ARGS[@]}"; do HELPER_ARGS+=(--relaunch-arg "$arg"); done
+fi
+for key in "${KEYS[@]}"; do HELPER_ARGS+=(--public-key "$key"); done
+if [[ ${#EXTRA[@]} -gt 0 ]]; then
+  for flag in "${EXTRA[@]}"; do HELPER_ARGS+=("$flag"); done
+fi
+"$HELPER" "${HELPER_ARGS[@]}" --check >&2
 
 xml_escape() {
   local value="$1"
@@ -100,32 +138,15 @@ xml_escape() {
   printf '%s' "$value"
 }
 
-TEAM_ARGS=""
-if [[ -n "$CLIENT_TEAM_ID" ]]; then
-  TEAM_ARGS="<string>--client-team-id</string><string>$(xml_escape "$CLIENT_TEAM_ID")</string>"
-fi
-
-PUBLIC_KEY_ARGS=""
-for key in "${KEYS[@]}"; do
-  PUBLIC_KEY_ARGS+="<string>--public-key</string><string>$(xml_escape "$key")</string>"
-done
-
-EXTRA_ARGS=""
-for flag in "${EXTRA[@]}"; do
-  EXTRA_ARGS+="<string>$(xml_escape "$flag")</string>"
+PROGRAM_ARGS=""
+for arg in "$HELPER_PATH" "${HELPER_ARGS[@]}"; do
+  PROGRAM_ARGS+="<string>$(xml_escape "$arg")</string>"
 done
 
 CONTENT="$(<"$TEMPLATE")"
 CONTENT="${CONTENT//@LABEL@/$(xml_escape "$LABEL")}"
 CONTENT="${CONTENT//@SERVICE_NAME@/$(xml_escape "$SERVICE")}"
-CONTENT="${CONTENT//@HELPER_PATH@/$(xml_escape "$HELPER_PATH")}"
-CONTENT="${CONTENT//@INSTALL_ROOT@/$(xml_escape "$INSTALL_ROOT")}"
-CONTENT="${CONTENT//@CLIENT_IDENTIFIER@/$(xml_escape "$CLIENT_IDENTIFIER")}"
-CONTENT="${CONTENT//@TEAM_ARGS@/$TEAM_ARGS}"
-CONTENT="${CONTENT//@RELAUNCH_UID@/$CONSOLE_UID}"
-CONTENT="${CONTENT//@RELAUNCH_GID@/$CONSOLE_GID}"
-CONTENT="${CONTENT//@PUBLIC_KEY_ARGS@/$PUBLIC_KEY_ARGS}"
-CONTENT="${CONTENT//@EXTRA_ARGS@/$EXTRA_ARGS}"
+CONTENT="${CONTENT//@PROGRAM_ARGS@/$PROGRAM_ARGS}"
 CONTENT="${CONTENT//@LOG_PATH@/$(xml_escape "$LOG_PATH")}"
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -135,9 +156,11 @@ fi
 
 install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools
 install -m 755 -o root -g wheel "$HELPER" "$HELPER_PATH"
+"$HELPER_PATH" "${HELPER_ARGS[@]}" --check
 printf '%s\n' "$CONTENT" > "$PLIST"
 chown root:wheel "$PLIST"
 chmod 644 "$PLIST"
+plutil -lint "$PLIST" >/dev/null
 touch "$LOG_PATH"
 chown root:wheel "$LOG_PATH"
 chmod 640 "$LOG_PATH"

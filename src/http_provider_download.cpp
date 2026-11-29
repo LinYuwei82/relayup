@@ -5,6 +5,7 @@
 
 #include "http_provider_internal.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -311,10 +312,20 @@ Result<std::filesystem::path> finalize_download(DownloadSession &session,
     if (artifact.archive) {
         const std::filesystem::path payload = staging_root / "payload";
         std::filesystem::remove_all(payload, ec);
-        auto extracted = extract_archive(destination, payload);
+        if (!artifact.expanded_size)
+            return make_error(ErrorCode::InvalidManifest, "归档缺少 expanded_size", "download");
+        ExtractLimits limits;
+        limits.max_total_size = std::min(limits.max_total_size, *artifact.expanded_size);
+        auto extracted = extract_archive(destination, payload, limits);
         if (!extracted) {
             std::filesystem::remove(destination, ec);
             return extracted.error();
+        }
+        if (extracted.value().expanded_size != *artifact.expanded_size) {
+            std::filesystem::remove_all(payload, ec);
+            std::filesystem::remove(destination, ec);
+            return make_error(ErrorCode::HashMismatch,
+                              "归档实际展开大小与 expanded_size 不一致", "download");
         }
         std::filesystem::remove(destination, ec);
         if (progress)

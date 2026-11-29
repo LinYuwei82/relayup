@@ -3,12 +3,15 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <fstream>
+#include <sstream>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
 #if defined(__APPLE__)
 #include <sys/event.h>
+#include <sys/sysctl.h>
 #endif
 #if defined(__linux__)
 #include <poll.h>
@@ -18,8 +21,6 @@
 namespace relayup {
 namespace {
 
-// bootstrapper 拉起的是自己的子进程：退出后会变成僵尸，kill(pid,0) 仍返回成功。
-// 先在非阻塞 waitpid 里收尸；不是子进程时再退回 kill 探测。
 bool reap_child_if_exited(pid_t pid, bool &is_child)
 {
     int status = 0;
@@ -36,6 +37,18 @@ bool reap_child_if_exited(pid_t pid, bool &is_child)
     return false;
 }
 
+void close_unrelated_descriptors()
+{
+#if defined(__linux__) && defined(SYS_close_range)
+    if (::syscall(SYS_close_range, 3U, ~0U, 0) == 0)
+        return;
+#endif
+    const long maximum = ::sysconf(_SC_OPEN_MAX);
+    const long limit = maximum > 0 ? std::min(maximum, 65536L) : 1024L;
+    for (int fd = 3; fd < limit; ++fd)
+        ::close(fd);
+}
+
 } // namespace
 
 std::uint64_t current_pid()
@@ -43,31 +56,68 @@ std::uint64_t current_pid()
     return static_cast<std::uint64_t>(::getpid());
 }
 
-Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
-                                     const std::vector<std::string> &args,
-                                     const std::filesystem::path &working_dir,
-                                     const SpawnCredentials &credentials)
+Result<std::string> process_start_id(std::uint64_t pid)
+{
+#if defined(__APPLE__)
+    kinfo_proc info{};
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
+    std::size_t size = sizeof(info);
+    if (::sysctl(mib, 4, &info, &size, nullptr, 0) != 0)
+        return make_error(ErrorCode::NotFound, "无法读取进程启动标识", "process", false, errno);
+    const auto &started = info.kp_proc.p_starttime;
+    return std::to_string(started.tv_sec) + ":" + std::to_string(started.tv_usec);
+#elif defined(__linux__)
+    std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(input, line))
+        return make_error(ErrorCode::NotFound, "无法读取 /proc 进程启动标识", "process");
+    const std::size_t end = line.rfind(')');
+    if (end == std::string::npos || end + 2 >= line.size())
+        return make_error(ErrorCode::Internal, "进程 stat 格式非法", "process");
+    std::istringstream fields(line.substr(end + 2));
+    std::string value;
+    // ')' 后第一个字段是总字段 3，starttime 是总字段 22。
+    for (int field = 3; field <= 22; ++field) {
+        if (!(fields >> value))
+            return make_error(ErrorCode::Internal, "进程 stat 缺少 starttime", "process");
+    }
+    return value;
+#else
+    return make_error(ErrorCode::Unsupported, "平台不支持进程启动标识", "process");
+#endif
+}
+
+bool process_matches(std::uint64_t pid, std::string_view start_id)
+{
+    if (pid == 0 || start_id.empty() || !is_process_alive(pid))
+        return false;
+    auto actual = process_start_id(pid);
+    return actual.ok() && actual.value() == start_id;
+}
+
+Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
+                                         const std::vector<std::string> &args,
+                                         const std::filesystem::path &working_dir,
+                                         const SpawnCredentials &credentials,
+                                         const SpawnEnvironment &environment)
 {
     const std::filesystem::path absolute_exe = std::filesystem::absolute(exe);
     if (!std::filesystem::is_regular_file(absolute_exe))
-        return make_error(ErrorCode::NotFound, "更新器不存在：" + absolute_exe.string(), "spawn");
+        return make_error(ErrorCode::NotFound, "启动目标不存在：" + absolute_exe.string(), "spawn");
 
     const pid_t pid = ::fork();
     if (pid < 0)
         return make_error(ErrorCode::Internal, "fork 失败", "spawn", false, errno);
-
     if (pid == 0) {
         ::setsid();
-
         if (!working_dir.empty())
             (void)::chdir(working_dir.c_str());
-
-        // 特权助手是 root：重启用户应用前先降权，避免以 root 身份运行 GUI。
         if (credentials.gid && ::setgid(static_cast<gid_t>(*credentials.gid)) != 0)
             ::_exit(126);
         if (credentials.uid && ::setuid(static_cast<uid_t>(*credentials.uid)) != 0)
             ::_exit(126);
-
+        for (const auto &[name, value] : environment)
+            ::setenv(name.c_str(), value.c_str(), 1);
         const int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             (void)::dup2(devnull, STDIN_FILENO);
@@ -76,23 +126,44 @@ Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
             if (devnull > STDERR_FILENO)
                 ::close(devnull);
         }
+        close_unrelated_descriptors();
 
         std::vector<std::string> storage;
         storage.reserve(args.size() + 1);
         storage.push_back(absolute_exe.string());
         storage.insert(storage.end(), args.begin(), args.end());
-
         std::vector<char *> argv;
         argv.reserve(storage.size() + 1);
         for (auto &item : storage)
             argv.push_back(item.data());
         argv.push_back(nullptr);
-
         ::execv(absolute_exe.c_str(), argv.data());
         ::_exit(127);
     }
 
-    return static_cast<std::uint64_t>(pid);
+    SpawnedProcess process{static_cast<std::uint64_t>(pid), {}};
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        auto started = process_start_id(process.pid);
+        if (started) {
+            process.start_id = started.take();
+            return process;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    (void)terminate_process(process.pid);
+    return make_error(ErrorCode::Internal, "无法确定新进程启动标识", "spawn");
+}
+
+Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
+                                     const std::vector<std::string> &args,
+                                     const std::filesystem::path &working_dir,
+                                     const SpawnCredentials &credentials,
+                                     const SpawnEnvironment &environment)
+{
+    auto spawned = spawn_detached_ex(exe, args, working_dir, credentials, environment);
+    if (!spawned)
+        return spawned.error();
+    return spawned.value().pid;
 }
 
 bool is_process_alive(std::uint64_t pid)
@@ -102,7 +173,6 @@ bool is_process_alive(std::uint64_t pid)
         return false;
     if (is_child)
         return true;
-
     if (::kill(static_cast<pid_t>(pid), 0) == 0)
         return true;
     return errno == EPERM;
@@ -112,7 +182,6 @@ Result<void> terminate_process(std::uint64_t pid)
 {
     if (::kill(static_cast<pid_t>(pid), SIGKILL) != 0 && errno != ESRCH)
         return make_error(ErrorCode::Internal, "kill 失败", "terminate", false, errno);
-
     auto waited = wait_for_exit(pid, std::chrono::seconds{5});
     if (waited)
         return {};
@@ -129,9 +198,7 @@ Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
                                              "wait", true)}
                    : Result<void>{};
     }
-
 #if defined(__linux__) && defined(SYS_pidfd_open)
-    // Linux 5.3+：pidfd 可被 poll，进程退出时立即可读，无需轮询。
     const int pidfd = static_cast<int>(::syscall(SYS_pidfd_open, static_cast<pid_t>(pid), 0));
     if (pidfd >= 0) {
         pollfd polled{pidfd, POLLIN, 0};
@@ -146,14 +213,11 @@ Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
             return make_error(ErrorCode::Timeout,
                               "等待进程退出超时（pid=" + std::to_string(pid) + "）", "wait",
                               true);
-        // poll 失败（如不支持）时退回轮询。
     } else if (errno == ESRCH) {
         return {};
     }
 #endif
-
 #if defined(__APPLE__)
-    // macOS：kqueue 的 EVFILT_PROC/NOTE_EXIT 在进程退出时唤醒，兼容非子进程。
     const int queue = ::kqueue();
     if (queue >= 0) {
         struct kevent change {};
@@ -174,11 +238,10 @@ Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
                 return {};
             if (ready == 0)
                 return make_error(ErrorCode::Timeout,
-                                  "等待进程退出超时（pid=" + std::to_string(pid) + "）",
-                                  "wait", true);
+                                  "等待进程退出超时（pid=" + std::to_string(pid) + "）", "wait",
+                                  true);
             if (error == ESRCH)
                 return {};
-            // 其他错误退回轮询。
         } else {
             const int error = errno;
             ::close(queue);
@@ -187,7 +250,6 @@ Result<void> wait_for_exit(std::uint64_t pid, std::chrono::milliseconds timeout)
         }
     }
 #endif
-
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (!is_process_alive(pid))

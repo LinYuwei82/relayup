@@ -152,6 +152,9 @@ fn confirm(prompt: &str, assume_yes: bool) -> bool {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args().map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    if std::env::var_os("RELAYUP_HEALTH_ENDPOINT").is_some() {
+        relayup::report_update_ready(args.build)?;
+    }
 
     let options = UpdateOptions {
         product: args.product.clone(),
@@ -208,7 +211,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     updater.download_and_stage(|done, total| {
         if let Some(percent) = done.saturating_mul(100).checked_div(total) {
             let percent = percent as u8;
-            if percent != last_percent && percent.is_multiple_of(10) {
+            if percent != last_percent && percent % 10 == 0 {
                 last_percent = percent;
                 println!("  {done}/{total} 字节（{percent}%）");
             }

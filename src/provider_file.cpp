@@ -4,7 +4,9 @@
 #include "relayup/mini_json.h"
 #include "relayup/sha256.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 
@@ -119,6 +121,16 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
         value.find("archive")
             ? value.find("archive")->as_bool(false)
             : (value.find("kind") && value.find("kind")->as_string() == "archive");
+    if (const json::Value *expanded = value.find("expanded_size"); expanded) {
+        if (expanded->type != json::Value::Type::Number || expanded->number < 0 ||
+            expanded->number > 9007199254740991.0 || std::trunc(expanded->number) != expanded->number)
+            return make_error(ErrorCode::InvalidManifest, "expanded_size 必须是非负整数",
+                              std::string(stage));
+        artifact.expanded_size = expanded->as_u64();
+    }
+    if (artifact.archive != artifact.expanded_size.has_value())
+        return make_error(ErrorCode::InvalidManifest,
+                          "archive=true 必须且只能搭配 expanded_size", std::string(stage));
 
     // mirrors / urls 都是“主 URL 之外的备用地址”数组，保持声明顺序。
     for (const char *key : {"mirrors", "urls"}) {
@@ -447,10 +459,21 @@ Result<std::filesystem::path> FileSystemProvider::stage_artifact(
         if (artifact.archive) {
             const std::filesystem::path payload = staging_root / "payload";
             std::filesystem::remove_all(payload, ec);
-            auto extracted = extract_archive(destination, payload);
+            if (!artifact.expanded_size)
+                return make_error(ErrorCode::InvalidManifest,
+                                  "归档缺少 expanded_size", "stage");
+            ExtractLimits limits;
+            limits.max_total_size = std::min(limits.max_total_size, *artifact.expanded_size);
+            auto extracted = extract_archive(destination, payload, limits);
             if (!extracted) {
                 std::filesystem::remove(destination, ec);
                 return extracted.error();
+            }
+            if (extracted.value().expanded_size != *artifact.expanded_size) {
+                std::filesystem::remove_all(payload, ec);
+                std::filesystem::remove(destination, ec);
+                return make_error(ErrorCode::HashMismatch,
+                                  "归档实际展开大小与 expanded_size 不一致", "stage");
             }
             std::filesystem::remove(destination, ec);
             return payload;

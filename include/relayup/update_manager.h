@@ -6,6 +6,7 @@
 #include "relayup/verifier.h"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
@@ -28,9 +29,12 @@ struct UpdateOptions {
     // 由 bootstrapper 监督 updater_exe 并在失败时兜底 apply。
     // bootstrapper 应位于安装目录之外且自身不参与自更新。
     std::filesystem::path bootstrap_exe;
-    std::string relaunch_exe;          // 相对 install_root 或绝对路径
+    std::string relaunch_exe;          // install_root 内的安全相对路径
     std::vector<std::string> relaunch_args;
-    std::string health_file = "update-health";
+    std::chrono::milliseconds health_timeout{30000};
+    int keep_backups = 1;
+    std::uint64_t max_payload_bytes = 8ULL * 1024 * 1024 * 1024;
+    std::uint64_t max_payload_files = 100000;
 
     // 渠道过滤：非空时只接受同渠道或未声明渠道的清单。
     std::string channel;

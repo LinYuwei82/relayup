@@ -6,20 +6,7 @@
   <string>@LABEL@</string>
   <key>ProgramArguments</key>
   <array>
-    <string>@HELPER_PATH@</string>
-    <string>--service</string>
-    <string>@SERVICE_NAME@</string>
-    <string>--install-root</string>
-    <string>@INSTALL_ROOT@</string>
-    <string>--client-identifier</string>
-    <string>@CLIENT_IDENTIFIER@</string>
-    @TEAM_ARGS@
-    <string>--relaunch-uid</string>
-    <string>@RELAUNCH_UID@</string>
-    <string>--relaunch-gid</string>
-    <string>@RELAUNCH_GID@</string>
-    @PUBLIC_KEY_ARGS@
-    @EXTRA_ARGS@
+    @PROGRAM_ARGS@
   </array>
   <key>MachServices</key>
   <dict>

@@ -51,7 +51,8 @@ public:
                          const std::filesystem::path &install_root,
                          const std::filesystem::path &lock_dir, std::uint64_t parent_pid,
                          std::chrono::milliseconds ack_timeout,
-                         const std::vector<std::string> &manifest_public_keys = {});
+                         const std::vector<std::string> &manifest_public_keys = {},
+                         const std::vector<std::string> &trusted_policy_args = {});
 
 private:
     std::filesystem::path work_root_;

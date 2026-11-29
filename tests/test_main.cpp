@@ -3,9 +3,18 @@
 #include <exception>
 #include <iostream>
 
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
 int main()
 {
     using namespace relayup_tests;
+#if !defined(_WIN32)
+    // 特权目录/配置校验要求禁止组写入；固定 umask，避免 umask 002 的环境
+    // 让临时目录与文件默认带组写权限。
+    ::umask(022);
+#endif
     try {
         test_sha256();
         test_json();
@@ -28,12 +37,14 @@ int main()
         test_installer_flow();
         test_helper_protocol();
         test_archive_extraction();
+        test_archive_security();
         test_manager_archive_journal();
         test_http_provider();
         test_multi_cdn();
         test_channel_rollout();
         test_delta_update();
         test_binary_delta_patch();
+        test_delta_streaming();
         test_multi_baseline_delta();
         test_platform_filter();
         test_isolation_boundaries();
@@ -50,11 +61,14 @@ int main()
         test_apply_install_root_guard();
         test_apply_committed_idempotent();
         test_apply_crash_recovery();
+        test_health_failure_matrix();
+        test_health_supervisor_reconnect();
         test_backup_cleanup();
         test_bootstrap_fallback_apply();
         test_bootstrap_recovers_after_backup();
         test_bootstrap_terminates_hanging_worker();
         test_bootstrap_recovers_stale_locks();
+        test_manager_handoff_policy();
         test_manager_single_file_stage();
 #if !defined(_WIN32)
         test_apply_single_file_commit();

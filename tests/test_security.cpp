@@ -13,6 +13,8 @@ void test_journal_manifest_binding()
     const auto work = root / "work";
     write_text(payload / "new.txt", "new");
     write_text(install / "old.txt", "old");
+    copy_fake_worker(payload / fake_relaunch_name());
+    copy_fake_worker(install / fake_relaunch_name());
 
     auto tree_hash = relayup::sha256_tree(payload);
     auto key = relayup::generate_ed25519_keypair();
@@ -41,8 +43,7 @@ void test_journal_manifest_binding()
     options.work_root = work;
     options.install_root = install;
     options.updater_exe = noop_executable();
-    options.relaunch_exe = noop_executable().string();
-    options.health_file = (root / "health").string();
+    options.relaunch_exe = fake_relaunch_name();
     options.manifest_public_key = key.value().public_key_base64();
 
     auto verifier = std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
@@ -69,9 +70,9 @@ void test_journal_manifest_binding()
     CHECK(staged.value().journal.manifest_raw == manifest);
     CHECK(!staged.value().journal.manifest_signature.empty());
 
-    relayup::ApplyOptions apply;
-    apply.health_timeout = std::chrono::milliseconds(500);
-    apply.poll_interval = std::chrono::milliseconds(10);
+    auto apply = make_test_policy(options, staged.value().payload);
+    apply.manifest_public_key.clear();
+    apply.manifest_public_keys.clear();
 
     // 1. 有绑定但更新器没有公钥：fail closed。
     auto no_key = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
@@ -88,7 +89,7 @@ void test_journal_manifest_binding()
         tampered.manifest_raw += " ";
         auto result = relayup::apply_journal(tampered, staged.value().journal_path, apply);
         CHECK(!result.ok());
-        CHECK(!result.ok() && result.error().code == relayup::ErrorCode::SignatureInvalid);
+        CHECK(!result.ok() && result.error().code == relayup::ErrorCode::InvalidJournal);
     }
 
     // 3. 改动 journal 版本：与签名清单不一致。
@@ -125,9 +126,10 @@ void test_journal_manifest_binding()
     }
 
     // 6. 正确的公钥：正常提交。
-    write_text(root / "health", "ok");
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
     auto applied = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
                                           apply);
+    clear_test_env("RELAYUP_FAKE_MODE");
     if (!applied.ok())
         std::cerr << "journal binding apply error: " << applied.error().message << "\n";
     CHECK(applied.ok());
@@ -146,6 +148,8 @@ void test_key_rotation()
     const auto work = root / "work";
     write_text(payload / "new.txt", "new");
     write_text(install / "old.txt", "old");
+    copy_fake_worker(payload / fake_relaunch_name());
+    copy_fake_worker(install / fake_relaunch_name());
 
     auto tree_hash = relayup::sha256_tree(payload);
     auto key_old = relayup::generate_ed25519_keypair();
@@ -233,8 +237,7 @@ void test_key_rotation()
     options.work_root = work;
     options.install_root = install;
     options.updater_exe = noop_executable();
-    options.relaunch_exe = noop_executable().string();
-    options.health_file = (root / "health").string();
+    options.relaunch_exe = fake_relaunch_name();
     options.manifest_public_keys = {old_spec, new_spec};
 
     auto verifier = std::make_shared<relayup::Ed25519Keyring>(ring.value());
@@ -265,7 +268,6 @@ void test_key_rotation()
         const std::string work_root = (root / "work-ffi").string();
         const std::string install_root = install.string();
         const std::string updater = noop_executable().string();
-        const std::string health = (root / "health").string();
         relayup_options ffi_options{};
         ffi_options.abi_version = RELAYUP_ABI_VERSION;
         ffi_options.struct_size = sizeof(ffi_options);
@@ -273,8 +275,8 @@ void test_key_rotation()
         ffi_options.work_root = work_root.c_str();
         ffi_options.install_root = install_root.c_str();
         ffi_options.updater_exe = updater.c_str();
-        ffi_options.relaunch_exe = updater.c_str();
-        ffi_options.health_file = health.c_str();
+        ffi_options.relaunch_exe = "app";
+        ffi_options.keep_backups = 1;
         relayup_provider_options provider{};
         provider.abi_version = RELAYUP_ABI_VERSION;
         provider.struct_size = sizeof(provider);
@@ -299,9 +301,7 @@ void test_key_rotation()
         }
     }
 
-    relayup::ApplyOptions apply;
-    apply.health_timeout = std::chrono::milliseconds(500);
-    apply.poll_interval = std::chrono::milliseconds(10);
+    auto apply = make_test_policy(options, staged.value().payload);
 
     // 更新器只信任新密钥：journal 声明的旧 key id 必须被拒绝。
     apply.manifest_public_keys = {new_spec};
@@ -314,9 +314,10 @@ void test_key_rotation()
 
     // 轮换期同时提供新旧密钥：正常提交。
     apply.manifest_public_keys = {old_spec, new_spec};
-    write_text(root / "health", "ok");
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
     auto applied = relayup::apply_journal(staged.value().journal, staged.value().journal_path,
                                           apply);
+    clear_test_env("RELAYUP_FAKE_MODE");
     if (!applied.ok())
         std::cerr << "key rotation apply error: " << applied.error().message << "\n";
     CHECK(applied.ok());
@@ -362,7 +363,6 @@ void test_ffi()
     const std::string work = (root / "work").string();
     const std::string install_root = install.string();
     const std::string updater = noop_executable().string();
-    const std::string health = (root / "health").string();
     const std::string public_key = key.value().public_key_base64();
 
     relayup_options options{};
@@ -372,8 +372,8 @@ void test_ffi()
     options.work_root = work.c_str();
     options.install_root = install_root.c_str();
     options.updater_exe = updater.c_str();
-    options.relaunch_exe = updater.c_str();
-    options.health_file = health.c_str();
+    options.relaunch_exe = "app";
+    options.keep_backups = 1;
 
     relayup_provider_options provider{};
     provider.abi_version = RELAYUP_ABI_VERSION;
@@ -414,7 +414,6 @@ void test_ffi()
     CHECK(std::string(relayup_manager_journal_path(manager)).size() > 0);
     CHECK(relayup_manager_state(manager) == RELAYUP_STATE_STAGED);
 
-    write_text(health, "ok");
     std::uint64_t pid = 0;
     CHECK(relayup_manager_apply_and_relaunch(manager, &pid, &error) == RELAYUP_ERROR_NONE);
     CHECK(pid != 0);
@@ -424,18 +423,30 @@ void test_ffi()
 #endif
     relayup_manager_destroy(manager);
 
-    // ABI 3 旧调用方：结构体只到 bootstrap_exe 之前，库不得读取追加字段。
+    // 健康报告导出必须通过 relayup_error 返回错误，且释放后清空所有权字段。
+    clear_test_env("RELAYUP_HEALTH_ENDPOINT");
+    clear_test_env("RELAYUP_UPDATE_ID");
+    clear_test_env("RELAYUP_HEALTH_NONCE");
+    relayup_error report_error{};
+    CHECK(relayup_report_update_ready(2, &report_error) == RELAYUP_ERROR_INVALID_STATE);
+    CHECK(report_error.message && report_error.message[0] != '\0');
+    CHECK(report_error.stage && std::string(report_error.stage) == "health-client");
+    relayup_error_free(&report_error);
+    CHECK(report_error.message == nullptr && report_error.stage == nullptr);
+    CHECK(relayup_report_update_failure(2, "boot failed", &report_error) ==
+          RELAYUP_ERROR_INVALID_STATE);
+    CHECK(report_error.message && report_error.message[0] != '\0');
+    relayup_error_free(&report_error);
+
+    // ABI 4 不读取截断的旧结构体，避免把缺失的健康策略当成默认值。
     options.struct_size = offsetof(relayup_options, bootstrap_exe);
     options.bootstrap_exe = reinterpret_cast<const char *>(0x1);
     relayup_error legacy_error{};
     relayup_manager *legacy =
         relayup_manager_create(&options, &provider, public_key.c_str(), &legacy_error);
-    CHECK(legacy != nullptr);
-    if (legacy) {
-        relayup_manager_destroy(legacy);
-    } else {
-        relayup_error_free(&legacy_error);
-    }
+    CHECK(legacy == nullptr);
+    CHECK(legacy_error.code == RELAYUP_ERROR_UNSUPPORTED);
+    relayup_error_free(&legacy_error);
     options.struct_size = sizeof(options);
     options.bootstrap_exe = nullptr;
 
@@ -487,7 +498,6 @@ void test_ffi_skip_and_notes()
     const std::string work = (root / "work").string();
     const std::string install_root = install.string();
     const std::string updater = noop_executable().string();
-    const std::string health = (root / "health").string();
     const std::string public_key = key.value().public_key_base64();
 
     relayup_options options{};
@@ -497,8 +507,8 @@ void test_ffi_skip_and_notes()
     options.work_root = work.c_str();
     options.install_root = install_root.c_str();
     options.updater_exe = updater.c_str();
-    options.relaunch_exe = updater.c_str();
-    options.health_file = health.c_str();
+    options.relaunch_exe = "app";
+    options.keep_backups = 1;
 
     relayup_provider_options provider{};
     provider.abi_version = RELAYUP_ABI_VERSION;
@@ -572,7 +582,7 @@ void test_ffi_missing_manifest()
     options.install_root = install.c_str();
     options.updater_exe = updater.c_str();
     options.relaunch_exe = "app";
-    options.health_file = "update-health";
+    options.keep_backups = 1;
     options.device_id = device_id.c_str();
 
     relayup_provider_options provider{};

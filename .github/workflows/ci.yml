@@ -41,10 +41,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-    defaults:
-      run:
-        working-directory: rust/relayup
-
     steps:
       - uses: actions/checkout@v4
 
@@ -57,11 +53,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # build.rs 会调用 CMake 编译 C++ 核心，缓存 target 可显著缩短 CI。
+      # build.rs 会调用 CMake 编译 C++ 核心，缓存根 target 可显著缩短 CI。
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust/relayup -> target
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -74,3 +68,61 @@ jobs:
 
       - name: Build examples
         run: cargo build --examples
+
+      - name: Package crate
+        run: cargo package --allow-dirty --locked
+
+      - name: Publish dry-run
+        run: cargo publish --dry-run --allow-dirty --locked
+
+      - name: Test unpacked crate
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf target/package/unpacked
+          mkdir -p target/package/unpacked
+          tar -xzf target/package/relayup-0.2.0.crate -C target/package/unpacked
+          cargo test --manifest-path target/package/unpacked/relayup-0.2.0/Cargo.toml --locked
+
+  rust-msrv:
+    name: rust MSRV 1.85
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Setup Rust 1.85.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.85.0
+
+      - name: Check MSRV
+        run: cargo check --locked
+
+  source-package:
+    name: independent source archive build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Build from source archive
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/relayup-source.tar.gz"
+          extracted="$RUNNER_TEMP/relayup-source-check"
+          git archive --format=tar.gz --prefix=relayup-source/ -o "$archive" HEAD
+          mkdir -p "$extracted"
+          tar -xzf "$archive" -C "$extracted"
+          source="$extracted/relayup-source"
+          test -f "$source/Cargo.lock"
+          test -f "$source/THIRD_PARTY_NOTICES.md"
+          test -f "$source/third_party/libarchive/COPYING"
+          test -f "$source/third_party/zlib/LICENSE"
+          test -f "$source/third_party/tweetnacl/LICENSE"
+          cmake -S "$source" -B "$extracted/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$extracted/build" --target relayup_core --parallel 4

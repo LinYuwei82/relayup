@@ -1,57 +1,73 @@
-// 测试专用假 worker：按 --mode 模拟不同失败场景，不执行真实更新。
+#include "relayup/health.h"
 #include "relayup/journal.h"
 
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
+namespace {
+std::string env(const char *name)
+{
+    const char *value = std::getenv(name);
+    return value ? value : "";
+}
+void set_env(const char *name, const std::string &value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+}
+
 int main(int argc, char **argv)
 {
-    std::filesystem::path journal_path;
-    std::string mode = "noop";
-
+    bool updater = false;
+    std::string mode = env("RELAYUP_FAKE_MODE");
+    if (mode.empty()) mode = "ready";
     for (int i = 1; i < argc; ++i) {
         const std::string flag = argv[i];
-        if (flag == "--apply" && i + 1 < argc) {
-            journal_path = argv[++i];
-        } else if (flag == "--mode" && i + 1 < argc) {
-            mode = argv[++i];
-        }
+        if (flag == "--apply") updater = true;
+        else if (flag == "--mode" && i + 1 < argc) mode = argv[++i];
     }
 
-    if (journal_path.empty())
-        return 2;
-
-    // bootstrapper 只传标准参数；测试通过环境变量注入故障模式。
-    if (const char *mode_env = std::getenv("RELAYUP_FAKE_MODE"); mode_env && *mode_env)
-        mode = mode_env;
-
-    if (mode == "noop")
+    if (updater) {
+        const std::string args_file = env("RELAYUP_TEST_ARGS_FILE");
+        if (!args_file.empty()) {
+            std::ofstream output(args_file, std::ios::binary | std::ios::trunc);
+            for (int i = 0; i < argc; ++i)
+                output << argv[i] << '\n';
+        }
+        if (mode == "noop" || mode == "ready") return 0;
+        if (mode == "fail") return 7;
+        if (mode == "crash") std::_Exit(90);
+        if (mode == "hang" || mode == "worker-hang") {
+            std::this_thread::sleep_for(std::chrono::seconds{60});
+            return 0;
+        }
         return 0;
-    if (mode == "fail")
-        return 7;
+    }
+
+    // 回滚后重启旧版本时健康环境被清空，旧应用无需报告。
+    if (!relayup::health_handoff_active()) return 0;
+    const int build = std::atoi(env("RELAYUP_FAKE_BUILD").empty() ? "2"
+                                                                  : env("RELAYUP_FAKE_BUILD").c_str());
+    if (mode == "early-exit" || mode == "eof") return 0;
     if (mode == "hang") {
         std::this_thread::sleep_for(std::chrono::seconds{60});
         return 0;
     }
-    if (mode == "crash-after-backup") {
-        auto journal = relayup::read_journal(journal_path);
-        if (!journal)
-            return 4;
-        auto &value = journal.value();
-        value.state = "applying";
-        if (value.backup_root.empty())
-            value.backup_root = value.install_root + ".backup-fake";
-        auto saved = relayup::write_journal(value, journal_path);
-        if (!saved)
-            return 5;
-
-        std::error_code ec;
-        std::filesystem::rename(value.install_root, value.backup_root, ec);
-        return ec ? 6 : 9;
-    }
-
-    return 3;
+    if (mode == "wrong-nonce") set_env("RELAYUP_HEALTH_NONCE", "wrong-nonce");
+    if (mode == "failure")
+        return relayup::report_update_failure(build, "fake failure").ok() ? 0 : 11;
+    const int reported = mode == "wrong-build" ? build + 1 : build;
+    auto ready = relayup::report_update_ready(reported, std::chrono::seconds{10});
+    if (!ready) return 10;
+    if (mode == "ready-hang")
+        std::this_thread::sleep_for(std::chrono::seconds{60});
+    return 0;
 }

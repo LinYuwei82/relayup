@@ -19,18 +19,25 @@ std::vector<std::string> manifest_keys(const UpdateOptions &options)
 }
 
 std::vector<std::string> updater_args(const UpdateOptions &options,
-                                      const std::filesystem::path &journal_path)
+                                      const StagedUpdate &staged)
 {
     std::vector<std::string> args = {
-        "--apply", journal_path.string(),
+        "--apply", staged.journal_path.string(),
         "--wait-pid", std::to_string(current_pid()),
         "--work", options.work_root.string(),
         "--lock", (options.work_root / "apply.lock").string(),
+        "--product", options.product,
+        "--install-root", options.install_root.string(),
+        "--payload", staged.payload.string(),
+        "--relaunch-exe", options.relaunch_exe,
+        "--health-timeout-ms", std::to_string(options.health_timeout.count()),
+        "--keep-backups", std::to_string(options.keep_backups),
+        "--max-payload-bytes", std::to_string(options.max_payload_bytes),
+        "--max-payload-files", std::to_string(options.max_payload_files),
     };
-    // 把可信安装目录传给更新器，更新器据此拒绝被篡改的 journal。
-    if (!options.install_root.empty()) {
-        args.push_back("--install-root");
-        args.push_back(options.install_root.string());
+    for (const auto &arg : options.relaunch_args) {
+        args.push_back("--relaunch-arg");
+        args.push_back(arg);
     }
     if (!options.updater_manifest.empty()) {
         args.push_back("--updater-manifest");
@@ -40,22 +47,25 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         args.push_back("--current-updater-build");
         args.push_back(std::to_string(options.updater_build));
     }
-    // journal 绑定校验用的公钥；公钥不是秘密，可安全通过命令行传递。
-    // 轮换期间可能同时传入多把，更新器用 --public-key 重复接受。
     for (const auto &key : manifest_keys(options)) {
         if (key.empty())
             continue;
         args.push_back("--public-key");
         args.push_back(key);
     }
+    if (options.require_platform_signature)
+        args.push_back("--require-platform-signature");
+    if (options.require_notarization)
+        args.push_back("--require-notarization");
+    if (options.require_signing_identity)
+        args.push_back("--require-signing-identity");
     return args;
 }
 
-// bootstrapper 复用同一组参数，并额外拿到需要监督的 worker 路径。
 std::vector<std::string> bootstrap_args(const UpdateOptions &options,
-                                        const std::filesystem::path &journal_path)
+                                        const StagedUpdate &staged)
 {
-    std::vector<std::string> args = updater_args(options, journal_path);
+    auto args = updater_args(options, staged);
     args.push_back("--worker");
     args.push_back(options.updater_exe.string());
     return args;
@@ -69,32 +79,26 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
     if (!begun)
         return begun.error();
 
-    // 提权/沙盒边界：当前进程写不了安装目录时，更新器（子进程）同样写不了。
-    // 沙盒应用必须改走 XPC/特权助手；普通应用需要以管理员/root 启动更新器。
+    // rename 的权限来源是安装根父目录，而不是安装目录自身。
     std::error_code privilege_ec;
-    if (std::filesystem::exists(options_.install_root, privilege_ec) &&
-        !is_directory_writable(options_.install_root)) {
-        const auto privilege = classify_install_privilege(options_.install_root);
+    const auto install_parent = options_.install_root.parent_path();
+    if (!std::filesystem::is_directory(install_parent, privilege_ec) ||
+        !is_directory_writable(install_parent)) {
         finish(UpdateState::Failed);
-        if (privilege == InstallPrivilege::BlockedBySandbox) {
+        if (is_app_sandboxed()) {
             return make_error(ErrorCode::Unsupported,
-                              "沙盒应用不能直接写入安装目录，请通过 XPC/特权助手安装："
-                                  + options_.install_root.string(),
-                              "apply");
+                              "沙盒应用不能直接执行安装事务，请通过特权助手安装", "apply");
         }
-        const std::string reason = is_process_elevated()
-                                       ? "安装目录不可写（只读或权限不足）："
-                                       : "安装目录不可写，请以管理员/root 运行更新器或使用特权助手：";
-        return make_error(ErrorCode::PermissionDenied, reason + options_.install_root.string(),
+        return make_error(ErrorCode::PermissionDenied,
+                          "安装根父目录不可写，请提权或使用特权助手：" +
+                              install_parent.string(),
                           "apply");
     }
-
     if (!std::filesystem::is_regular_file(options_.updater_exe)) {
         finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound,
                           "更新器不存在：" + options_.updater_exe.string(), "apply");
     }
-    // bootstrapper 是可选的稳定监督进程；启用后由它拉起并监督 updater_exe。
     const bool use_bootstrapper = !options_.bootstrap_exe.empty();
     const std::filesystem::path &spawn_exe =
         use_bootstrapper ? options_.bootstrap_exe : options_.updater_exe;
@@ -103,21 +107,20 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
         return make_error(ErrorCode::NotFound,
                           "更新器/bootstrapper 不存在：" + spawn_exe.string(), "apply");
     }
-    if (!std::filesystem::is_regular_file(staged.journal_path)) {
+    if (!std::filesystem::is_regular_file(staged.journal_path) ||
+        !std::filesystem::exists(staged.payload)) {
         finish(UpdateState::Failed);
-        return make_error(ErrorCode::NotFound, "journal 不存在", "apply");
+        return make_error(ErrorCode::NotFound, "journal 或 payload 不存在", "apply");
     }
 
     auto spawned = spawn_detached(spawn_exe,
-                                  use_bootstrapper
-                                      ? bootstrap_args(options_, staged.journal_path)
-                                      : updater_args(options_, staged.journal_path),
+                                  use_bootstrapper ? bootstrap_args(options_, staged)
+                                                   : updater_args(options_, staged),
                                   options_.work_root);
     if (!spawned) {
         finish(UpdateState::Failed);
         return spawned.error();
     }
-
     ApplyReceipt receipt;
     receipt.updater_pid = spawned.value();
     receipt.journal_path = staged.journal_path;

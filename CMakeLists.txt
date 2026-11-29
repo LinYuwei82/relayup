@@ -9,12 +9,48 @@ if(MSVC)
   # 源码含中文注释/错误信息；没有 /utf-8 时 MSVC 会按 936 代码页解析导致 C2001。
   add_compile_options(/utf-8)
 endif()
+if(WIN32)
+  # libarchive 的 archive.h 在 Windows 上默认按 dllimport 声明符号；
+  # 静态库消费端必须定义 LIBARCHIVE_STATIC，否则链接出现 __imp_ 未解析。
+  add_compile_definitions(LIBARCHIVE_STATIC)
+endif()
+
+# 固定版本的进程内归档依赖；不查找或链接系统 zlib/libarchive。
+add_library(relayup_zlib STATIC
+  third_party/zlib/adler32.c third_party/zlib/compress.c third_party/zlib/crc32.c
+  third_party/zlib/deflate.c third_party/zlib/gzclose.c third_party/zlib/gzlib.c
+  third_party/zlib/gzread.c third_party/zlib/gzwrite.c third_party/zlib/infback.c
+  third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c
+  third_party/zlib/trees.c third_party/zlib/uncompr.c third_party/zlib/zutil.c
+)
+target_include_directories(relayup_zlib PUBLIC third_party/zlib)
+if(NOT WIN32)
+  target_compile_definitions(relayup_zlib PRIVATE HAVE_UNISTD_H)
+endif()
+add_library(ZLIB::ZLIB ALIAS relayup_zlib)
+set(ZLIB_LIBRARY relayup_zlib CACHE STRING "Vendored zlib target" FORCE)
+set(ZLIB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib" CACHE PATH
+    "Vendored zlib headers" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static dependencies" FORCE)
+set(ENABLE_ZLIB ON CACHE BOOL "" FORCE)
+foreach(feature MBEDTLS NETTLE OPENSSL LIBB2 LZ4 LZO LZMA ZSTD BZip2 LIBXML2 EXPAT
+                PCREPOSIX PCRE2POSIX LIBGCC CNG TAR CPIO CAT UNZIP XATTR ACL ICONV
+                TEST COVERAGE INSTALL)
+  set(ENABLE_${feature} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+# 读取归档不需要 POSIX regex；MSVC 没有 regcomp，保持 AUTO 会让 libarchive
+# 进入 PCREPOSIX/LIBGCC 分支并直接 FATAL。
+set(POSIX_REGEX_LIB "NONE" CACHE STRING "Vendored reader needs no POSIX regex" FORCE)
+set(RELAYUP_MINIMAL_READER ON CACHE BOOL "Build only ZIP/tar/gzip reader sources" FORCE)
+add_subdirectory(third_party/libarchive EXCLUDE_FROM_ALL)
 
 add_library(relayup_core STATIC
   src/mini_json.cpp
   src/base64.cpp
   src/sha256.cpp
   src/binary_delta.cpp
+  src/binary_delta_create.cpp
   src/verifier.cpp
   src/signer.cpp
   src/random.cpp
@@ -26,12 +62,15 @@ add_library(relayup_core STATIC
   src/http_provider_download.cpp
   src/archive.cpp
   src/applier.cpp
-  src/applier_file.cpp
+  src/transaction.cpp
+  src/transaction_apply.cpp
+  src/health_common.cpp
   src/ffi.cpp
   src/platform_signature.cpp
   src/platform_info.cpp
   src/isolation.cpp
   src/helper_protocol.cpp
+  src/helper_config_file.cpp
   src/update_manager.cpp
   src/update_manager_stage.cpp
   src/update_manager_apply.cpp
@@ -49,6 +88,7 @@ if(APPLE)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   target_sources(relayup_core PRIVATE
     src/process_posix.cpp
+    src/health_posix.cpp
     src/http_transport_mac.mm
     src/helper_client_mac.mm
   )
@@ -60,14 +100,16 @@ if(APPLE)
 elseif(WIN32)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
+    src/health_win.cpp
     src/http_transport_win.cpp
     src/helper_client_win.cpp
   )
-  target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32 shell32)
+  target_link_libraries(relayup_core PUBLIC winhttp bcrypt wintrust crypt32 advapi32 shell32 userenv)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(CURL REQUIRED)
   target_sources(relayup_core PRIVATE
     src/process_posix.cpp
+    src/health_posix.cpp
     src/http_transport_linux.cpp
     src/helper_client_linux.cpp
   )
@@ -77,6 +119,7 @@ else()
 endif()
 
 target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweetnacl)
+target_link_libraries(relayup_core PUBLIC archive_static relayup_zlib)
 
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)
@@ -123,6 +166,9 @@ add_executable(relayup_tests
   tests/test_manager.cpp
   tests/test_manager_features.cpp
   tests/test_archive_delta.cpp
+  tests/archive_fixtures.cpp
+  tests/test_archive_security.cpp
+  tests/test_delta_streaming.cpp
   tests/test_http.cpp
   tests/test_platform_isolation.cpp
   tests/test_security.cpp
@@ -137,7 +183,7 @@ target_compile_definitions(relayup_tests PRIVATE
   "RELAYUP_FAKE_WORKER=\"$<TARGET_FILE:relayup_fake_worker>\"")
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。
-  target_link_libraries(relayup_tests PRIVATE ws2_32)
+  target_link_libraries(relayup_tests PRIVATE ws2_32 psapi)
 endif()
 add_test(NAME relayup_tests COMMAND relayup_tests)
 set_tests_properties(relayup_tests PROPERTIES

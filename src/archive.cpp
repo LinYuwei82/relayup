@@ -1,205 +1,369 @@
 #include "relayup/archive.h"
 
+#include <archive.h>
+#include <archive_entry.h>
+
+#include <algorithm>
 #include <array>
 #include <cctype>
-#include <cstdio>
-#include <cstdlib>
-#include <sstream>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <string>
-#include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <sys/wait.h>
-#endif
+#include <string_view>
 
 namespace relayup {
 namespace {
 
-bool ends_with_ci(const std::string &value, const std::string &suffix)
+using ArchivePtr = std::unique_ptr<archive, decltype(&archive_read_free)>;
+
+Error archive_error(std::string message, archive *reader = nullptr)
 {
-    if (value.size() < suffix.size())
-        return false;
-    for (std::size_t i = 0; i < suffix.size(); ++i) {
-        const char a = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(value[value.size() - suffix.size() + i])));
-        const char b = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(suffix[i])));
-        if (a != b)
-            return false;
+    if (reader) {
+        const char *detail = archive_error_string(reader);
+        if (detail) {
+            message += "：";
+            message += detail;
+        }
     }
-    return true;
+    return make_error(ErrorCode::InvalidManifest, std::move(message), "extract");
 }
 
-std::string shell_quote(const std::filesystem::path &path)
+std::uint16_t little16(const std::string &data, std::size_t offset)
 {
-    const std::string text = path.string();
-#ifdef _WIN32
-    std::string quoted = "\"";
-    for (const char c : text) {
-        if (c == '"')
-            quoted += "\\\"";
-        else
-            quoted += c;
-    }
-    quoted += '"';
-    return quoted;
-#else
-    std::string quoted = "'";
-    for (const char c : text) {
-        if (c == '\'')
-            quoted += "'\\''";
-        else
-            quoted += c;
-    }
-    quoted += '\'';
-    return quoted;
-#endif
+    return static_cast<std::uint16_t>(static_cast<unsigned char>(data[offset])) |
+           (static_cast<std::uint16_t>(static_cast<unsigned char>(data[offset + 1])) << 8);
 }
 
-bool command_success(int status)
+std::uint32_t little32(const std::string &data, std::size_t offset)
 {
-#ifdef _WIN32
-    return status == 0;
-#else
-    return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-#endif
+    std::uint32_t value = 0;
+    for (int i = 0; i < 4; ++i)
+        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(data[offset + i])) << (i * 8);
+    return value;
 }
 
-Result<std::string> capture(const std::string &command)
+Result<void> validate_zip_end(const std::filesystem::path &path, std::uint64_t size)
 {
-#ifdef _WIN32
-    FILE *pipe = _popen(command.c_str(), "r");
-#else
-    FILE *pipe = popen(command.c_str(), "r");
-#endif
-    if (!pipe)
-        return make_error(ErrorCode::Internal, "无法执行归档命令", "extract");
-
-    std::string output;
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe))
-        output += buffer.data();
-
-#ifdef _WIN32
-    const int status = _pclose(pipe);
-#else
-    const int status = pclose(pipe);
-#endif
-    if (!command_success(status))
-        return make_error(ErrorCode::InvalidManifest,
-                          "归档工具执行失败，退出码 " + std::to_string(status), "extract");
-    return output;
-}
-
-bool safe_entry(std::string entry)
-{
-    for (char &c : entry) {
-        if (c == '\\')
-            c = '/';
+    std::ifstream input(path, std::ios::binary);
+    std::array<char, 4> signature{};
+    input.read(signature.data(), signature.size());
+    if (input.gcount() != static_cast<std::streamsize>(signature.size()))
+        return {};
+    const bool zip = (signature[0] == 'P' && signature[1] == 'K' &&
+                      ((signature[2] == 3 && signature[3] == 4) ||
+                       (signature[2] == 5 && signature[3] == 6)));
+    if (!zip) {
+        const bool gzip = static_cast<unsigned char>(signature[0]) == 0x1f &&
+                          static_cast<unsigned char>(signature[1]) == 0x8b;
+        if (gzip)
+            return {};
+        if (size < 1024)
+            return archive_error("tar 缺少两个结束块");
+        std::string ending(1024, '\0');
+        input.seekg(static_cast<std::streamoff>(size - ending.size()), std::ios::beg);
+        input.read(ending.data(), static_cast<std::streamsize>(ending.size()));
+        if (input.gcount() != static_cast<std::streamsize>(ending.size()) ||
+            std::any_of(ending.begin(), ending.end(), [](char c) { return c != 0; }))
+            return archive_error("tar 结束块缺失或被截断");
+        return {};
     }
-    while (!entry.empty() && (entry.back() == '\r' || entry.back() == '\n'))
-        entry.pop_back();
-    if (entry.empty())
-        return true;
-    if (entry.front() == '/')
-        return false;
-    if (entry.size() >= 2 && entry[1] == ':')
-        return false;
+    if (size < 22)
+        return archive_error("ZIP 缺少结束目录");
 
+    const auto tail_size = static_cast<std::size_t>(std::min<std::uint64_t>(size, 65557));
+    std::string tail(tail_size, '\0');
+    input.seekg(static_cast<std::streamoff>(size - tail_size), std::ios::beg);
+    input.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+    if (input.gcount() != static_cast<std::streamsize>(tail.size()))
+        return archive_error("读取 ZIP 结束目录失败");
+
+    std::size_t position = tail_size - 22;
+    while (true) {
+        if (little32(tail, position) == 0x06054b50) {
+            const std::size_t comment = little16(tail, position + 20);
+            if (position + 22 + comment == tail_size)
+                break;
+        }
+        if (position == 0)
+            return archive_error("ZIP 结束目录缺失或被截断");
+        --position;
+    }
+    if (little16(tail, position + 4) != 0 || little16(tail, position + 6) != 0 ||
+        little16(tail, position + 8) != little16(tail, position + 10) ||
+        little16(tail, position + 10) == 0xffff || little32(tail, position + 12) == 0xffffffff ||
+        little32(tail, position + 16) == 0xffffffff)
+        return archive_error("不支持多卷或 ZIP64 归档");
+    const std::uint64_t eocd = size - tail_size + position;
+    const std::uint64_t central_size = little32(tail, position + 12);
+    const std::uint64_t central_offset = little32(tail, position + 16);
+    if (central_offset > eocd || central_size != eocd - central_offset)
+        return archive_error("ZIP 中央目录范围非法或被截断");
+    return {};
+}
+
+Result<std::string> normalize_entry(std::string_view name, bool directory)
+{
+    if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos ||
+        (name.size() >= 2 && name[1] == ':'))
+        return archive_error("归档包含绝对、盘符或反斜杠路径");
+
+    std::string normalized;
     std::size_t begin = 0;
-    while (begin <= entry.size()) {
-        const std::size_t end = entry.find('/', begin);
-        const std::string part =
-            entry.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    while (begin <= name.size()) {
+        const std::size_t end = name.find('/', begin);
+        const auto part = name.substr(begin, end == std::string_view::npos
+                                                ? std::string_view::npos
+                                                : end - begin);
         if (part == "..")
-            return false;
-        if (end == std::string::npos)
+            return archive_error("归档包含父目录穿越：" + std::string(name));
+        if (!part.empty() && part != ".") {
+#ifdef _WIN32
+            if (part.find(':') != std::string_view::npos || part.back() == '.' ||
+                part.back() == ' ')
+                return archive_error("归档包含 Windows 非法路径：" + std::string(name));
+#endif
+            if (!normalized.empty())
+                normalized.push_back('/');
+            normalized.append(part);
+        }
+        if (end == std::string_view::npos)
             break;
         begin = end + 1;
     }
-    return true;
+    if (normalized.empty() && !directory)
+        return archive_error("归档文件名为空");
+    return normalized;
 }
 
-std::string list_command(const std::filesystem::path &archive)
+std::string conflict_key(std::string value)
 {
-#ifdef _WIN32
-    return "tar.exe -tf " + shell_quote(archive);
-#else
-    if (ends_with_ci(archive.string(), ".zip"))
-        return "/usr/bin/unzip -Z1 " + shell_quote(archive);
-    return "/usr/bin/tar -tf " + shell_quote(archive);
+#if defined(_WIN32) || defined(__APPLE__)
+    for (char &c : value)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 #endif
+    return value;
 }
 
-std::string extract_command(const std::filesystem::path &archive,
-                            const std::filesystem::path &dest)
+Result<void> check_conflict(const std::map<std::string, bool> &entries,
+                            const std::string &key, bool file)
 {
-#ifdef _WIN32
-    return "tar.exe -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
-#elif defined(__APPLE__)
-    if (ends_with_ci(archive.string(), ".zip"))
-        return "/usr/bin/ditto -x -k " + shell_quote(archive) + " " + shell_quote(dest);
-    return "/usr/bin/tar -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
-#else
-    if (ends_with_ci(archive.string(), ".zip"))
-        return "/usr/bin/unzip -o -q " + shell_quote(archive) + " -d " + shell_quote(dest);
-    return "/usr/bin/tar -xf " + shell_quote(archive) + " -C " + shell_quote(dest);
-#endif
+    if (entries.contains(key))
+        return archive_error("归档包含重复或规范化冲突路径：" + key);
+
+    std::size_t slash = key.find('/');
+    while (slash != std::string::npos) {
+        const auto parent = entries.find(key.substr(0, slash));
+        if (parent != entries.end() && parent->second)
+            return archive_error("归档把普通文件用作目录：" + parent->first);
+        slash = key.find('/', slash + 1);
+    }
+    if (file) {
+        const std::string prefix = key + "/";
+        auto child = entries.lower_bound(prefix);
+        if (child != entries.end() && child->first.starts_with(prefix))
+            return archive_error("归档文件与已有目录冲突：" + key);
+    }
+    return {};
 }
 
-Result<void> validate_tree(const std::filesystem::path &root)
+Result<void> prepare_destination(const std::filesystem::path &dest)
 {
     std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(root, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (it->is_symlink(ec))
+    const auto status = std::filesystem::symlink_status(dest, ec);
+    if (!ec && std::filesystem::exists(status)) {
+        if (std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status) ||
+            !std::filesystem::is_empty(dest, ec))
             return make_error(ErrorCode::InvalidManifest,
-                              "归档中不允许符号链接：" + it->path().string(), "extract");
-        if (!it->is_regular_file(ec) && !it->is_directory(ec))
-            return make_error(ErrorCode::InvalidManifest,
-                              "归档中不允许特殊文件：" + it->path().string(), "extract");
+                              "解包目标必须不存在或为非链接空目录", "extract");
+        if (ec)
+            return make_error(ErrorCode::PermissionDenied, "检查解包目标失败：" + ec.message(),
+                              "extract", false, ec.value());
+        return {};
     }
+    ec.clear();
+    std::filesystem::create_directories(dest, ec);
     if (ec)
-        return make_error(ErrorCode::PermissionDenied,
-                          "检查解包目录失败：" + ec.message(), "extract", false, ec.value());
+        return make_error(ErrorCode::PermissionDenied, "创建解包目录失败：" + ec.message(),
+                          "extract", false, ec.value());
+    return {};
+}
+
+Result<void> create_parent_directories(const std::filesystem::path &dest,
+                                       const std::filesystem::path &relative)
+{
+    std::filesystem::path current = dest;
+    for (const auto &part : relative.parent_path()) {
+        current /= part;
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(current, ec);
+        if (!ec && std::filesystem::exists(status)) {
+            if (std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status))
+                return archive_error("解包父目录不是安全目录：" + current.string());
+            continue;
+        }
+        ec.clear();
+        std::filesystem::create_directory(current, ec);
+        if (ec)
+            return make_error(ErrorCode::PermissionDenied,
+                              "创建解包父目录失败：" + ec.message(), "extract", false, ec.value());
+    }
+    return {};
+}
+
+bool ratio_exceeded(std::uint64_t output, std::uint64_t compressed, std::uint64_t limit)
+{
+    if (output == 0)
+        return false;
+    if (compressed == 0)
+        return true;
+    const std::uint64_t quotient = output / compressed;
+    return quotient > limit || (quotient == limit && output % compressed != 0);
+}
+
+Result<void> write_file_data(archive *reader, const std::filesystem::path &path,
+                             const ExtractLimits &limits, std::uint64_t compressed_size,
+                             std::uint64_t &file_size, std::uint64_t &total_size)
+{
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (!ec && std::filesystem::exists(status))
+        return archive_error("解包文件已存在：" + path.string());
+
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return make_error(ErrorCode::PermissionDenied, "无法创建解包文件：" + path.string(),
+                          "extract");
+    std::array<char, 64 * 1024> buffer{};
+    while (true) {
+        const la_ssize_t count = archive_read_data(reader, buffer.data(), buffer.size());
+        if (count < 0) {
+            output.close();
+            return archive_error("读取归档文件数据失败", reader);
+        }
+        if (count == 0)
+            break;
+        const auto amount = static_cast<std::uint64_t>(count);
+        if (amount > limits.max_file_size - file_size ||
+            amount > limits.max_total_size - total_size) {
+            output.close();
+            return archive_error("归档超过单文件或总展开字节限制");
+        }
+        file_size += amount;
+        total_size += amount;
+        if (ratio_exceeded(total_size, compressed_size, limits.max_compression_ratio)) {
+            output.close();
+            return archive_error("归档超过压缩比限制");
+        }
+        output.write(buffer.data(), static_cast<std::streamsize>(count));
+        if (!output) {
+            output.close();
+            return make_error(ErrorCode::DiskFull, "写入解包文件失败：" + path.string(),
+                              "extract");
+        }
+    }
+    output.close();
+    if (!output)
+        return make_error(ErrorCode::DiskFull, "关闭解包文件失败：" + path.string(), "extract");
     return {};
 }
 
 } // namespace
 
-Result<void> extract_archive(const std::filesystem::path &archive,
-                             const std::filesystem::path &dest)
+Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
+                                      const std::filesystem::path &dest,
+                                      const ExtractLimits &limits)
 {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(archive, ec))
-        return make_error(ErrorCode::NotFound, "归档不存在：" + archive.string(), "extract");
-
-    auto listing = capture(list_command(archive));
-    if (!listing)
-        return listing.error();
-
-    std::istringstream lines(listing.value());
-    std::string line;
-    while (std::getline(lines, line)) {
-        if (!safe_entry(line))
-            return make_error(ErrorCode::InvalidManifest,
-                              "归档包含不安全路径：" + line, "extract");
-    }
-
-    std::filesystem::create_directories(dest, ec);
+    if (!std::filesystem::is_regular_file(archive_path, ec))
+        return make_error(ErrorCode::NotFound, "归档不存在：" + archive_path.string(), "extract");
+    const auto compressed_size =
+        static_cast<std::uint64_t>(std::filesystem::file_size(archive_path, ec));
     if (ec)
-        return make_error(ErrorCode::PermissionDenied,
-                          "创建解包目录失败：" + ec.message(), "extract", false, ec.value());
+        return make_error(ErrorCode::Internal, "读取归档大小失败", "extract");
+    auto zip_validated = validate_zip_end(archive_path, compressed_size);
+    if (!zip_validated)
+        return zip_validated.error();
 
-    const std::string command = extract_command(archive, dest);
-    const int status = std::system(command.c_str());
-    if (!command_success(status))
-        return make_error(ErrorCode::InvalidManifest,
-                          "解包失败，退出码 " + std::to_string(status), "extract");
+    ArchivePtr reader(archive_read_new(), &archive_read_free);
+    if (!reader)
+        return make_error(ErrorCode::Internal, "无法创建归档读取器", "extract");
+    archive_read_support_filter_none(reader.get());
+    archive_read_support_filter_gzip(reader.get());
+    archive_read_support_format_zip(reader.get());
+    archive_read_support_format_tar(reader.get());
+    if (archive_read_open_filename(reader.get(), archive_path.string().c_str(), 64 * 1024) !=
+        ARCHIVE_OK)
+        return archive_error("无法打开归档", reader.get());
 
-    return validate_tree(dest);
+    auto prepared = prepare_destination(dest);
+    if (!prepared)
+        return prepared.error();
+    auto fail = [&dest](Error error) -> Result<ExtractResult> {
+        std::error_code ignored;
+        std::filesystem::remove_all(dest, ignored);
+        return error;
+    };
+
+    ExtractResult result;
+    std::map<std::string, bool> entries;
+    while (true) {
+        archive_entry *entry = nullptr;
+        const int status = archive_read_next_header(reader.get(), &entry);
+        if (status == ARCHIVE_EOF)
+            break;
+        if (status != ARCHIVE_OK)
+            return fail(archive_error("归档条目损坏或被截断", reader.get()));
+        if (result.entries >= limits.max_entries)
+            return fail(archive_error("归档条目数超过限制"));
+        ++result.entries;
+
+        const char *raw_name = archive_entry_pathname(entry);
+        const auto type = archive_entry_filetype(entry);
+        const bool directory = type == AE_IFDIR;
+        if (!raw_name || archive_entry_symlink(entry) || archive_entry_hardlink(entry) ||
+            (type != AE_IFREG && !directory))
+            return fail(archive_error("归档包含链接或特殊文件"));
+        auto normalized = normalize_entry(raw_name, directory);
+        if (!normalized)
+            return fail(normalized.error());
+        if (normalized.value().empty()) {
+            if (archive_read_data_skip(reader.get()) != ARCHIVE_OK)
+                return fail(archive_error("跳过归档根目录失败", reader.get()));
+            continue;
+        }
+
+        const std::string key = conflict_key(normalized.value());
+        auto conflict = check_conflict(entries, key, !directory);
+        if (!conflict)
+            return fail(conflict.error());
+        const std::filesystem::path relative(normalized.value());
+        auto parents = create_parent_directories(dest, relative);
+        if (!parents)
+            return fail(parents.error());
+        const std::filesystem::path output_path = dest / relative;
+        if (directory) {
+            std::filesystem::create_directory(output_path, ec);
+            if (ec)
+                return fail(make_error(ErrorCode::PermissionDenied,
+                                       "创建归档目录失败：" + ec.message(), "extract", false,
+                                       ec.value()));
+            if (archive_read_data_skip(reader.get()) != ARCHIVE_OK)
+                return fail(archive_error("跳过归档目录失败", reader.get()));
+        } else {
+            if (archive_entry_size(entry) < 0)
+                return fail(archive_error("归档文件声明大小非法"));
+            std::uint64_t file_size = 0;
+            auto written = write_file_data(reader.get(), output_path, limits, compressed_size,
+                                           file_size, result.expanded_size);
+            if (!written)
+                return fail(written.error());
+        }
+        entries.emplace(key, !directory);
+    }
+    if (archive_read_close(reader.get()) != ARCHIVE_OK)
+        return fail(archive_error("归档结尾校验失败", reader.get()));
+    return result;
 }
 
 } // namespace relayup

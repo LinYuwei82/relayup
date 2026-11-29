@@ -4,32 +4,57 @@
 set -euo pipefail
 
 HELPER=""
+PRODUCT=""
 INSTALL_ROOT=""
+WORK_ROOT="/var/lib/relayup/work"
+RELAUNCH_EXE=""
 CONFIG_PATH="/etc/relayup/helper.json"
 SOCKET_PATH="/run/relayup/helper.sock"
 DEST="/usr/local/libexec/relayup/relayup_helper"
 UNIT_DIR="/etc/systemd/system"
 CLIENT_UID=""
 CLIENT_GID=""
+KEEP_BACKUPS=1
+HEALTH_TIMEOUT_MS=30000
+MAX_PAYLOAD_BYTES=8589934592
+MAX_PAYLOAD_FILES=100000
+REQUIRE_PLATFORM_SIGNATURE=0
+REQUIRE_NOTARIZATION=0
+REQUIRE_SIGNING_IDENTITY=0
 KEYS=()
+RELAUNCH_ARGS=()
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<EOF
-用法: sudo $0 --helper <relayup_helper> --install-root </opt/MyApp> \\
-       --public-key <base64|id=base64> [--public-key ...] \\
-       [--client-uid <uid>] [--client-gid <gid>] [--socket <path>]
+用法: sudo $0 --helper <relayup_helper> --product <name> --install-root </opt/MyApp> \\
+       --relaunch-exe <relative-path> --public-key <base64|id=base64> [--public-key ...] \\
+       [--work-root <dir>] [--relaunch-arg <arg>] [--client-uid <uid>] [--client-gid <gid>] \\
+       [--socket <path>] [--keep-backups <n>] [--health-timeout-ms <n>] \\
+       [--max-payload-bytes <n>] [--max-payload-files <n>] \\
+       [--require-platform-signature] [--require-notarization] [--require-signing-identity]
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --helper) HELPER="${2:-}"; shift 2 ;;
+    --product) PRODUCT="${2:-}"; shift 2 ;;
     --install-root) INSTALL_ROOT="${2:-}"; shift 2 ;;
+    --work-root) WORK_ROOT="${2:-}"; shift 2 ;;
+    --relaunch-exe) RELAUNCH_EXE="${2:-}"; shift 2 ;;
+    --relaunch-arg) RELAUNCH_ARGS+=("${2:-}"); shift 2 ;;
     --public-key) KEYS+=("${2:-}"); shift 2 ;;
     --client-uid) CLIENT_UID="${2:-}"; shift 2 ;;
     --client-gid) CLIENT_GID="${2:-}"; shift 2 ;;
     --socket) SOCKET_PATH="${2:-}"; shift 2 ;;
+    --keep-backups) KEEP_BACKUPS="${2:-}"; shift 2 ;;
+    --health-timeout-ms) HEALTH_TIMEOUT_MS="${2:-}"; shift 2 ;;
+    --max-payload-bytes) MAX_PAYLOAD_BYTES="${2:-}"; shift 2 ;;
+    --max-payload-files) MAX_PAYLOAD_FILES="${2:-}"; shift 2 ;;
+    --require-platform-signature) REQUIRE_PLATFORM_SIGNATURE=1; shift ;;
+    --require-notarization) REQUIRE_NOTARIZATION=1; shift ;;
+    --require-signing-identity) REQUIRE_SIGNING_IDENTITY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage; exit 2 ;;
   esac
@@ -37,8 +62,18 @@ done
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || { echo "需要 root：请用 sudo 运行" >&2; exit 1; }
 [[ -n "$HELPER" && -x "$HELPER" ]] || { echo "缺少可执行的 --helper" >&2; exit 1; }
+[[ -n "$PRODUCT" ]] || { echo "缺少 --product" >&2; exit 1; }
 [[ -n "$INSTALL_ROOT" && "$INSTALL_ROOT" = /* && -d "$INSTALL_ROOT" ]] || {
   echo "--install-root 必须是存在的绝对路径" >&2; exit 1;
+}
+[[ -n "$WORK_ROOT" && "$WORK_ROOT" = /* ]] || {
+  echo "--work-root 必须是绝对路径" >&2; exit 1;
+}
+[[ -n "$RELAUNCH_EXE" && "$RELAUNCH_EXE" != /* ]] || {
+  echo "--relaunch-exe 必须是相对安装根的路径" >&2; exit 1;
+}
+[[ -n "$SOCKET_PATH" && "$SOCKET_PATH" = /* ]] || {
+  echo "--socket 必须是绝对路径" >&2; exit 1;
 }
 [[ ${#KEYS[@]} -gt 0 ]] || { echo "至少需要一个 --public-key" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "系统没有 systemd" >&2; exit 1; }
@@ -64,16 +99,40 @@ for key in "${KEYS[@]}"; do
   [[ -n "$KEY_JSON" ]] && KEY_JSON+=","
   KEY_JSON+="\"$(json_escape "$key")\""
 done
+RELAUNCH_ARGS_JSON=""
+if [[ ${#RELAUNCH_ARGS[@]} -gt 0 ]]; then
+  for arg in "${RELAUNCH_ARGS[@]}"; do
+    [[ -n "$RELAUNCH_ARGS_JSON" ]] && RELAUNCH_ARGS_JSON+=","
+    RELAUNCH_ARGS_JSON+="\"$(json_escape "$arg")\""
+  done
+fi
+json_bool() {
+  if [[ "$1" -eq 1 ]]; then printf 'true'; else printf 'false'; fi
+}
 
 CONFIG_TMP="$(mktemp)"
 trap 'rm -f "$CONFIG_TMP"' EXIT
 {
   printf '{\n'
+  printf '  "product": "%s",\n' "$(json_escape "$PRODUCT")"
   printf '  "install_root": "%s",\n' "$(json_escape "$INSTALL_ROOT")"
+  printf '  "work_root": "%s",\n' "$(json_escape "$WORK_ROOT")"
+  printf '  "relaunch_exe": "%s",\n' "$(json_escape "$RELAUNCH_EXE")"
+  printf '  "relaunch_args": [%s],\n' "$RELAUNCH_ARGS_JSON"
   printf '  "service_name": "%s",\n' "$(json_escape "$SOCKET_PATH")"
   printf '  "public_keys": [%s],\n' "$KEY_JSON"
+  printf '  "client_identifier": "",\n'
+  printf '  "client_team_id": "",\n'
+  printf '  "client_exe": "",\n'
   # Linux 的调用方校验走 SO_PEERCRED + socket ACL，不使用代码签名身份。
   printf '  "require_signed_client": false,\n'
+  printf '  "require_platform_signature": %s,\n' "$(json_bool "$REQUIRE_PLATFORM_SIGNATURE")"
+  printf '  "require_notarization": %s,\n' "$(json_bool "$REQUIRE_NOTARIZATION")"
+  printf '  "require_signing_identity": %s,\n' "$(json_bool "$REQUIRE_SIGNING_IDENTITY")"
+  printf '  "keep_backups": %s,\n' "$KEEP_BACKUPS"
+  printf '  "health_timeout_ms": %s,\n' "$HEALTH_TIMEOUT_MS"
+  printf '  "max_payload_bytes": %s,\n' "$MAX_PAYLOAD_BYTES"
+  printf '  "max_payload_files": %s,\n' "$MAX_PAYLOAD_FILES"
   if [[ -n "$CLIENT_UID" ]]; then
     printf '  "relaunch_uid": %s,\n' "$CLIENT_UID"
     printf '  "relaunch_gid": %s\n' "$CLIENT_GID"
@@ -88,8 +147,10 @@ trap 'rm -f "$CONFIG_TMP"' EXIT
 
 install -d -m 755 "$(dirname "$DEST")"
 install -m 755 -o root -g root "$HELPER" "$DEST"
-install -d -m 750 -o root -g root "$(dirname "$CONFIG_PATH")"
-install -m 644 -o root -g root "$CONFIG_TMP" "$CONFIG_PATH"
+install -d -m 700 -o root -g root "$(dirname "$CONFIG_PATH")"
+install -m 600 -o root -g root "$CONFIG_TMP" "$CONFIG_PATH"
+install -d -m 700 -o root -g root "$WORK_ROOT"
+"$DEST" --check --config "$CONFIG_PATH"
 install -d -m 755 "$UNIT_DIR"
 install -m 644 -o root -g root "$SCRIPT_DIR/relayup-helper.service" \
   "$UNIT_DIR/relayup-helper.service"

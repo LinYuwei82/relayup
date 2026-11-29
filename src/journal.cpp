@@ -1,19 +1,165 @@
 #include "relayup/journal.h"
 
+#include "fault.h"
 #include "relayup/mini_json.h"
+#include "relayup/sha256.h"
 
+#include <array>
 #include <fstream>
+#include <set>
 #include <sstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace relayup {
 namespace {
 
-json::Value path_value(const std::string &path)
+std::string string_member(const json::Value &root, std::string_view name)
 {
-    return json::Value::make_string(path);
+    const auto *value = root.find(name);
+    return value ? value->as_string() : std::string{};
+}
+
+bool is_sha256(std::string_view value)
+{
+    if (value.size() != 64)
+        return false;
+    for (const char c : value) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+Result<void> flush_path(const std::filesystem::path &path)
+{
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return make_error(ErrorCode::Internal, "打开 journal 以落盘失败", "journal", false,
+                          static_cast<int>(GetLastError()));
+    const BOOL ok = FlushFileBuffers(file);
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (!ok)
+        return make_error(ErrorCode::Internal, "journal flush 失败", "journal", false,
+                          static_cast<int>(error));
+#else
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0)
+        return make_error(ErrorCode::Internal, "打开 journal 以落盘失败", "journal", false,
+                          errno);
+    const int result = ::fsync(fd);
+    const int error = result == 0 ? 0 : errno;
+    ::close(fd);
+    if (result != 0)
+        return make_error(ErrorCode::Internal, "journal fsync 失败", "journal", false, error);
+#endif
+    return {};
+}
+
+Result<void> flush_directory(const std::filesystem::path &path)
+{
+#ifndef _WIN32
+    const int fd = ::open(path.c_str(), O_RDONLY
+#ifdef O_DIRECTORY
+                                           | O_DIRECTORY
+#endif
+    );
+    if (fd >= 0) {
+        (void)::fsync(fd);
+        ::close(fd);
+    }
+#else
+    (void)path;
+#endif
+    return {};
+}
+
+Result<void> replace_file(const std::filesystem::path &temp,
+                          const std::filesystem::path &path)
+{
+#ifdef _WIN32
+    if (!MoveFileExW(temp.wstring().c_str(), path.wstring().c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return make_error(ErrorCode::Internal, "替换 journal 失败", "journal", false,
+                          static_cast<int>(GetLastError()));
+#else
+    if (::rename(temp.c_str(), path.c_str()) != 0)
+        return make_error(ErrorCode::Internal, "替换 journal 失败", "journal", false, errno);
+#endif
+    return flush_directory(path.parent_path());
 }
 
 } // namespace
+
+std::string derive_update_id(std::string_view product, std::string_view manifest_raw,
+                             std::string_view manifest_signature)
+{
+    std::string input("relayup-update-v2");
+    input.push_back('\0');
+    auto append = [&input](std::string_view part) {
+        std::array<char, 8> length{};
+        const std::uint64_t size = part.size();
+        for (int i = 0; i < 8; ++i)
+            length[static_cast<std::size_t>(i)] =
+                static_cast<char>((size >> ((7 - i) * 8)) & 0xff);
+        input.append(length.data(), length.size());
+        input.append(part);
+    };
+    append(product);
+    append(manifest_raw);
+    append(manifest_signature);
+    return sha256_hex(input);
+}
+
+Result<void> validate_journal_identity(const Journal &journal)
+{
+    if (journal.schema != kJournalSchemaVersion)
+        return make_error(ErrorCode::Unsupported, "仅支持 journal schema 2", "journal");
+    if (journal.product.empty() || journal.to_version.empty() || journal.to_build <= 0)
+        return make_error(ErrorCode::InvalidJournal, "journal 缺少 product/version/build", "journal");
+    if (!is_sha256(journal.artifact_sha256))
+        return make_error(ErrorCode::InvalidJournal, "journal 产物 SHA-256 非法", "journal");
+    if (journal.archive_sha256.empty() != !journal.archive_expanded_size.has_value() ||
+        (!journal.archive_sha256.empty() && !is_sha256(journal.archive_sha256)))
+        return make_error(ErrorCode::InvalidJournal,
+                          "归档 journal 必须成对携带 SHA-256 和展开大小", "journal");
+    if (journal.manifest_raw.empty() || journal.manifest_signature.empty())
+        return make_error(ErrorCode::InvalidJournal, "v2 更新必须绑定签名清单", "journal");
+    const std::string expected =
+        derive_update_id(journal.product, journal.manifest_raw, journal.manifest_signature);
+    if (journal.update_id != expected)
+        return make_error(ErrorCode::InvalidJournal, "journal update_id 与签名绑定不一致", "journal");
+    if (journal.install_mode != "tree" && journal.install_mode != "file")
+        return make_error(ErrorCode::InvalidJournal, "install_mode 必须是 tree 或 file", "journal");
+    if (journal.install_mode == "file") {
+        const std::filesystem::path payload(journal.payload_file);
+        if (journal.payload_file.empty() || payload.is_absolute() ||
+            payload.lexically_normal() != payload || journal.payload_file.find("..") != std::string::npos)
+            return make_error(ErrorCode::InvalidJournal, "单文件 payload_file 非法", "journal");
+    }
+    static const std::set<std::string> states = {
+        "prepared", "materializing", "ready", "applying", "applied", "health_wait",
+        "health_passed", "rollback_pending", "committed", "rolled_back"};
+    if (!states.contains(journal.state))
+        return make_error(ErrorCode::InvalidJournal, "未知事务状态：" + journal.state, "journal");
+    if ((journal.state == "health_wait" || journal.state == "health_passed" ||
+         journal.state == "rollback_pending" || journal.state == "committed") &&
+        journal.health_nonce.empty())
+        return make_error(ErrorCode::InvalidJournal, "健康事务缺少 nonce", "journal");
+    return {};
+}
 
 Result<Journal> parse_journal(std::string_view json_text)
 {
@@ -23,72 +169,47 @@ Result<Journal> parse_journal(std::string_view json_text)
     const json::Value &root = parsed.value();
     if (!root.is_object())
         return make_error(ErrorCode::InvalidJournal, "journal 根节点必须是对象", "journal");
+    const auto *schema = root.find("schema");
+    if (!schema || schema->as_u64(0) != kJournalSchemaVersion)
+        return make_error(ErrorCode::Unsupported, "拒绝旧版或未知 journal schema", "journal");
+    static const char *forbidden[] = {"install_root", "staging_root", "backup_root",
+                                      "relaunch_exe", "relaunch_args", "health_file"};
+    for (const char *name : forbidden) {
+        if (root.find(name))
+            return make_error(ErrorCode::InvalidJournal,
+                              "v2 journal 不得包含执行路径字段：" + std::string(name), "journal");
+    }
 
     Journal journal;
-    journal.schema = static_cast<int>(root.find("schema") ? root.find("schema")->as_u64(1) : 1);
-    journal.product = root.find("product") ? root.find("product")->as_string() : "";
-    journal.install_root = root.find("install_root") ? root.find("install_root")->as_string() : "";
-    journal.staging_root = root.find("staging_root") ? root.find("staging_root")->as_string() : "";
-    journal.backup_root = root.find("backup_root") ? root.find("backup_root")->as_string() : "";
-    journal.from_version = root.find("from_version") ? root.find("from_version")->as_string() : "";
-    journal.to_version = root.find("to_version") ? root.find("to_version")->as_string() : "";
-    journal.artifact_sha256 =
-        root.find("artifact_sha256") ? root.find("artifact_sha256")->as_string() : "";
-    journal.artifact_size = root.find("artifact_size") ? root.find("artifact_size")->as_u64(0) : 0;
-    journal.archive_sha256 =
-        root.find("archive_sha256") ? root.find("archive_sha256")->as_string() : "";
-    journal.archive_size = root.find("archive_size") ? root.find("archive_size")->as_u64(0) : 0;
-    journal.install_mode =
-        root.find("install_mode") ? root.find("install_mode")->as_string("tree") : "tree";
-    journal.payload_file =
-        root.find("payload_file") ? root.find("payload_file")->as_string() : "";
-    journal.relaunch_exe = root.find("relaunch_exe") ? root.find("relaunch_exe")->as_string() : "";
-    journal.health_file = root.find("health_file") ? root.find("health_file")->as_string() : "";
-    journal.require_platform_signature =
-        root.find("require_platform_signature")
-            ? root.find("require_platform_signature")->as_bool(false)
-            : false;
-    journal.require_notarization = root.find("require_notarization")
-                                       ? root.find("require_notarization")->as_bool(false)
-                                       : false;
-    journal.require_signing_identity =
-        root.find("require_signing_identity")
-            ? root.find("require_signing_identity")->as_bool(false)
-            : false;
-    journal.manifest_raw = root.find("manifest_raw") ? root.find("manifest_raw")->as_string() : "";
-    journal.manifest_signature = root.find("manifest_signature")
-                                     ? root.find("manifest_signature")->as_string()
-                                     : "";
-    journal.manifest_key_id =
-        root.find("manifest_key_id") ? root.find("manifest_key_id")->as_string() : "";
-    journal.state = root.find("state") ? root.find("state")->as_string("prepared") : "prepared";
-
-    if (const json::Value *from_build = root.find("from_build"))
-        journal.from_build = static_cast<int>(from_build->as_u64(0));
-    if (const json::Value *to_build = root.find("to_build"))
-        journal.to_build = static_cast<int>(to_build->as_u64(0));
-
-    if (const json::Value *args = root.find("relaunch_args"); args && args->is_array()) {
-        for (const auto &arg : args->children) {
-            if (!arg.is_string())
-                return make_error(ErrorCode::InvalidJournal, "relaunch_args 必须是字符串数组",
-                                  "journal");
-            journal.relaunch_args.push_back(arg.string);
-        }
-    }
-
-    if (journal.install_mode != "tree" && journal.install_mode != "file")
-        return make_error(ErrorCode::InvalidJournal,
-                          "journal install_mode 必须是 tree 或 file", "journal");
-    if (journal.install_mode == "file" && journal.payload_file.empty())
-        return make_error(ErrorCode::InvalidJournal,
-                          "单文件 journal 缺少 payload_file", "journal");
-    if (journal.install_root.empty() || journal.staging_root.empty() ||
-        journal.to_version.empty() || journal.artifact_sha256.empty()) {
-        return make_error(ErrorCode::InvalidJournal,
-                          "journal 缺少 install_root/staging_root/to_version/artifact_sha256",
-                          "journal");
-    }
+    journal.product = string_member(root, "product");
+    journal.update_id = string_member(root, "update_id");
+    journal.from_version = string_member(root, "from_version");
+    journal.to_version = string_member(root, "to_version");
+    journal.artifact_sha256 = string_member(root, "artifact_sha256");
+    journal.archive_sha256 = string_member(root, "archive_sha256");
+    journal.install_mode = string_member(root, "install_mode").empty()
+                               ? "tree" : string_member(root, "install_mode");
+    journal.payload_file = string_member(root, "payload_file");
+    journal.manifest_raw = string_member(root, "manifest_raw");
+    journal.manifest_signature = string_member(root, "manifest_signature");
+    journal.manifest_key_id = string_member(root, "manifest_key_id");
+    journal.state = string_member(root, "state").empty() ? "prepared" : string_member(root, "state");
+    journal.health_nonce = string_member(root, "health_nonce");
+    journal.child_start_id = string_member(root, "child_start_id");
+    if (const auto *v = root.find("from_build")) journal.from_build = static_cast<int>(v->as_u64(0));
+    if (const auto *v = root.find("to_build")) journal.to_build = static_cast<int>(v->as_u64(0));
+    if (const auto *v = root.find("artifact_size")) journal.artifact_size = v->as_u64(0);
+    if (const auto *v = root.find("archive_size")) journal.archive_size = v->as_u64(0);
+    if (const auto *v = root.find("archive_expanded_size"))
+        journal.archive_expanded_size = v->as_u64(0);
+    if (const auto *v = root.find("revision")) journal.revision = v->as_u64(0);
+    if (const auto *v = root.find("child_pid")) journal.child_pid = v->as_u64(0);
+    if (const auto *v = root.find("health_passed")) journal.health_passed = v->as_bool(false);
+    if (const auto *v = root.find("recovery_count"))
+        journal.recovery_count = static_cast<std::uint32_t>(v->as_u64(0));
+    auto valid = validate_journal_identity(journal);
+    if (!valid)
+        return valid.error();
     return journal;
 }
 
@@ -97,9 +218,7 @@ std::string serialize_journal(const Journal &journal)
     json::Value root = json::Value::make_object();
     root.set("schema", json::Value::make_number(journal.schema));
     root.set("product", json::Value::make_string(journal.product));
-    root.set("install_root", path_value(journal.install_root));
-    root.set("staging_root", path_value(journal.staging_root));
-    root.set("backup_root", path_value(journal.backup_root));
+    root.set("update_id", json::Value::make_string(journal.update_id));
     root.set("from_version", json::Value::make_string(journal.from_version));
     root.set("from_build", json::Value::make_number(journal.from_build));
     root.set("to_version", json::Value::make_string(journal.to_version));
@@ -108,37 +227,35 @@ std::string serialize_journal(const Journal &journal)
     root.set("artifact_size", json::Value::make_number(static_cast<double>(journal.artifact_size)));
     root.set("archive_sha256", json::Value::make_string(journal.archive_sha256));
     root.set("archive_size", json::Value::make_number(static_cast<double>(journal.archive_size)));
+    if (journal.archive_expanded_size)
+        root.set("archive_expanded_size",
+                 json::Value::make_number(static_cast<double>(*journal.archive_expanded_size)));
     root.set("install_mode", json::Value::make_string(journal.install_mode));
     root.set("payload_file", json::Value::make_string(journal.payload_file));
-    root.set("relaunch_exe", json::Value::make_string(journal.relaunch_exe));
-    root.set("health_file", json::Value::make_string(journal.health_file));
-    root.set("require_platform_signature",
-             json::Value::make_bool(journal.require_platform_signature));
-    root.set("require_notarization", json::Value::make_bool(journal.require_notarization));
-    root.set("require_signing_identity",
-             json::Value::make_bool(journal.require_signing_identity));
     root.set("manifest_raw", json::Value::make_string(journal.manifest_raw));
     root.set("manifest_signature", json::Value::make_string(journal.manifest_signature));
     root.set("manifest_key_id", json::Value::make_string(journal.manifest_key_id));
     root.set("state", json::Value::make_string(journal.state));
-
-    json::Value args = json::Value::make_array();
-    for (const auto &arg : journal.relaunch_args)
-        args.children.push_back(json::Value::make_string(arg));
-    root.set("relaunch_args", std::move(args));
-
+    root.set("revision", json::Value::make_number(static_cast<double>(journal.revision)));
+    root.set("health_nonce", json::Value::make_string(journal.health_nonce));
+    root.set("child_pid", json::Value::make_number(static_cast<double>(journal.child_pid)));
+    root.set("child_start_id", json::Value::make_string(journal.child_start_id));
+    root.set("health_passed", json::Value::make_bool(journal.health_passed));
+    root.set("recovery_count", json::Value::make_number(journal.recovery_count));
     return json::dump(root);
 }
 
 Result<void> write_journal(const Journal &journal, const std::filesystem::path &path)
 {
+    auto valid = validate_journal_identity(journal);
+    if (!valid)
+        return valid.error();
     std::error_code ec;
     if (!path.parent_path().empty())
         std::filesystem::create_directories(path.parent_path(), ec);
     if (ec)
-        return make_error(ErrorCode::PermissionDenied,
-                          "创建 journal 目录失败：" + ec.message(), "journal", false, ec.value());
-
+        return make_error(ErrorCode::PermissionDenied, "创建 journal 目录失败：" + ec.message(),
+                          "journal", false, ec.value());
     const std::filesystem::path temp = path.string() + ".tmp";
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
@@ -147,17 +264,21 @@ Result<void> write_journal(const Journal &journal, const std::filesystem::path &
                               "journal");
         const std::string text = serialize_journal(journal);
         output.write(text.data(), static_cast<std::streamsize>(text.size()));
+        output.flush();
         if (!output)
-            return make_error(ErrorCode::Internal, "写入 journal 失败：" + temp.string(),
-                              "journal");
+            return make_error(ErrorCode::Internal, "写入 journal 失败", "journal");
     }
-
-    std::filesystem::remove(path, ec);
-    ec.clear();
-    std::filesystem::rename(temp, path, ec);
-    if (ec)
-        return make_error(ErrorCode::Internal, "替换 journal 失败：" + ec.message(), "journal",
-                          false, ec.value());
+    auto flushed = flush_path(temp);
+    if (!flushed)
+        return flushed.error();
+    if (auto failed = detail::fail_point("journal_flush"); !failed)
+        return failed.error();
+    detail::crash_point("journal_flush");
+    auto replaced = replace_file(temp, path);
+    if (!replaced) {
+        std::filesystem::remove(temp, ec);
+        return replaced.error();
+    }
     return {};
 }
 

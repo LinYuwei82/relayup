@@ -1,0 +1,410 @@
+#include "transaction.h"
+
+#include "fault.h"
+#include "relayup/process.h"
+#include "relayup/sha256.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace relayup {
+namespace {
+
+Result<void> rename_same_volume(const std::filesystem::path &from,
+                                const std::filesystem::path &to)
+{
+    if (auto failed = detail::fail_point("rename"); !failed)
+        return failed.error();
+    detail::crash_point("rename");
+#ifdef _WIN32
+    if (!MoveFileExW(from.wstring().c_str(), to.wstring().c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const DWORD error = GetLastError();
+        return make_error(ErrorCode::FileLocked,
+                          "同卷 rename 失败：" + from.string() + " -> " + to.string(), "rename",
+                          true, static_cast<int>(error));
+    }
+#else
+    // 对已校验的父目录使用句柄相对 rename，避免检查后路径被替换成符号链接。
+    const int from_parent = ::open(from.parent_path().c_str(),
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (from_parent < 0)
+        return make_error(ErrorCode::PermissionDenied, "无法安全打开 rename 源目录", "rename",
+                          false, errno);
+    const int to_parent = ::open(to.parent_path().c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (to_parent < 0) {
+        const int error = errno;
+        ::close(from_parent);
+        return make_error(ErrorCode::PermissionDenied, "无法安全打开 rename 目标目录", "rename",
+                          false, error);
+    }
+    const int result = ::renameat(from_parent, from.filename().c_str(), to_parent,
+                                  to.filename().c_str());
+    const int error = result == 0 ? 0 : errno;
+    if (result == 0) {
+        (void)::fsync(from_parent);
+        (void)::fsync(to_parent);
+    }
+    ::close(from_parent);
+    ::close(to_parent);
+    if (result != 0)
+        return make_error(ErrorCode::FileLocked,
+                          "同卷 rename 失败：" + from.string() + " -> " + to.string(), "rename",
+                          true, error);
+#endif
+    return {};
+}
+
+Result<void> flush_file(const std::filesystem::path &path)
+{
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path.string(), "materialize");
+    const BOOL ok = FlushFileBuffers(file);
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (!ok)
+        return make_error(ErrorCode::Internal, "物化文件 flush 失败", "materialize", false,
+                          static_cast<int>(error));
+#else
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0)
+        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path.string(), "materialize",
+                          false, errno);
+    const int result = ::fsync(fd);
+    const int error = result == 0 ? 0 : errno;
+    ::close(fd);
+    if (result != 0)
+        return make_error(ErrorCode::Internal, "物化文件 fsync 失败", "materialize", false, error);
+#endif
+    return {};
+}
+
+Result<void> flush_tree(const std::filesystem::path &root)
+{
+#ifndef _WIN32
+    std::error_code ec;
+    const int fd = ::open(root.c_str(), O_RDONLY
+#ifdef O_DIRECTORY
+                                         | O_DIRECTORY
+#endif
+    );
+    if (fd >= 0) {
+        (void)::fsync(fd);
+        ::close(fd);
+    }
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_directory(ec)) {
+            const int dir = ::open(it->path().c_str(), O_RDONLY
+#ifdef O_DIRECTORY
+                                                         | O_DIRECTORY
+#endif
+            );
+            if (dir >= 0) {
+                (void)::fsync(dir);
+                ::close(dir);
+            }
+        }
+    }
+#else
+    (void)root;
+#endif
+    return {};
+}
+
+Result<std::filesystem::path> source_payload(const detail::InstallTransaction &transaction)
+{
+    if (!transaction.policy.payload_path.empty())
+        return transaction.policy.payload_path;
+    if (transaction.policy.staging_root.empty())
+        return make_error(ErrorCode::NotFound, "可信策略缺少 payload 路径", "materialize");
+    if (transaction.journal.install_mode == "file")
+        return transaction.policy.staging_root / transaction.journal.payload_file;
+    return transaction.policy.staging_root / "payload";
+}
+
+Result<std::string> digest_path(const std::filesystem::path &path, bool file)
+{
+    return file ? sha256_file(path) : sha256_tree(path);
+}
+
+Result<void> copy_payload(const detail::InstallTransaction &transaction,
+                          const std::filesystem::path &source)
+{
+    std::error_code ec;
+    const bool file = transaction.journal.install_mode == "file";
+    if (file) {
+        if (!std::filesystem::is_regular_file(source, ec) ||
+            std::filesystem::is_symlink(source, ec))
+            return make_error(ErrorCode::NotFound, "单文件 payload 不是普通文件", "materialize");
+        std::filesystem::copy_file(source, transaction.new_path,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return make_error(ErrorCode::Internal, "复制 payload 失败：" + ec.message(),
+                              "materialize", false, ec.value());
+#ifndef _WIN32
+        (void)::chmod(transaction.new_path.c_str(), 0755);
+#endif
+        return flush_file(transaction.new_path);
+    }
+
+    if (!std::filesystem::is_directory(source, ec) || std::filesystem::is_symlink(source, ec))
+        return make_error(ErrorCode::NotFound, "目录 payload 不存在或包含链接", "materialize");
+    std::filesystem::create_directories(transaction.new_path, ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied, "创建事务 new 目录失败", "materialize");
+    std::uint64_t files = 0;
+    std::uint64_t bytes = 0;
+    for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_symlink(ec))
+            return make_error(ErrorCode::PermissionDenied, "payload 含符号链接：" + it->path().string(),
+                              "materialize");
+        const auto relative = std::filesystem::relative(it->path(), source, ec);
+        if (ec)
+            return make_error(ErrorCode::Internal, "计算 payload 相对路径失败", "materialize");
+        const auto target = transaction.new_path / relative;
+        if (it->is_directory(ec)) {
+            std::filesystem::create_directories(target, ec);
+            if (ec)
+                return make_error(ErrorCode::PermissionDenied, "创建 payload 子目录失败",
+                                  "materialize", false, ec.value());
+            continue;
+        }
+        if (!it->is_regular_file(ec))
+            return make_error(ErrorCode::InvalidJournal, "payload 含特殊文件", "materialize");
+        if (++files > transaction.policy.max_payload_files)
+            return make_error(ErrorCode::InvalidJournal, "payload 文件数超过可信上限", "materialize");
+        const auto size = static_cast<std::uint64_t>(it->file_size(ec));
+        if (ec || size > transaction.policy.max_payload_bytes - bytes)
+            return make_error(ErrorCode::DiskFull, "payload 字节数超过可信上限", "materialize");
+        bytes += size;
+        std::filesystem::create_directories(target.parent_path(), ec);
+        std::filesystem::copy_file(it->path(), target,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return make_error(ErrorCode::Internal, "流式物化文件失败：" + ec.message(),
+                              "materialize", false, ec.value());
+        auto flushed = flush_file(target);
+        if (!flushed)
+            return flushed.error();
+        detail::crash_point("copy");
+    }
+    if (ec)
+        return make_error(ErrorCode::Internal, "遍历 payload 失败：" + ec.message(), "materialize");
+    return flush_tree(transaction.new_path);
+}
+
+bool entity_exists(const std::filesystem::path &path)
+{
+    std::error_code ec;
+    return std::filesystem::exists(path, ec) && !ec;
+}
+
+void remove_entity(const std::filesystem::path &path)
+{
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+}
+
+Result<void> rollback_tree(detail::InstallTransaction &transaction)
+{
+    const auto &install = transaction.policy.install_root;
+    // 旧目录尚未备份、new 仍在事务内，说明换入尚未开始；当前 install 就是旧版。
+    if (!entity_exists(transaction.old_path) && entity_exists(transaction.new_path))
+        return {};
+    if (entity_exists(install)) {
+        if (entity_exists(transaction.rejected_path))
+            remove_entity(transaction.rejected_path);
+        auto rejected = rename_same_volume(install, transaction.rejected_path);
+        if (!rejected)
+            return rejected.error();
+    }
+    if (entity_exists(transaction.old_path) && !entity_exists(install)) {
+        auto restored = rename_same_volume(transaction.old_path, install);
+        if (!restored)
+            return restored.error();
+    }
+    return {};
+}
+
+Result<void> rollback_file(detail::InstallTransaction &transaction)
+{
+    const auto target = transaction.policy.install_root / transaction.policy.relaunch_exe;
+    if (!entity_exists(transaction.old_path) && entity_exists(transaction.new_path))
+        return {};
+    if (entity_exists(target)) {
+        if (entity_exists(transaction.rejected_path))
+            remove_entity(transaction.rejected_path);
+        auto rejected = rename_same_volume(target, transaction.rejected_path);
+        if (!rejected)
+            return rejected.error();
+    }
+    if (entity_exists(transaction.old_path) && !entity_exists(target)) {
+        auto restored = rename_same_volume(transaction.old_path, target);
+        if (!restored)
+            return restored.error();
+    }
+    return {};
+}
+
+} // namespace
+
+namespace detail {
+
+Result<void> materialize_transaction(InstallTransaction &transaction)
+{
+    if (transaction.journal.state != "prepared" && transaction.journal.state != "materializing")
+        return {};
+    auto source = source_payload(transaction);
+    if (!source)
+        return source.error();
+    auto saved = save_transaction(transaction, "materializing");
+    if (!saved)
+        return saved.error();
+    remove_entity(transaction.new_path);
+    if (auto failed = fail_point("copy"); !failed)
+        return failed.error();
+    crash_point("copy");
+    auto copied = copy_payload(transaction, source.value());
+    if (!copied)
+        return copied.error();
+    auto digest = digest_path(transaction.new_path, transaction.journal.install_mode == "file");
+    if (!digest)
+        return digest.error();
+    if (digest.value() != transaction.journal.artifact_sha256)
+        return make_error(ErrorCode::HashMismatch, "安装卷内 payload 副本哈希不匹配", "materialize");
+    return save_transaction(transaction, "ready");
+}
+
+Result<void> swap_transaction(InstallTransaction &transaction)
+{
+    if (transaction.journal.state == "ready") {
+        auto saved = save_transaction(transaction, "applying");
+        if (!saved)
+            return saved.error();
+    }
+    if (transaction.journal.state != "applying")
+        return {};
+    auto links = reject_symlinks(transaction.policy.install_root,
+                                 std::filesystem::path(transaction.policy.relaunch_exe));
+    if (!links)
+        return links.error();
+
+    if (transaction.journal.install_mode == "tree") {
+        const auto &install = transaction.policy.install_root;
+        if (entity_exists(transaction.new_path)) {
+            if (entity_exists(install)) {
+                if (!entity_exists(transaction.old_path)) {
+                    auto backed = rename_same_volume(install, transaction.old_path);
+                    if (!backed)
+                        return backed.error();
+                } else {
+                    if (entity_exists(transaction.rejected_path))
+                        remove_entity(transaction.rejected_path);
+                    auto rejected = rename_same_volume(install, transaction.rejected_path);
+                    if (!rejected)
+                        return rejected.error();
+                }
+            }
+            auto installed = rename_same_volume(transaction.new_path, install);
+            if (!installed)
+                return installed.error();
+        } else if (!entity_exists(install)) {
+            return make_error(ErrorCode::Internal, "事务实体不完整：install/new 均不存在", "recover");
+        }
+    } else {
+        const auto target = transaction.policy.install_root / transaction.policy.relaunch_exe;
+        std::error_code ec;
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec)
+            return make_error(ErrorCode::PermissionDenied, "创建单文件安装目录失败", "apply");
+        if (entity_exists(transaction.new_path)) {
+            if (entity_exists(target)) {
+                if (!entity_exists(transaction.old_path)) {
+                    auto backed = rename_same_volume(target, transaction.old_path);
+                    if (!backed)
+                        return backed.error();
+                } else {
+                    if (entity_exists(transaction.rejected_path))
+                        remove_entity(transaction.rejected_path);
+                    auto rejected = rename_same_volume(target, transaction.rejected_path);
+                    if (!rejected)
+                        return rejected.error();
+                }
+            }
+            auto installed = rename_same_volume(transaction.new_path, target);
+            if (!installed)
+                return installed.error();
+        } else if (!entity_exists(target)) {
+            return make_error(ErrorCode::Internal, "单文件事务实体不完整", "recover");
+        }
+    }
+    return save_transaction(transaction, "applied");
+}
+
+bool transaction_child_alive(const InstallTransaction &transaction)
+{
+    return process_matches(transaction.journal.child_pid, transaction.journal.child_start_id);
+}
+
+Result<void> rollback_transaction(InstallTransaction &transaction)
+{
+    if (transaction.journal.state == "rolled_back")
+        return {};
+    if (transaction.journal.state != "rollback_pending") {
+        auto saved = save_transaction(transaction, "rollback_pending");
+        if (!saved)
+            return saved.error();
+    }
+    if (transaction_child_alive(transaction))
+        return make_error(ErrorCode::FileLocked,
+                          "新程序仍存活；保持 rollback_pending，等待协作退出后恢复", "rollback",
+                          true);
+    auto restored = transaction.journal.install_mode == "file" ? rollback_file(transaction)
+                                                               : rollback_tree(transaction);
+    if (!restored)
+        return restored.error();
+    return save_transaction(transaction, "rolled_back");
+}
+
+Result<void> commit_transaction(InstallTransaction &transaction)
+{
+    if (transaction.journal.state != "committed") {
+        auto saved = save_transaction(transaction, "committed");
+        if (!saved)
+            return saved.error();
+    }
+    if (transaction.policy.keep_backups == 0)
+        remove_entity(transaction.old_path);
+    remove_entity(transaction.rejected_path);
+    return {};
+}
+
+std::filesystem::path transaction_executable(const InstallTransaction &transaction)
+{
+    return transaction.policy.install_root / transaction.policy.relaunch_exe;
+}
+
+std::filesystem::path transaction_backup_executable(const InstallTransaction &transaction)
+{
+    if (transaction.journal.install_mode == "file")
+        return transaction.old_path;
+    return transaction.old_path / transaction.policy.relaunch_exe;
+}
+
+} // namespace detail
+
+} // namespace relayup

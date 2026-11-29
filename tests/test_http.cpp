@@ -65,7 +65,8 @@ void test_http_provider()
             R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
             R"("url":"pkg.zip","size":)" + std::to_string(archive_size) +
             R"(,"sha256":")" + archive_hash.value() +
-            R"(","signature":"test-signature","archive":true}})";
+            R"(","signature":"test-signature","archive":true,"expanded_size":)" +
+            std::to_string(archived.size()) + "}}";
 
         auto fake = std::make_unique<FakeHttpTransport>();
         fake->resources[manifest_url] =

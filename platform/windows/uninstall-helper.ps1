@@ -5,14 +5,20 @@
 [CmdletBinding()]
 param(
   [string]$Destination = (Join-Path $env:ProgramFiles "relayup"),
+  [string]$TaskName = "relayup-recover-pending",
   [switch]$KeepConfig
 )
 
 $ErrorActionPreference = "Stop"
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"
+$bootTarget = Join-Path $Destination "relayup_boot.exe"
 $configTarget = Join-Path $Destination "relayup-helper.json"
 
+Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $bootTarget) {
+  Remove-Item -LiteralPath $bootTarget -Force
+}
 if (Test-Path -LiteralPath $helperTarget) {
   Remove-Item -LiteralPath $helperTarget -Force
 }

@@ -9,8 +9,51 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    name: corresponding source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Resolve version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Package and independently build source
+        run: |
+          set -euo pipefail
+          name="relayup-${VERSION}-source"
+          archive="dist/${name}.tar.gz"
+          extracted="$RUNNER_TEMP/relayup-source-check"
+          mkdir -p dist "$extracted"
+          git archive --format=tar.gz --prefix="${name}/" -o "$archive" "$GITHUB_SHA"
+          (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS-source.txt)
+          tar -xzf "$archive" -C "$extracted"
+          source="$extracted/$name"
+          test -f "$source/Cargo.lock"
+          test -f "$source/THIRD_PARTY_NOTICES.md"
+          test -f "$source/third_party/libarchive/COPYING"
+          test -f "$source/third_party/zlib/LICENSE"
+          test -f "$source/third_party/tweetnacl/LICENSE"
+          cmake -S "$source" -B "$extracted/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$extracted/build" --target relayup_core --parallel 4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relayup-source
+          path: dist/*
+          if-no-files-found: error
+
   package-macos:
     name: package (macos)
+    needs: [source]
     runs-on: macos-latest
     env:
       # 未配置证书时跳过签名，产出未签名产物。
@@ -20,6 +63,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: relayup-source
+          path: source-dist
 
       - name: Resolve version and arch
         run: |
@@ -56,7 +104,7 @@ jobs:
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          for bin in relayup_app relayup_demo relayup_sign relayup_delta relayup_integration relayup_helper; do
+          for bin in relayup_app relayup_boot relayup_demo relayup_sign relayup_delta relayup_integration relayup_helper; do
             codesign --force --options runtime --timestamp \
               --sign "$SIGN_IDENTITY" "build-release/$bin"
             codesign --verify --strict --verbose=2 "build-release/$bin"
@@ -68,17 +116,32 @@ jobs:
 
       - name: Package
         run: |
+          set -euo pipefail
           stage="$RUNNER_TEMP/relayup-${VERSION}-macos-${ARCH}"
+          source_archive="relayup-${VERSION}-source.tar.gz"
+          source_hash="$(shasum -a 256 "source-dist/$source_archive")"
+          source_hash="${source_hash%% *}"
           mkdir -p dist "$stage"
-          cp README.md LICENSE "$stage/"
-          cp build-release/relayup_app build-release/relayup_demo \
-             build-release/relayup_sign build-release/relayup_delta \
-             build-release/relayup_integration build-release/relayup_helper "$stage/"
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+          cp build-release/relayup_app build-release/relayup_boot \
+             build-release/relayup_demo build-release/relayup_sign \
+             build-release/relayup_delta build-release/relayup_integration \
+             build-release/relayup_helper "$stage/"
           mkdir -p "$stage/installer-ui" "$stage/macos"
           cp assets/installer/* "$stage/installer-ui/"
           cp platform/macos/com.relayup.helper.plist.in \
              platform/macos/install-helper.sh platform/macos/uninstall-helper.sh \
              "$stage/macos/"
+          cat > "$stage/SOURCE.txt" <<EOF
+          relayup ${VERSION}
+          Commit: ${GITHUB_SHA}
+          License: AGPL-3.0-only
+          Complete corresponding source: ${source_archive}
+          Source SHA-256: ${source_hash}
+          Checksums: SHA256SUMS-source.txt
+          The source archive is published with this release (or the same manual-run artifacts).
+          Source commit: https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}
+          EOF
           tar -C "$RUNNER_TEMP" -czf \
             "dist/relayup-${VERSION}-macos-${ARCH}.tar.gz" \
             "relayup-${VERSION}-macos-${ARCH}"
@@ -129,6 +192,7 @@ jobs:
 
   package-windows:
     name: package (windows)
+    needs: [source]
     # EV 硬件令牌需要自托管 runner：把仓库变量 WINDOWS_RUNNER 设为该 runner 的自定义标签。
     runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
     env:
@@ -138,6 +202,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: relayup-source
+          path: source-dist
 
       - name: Resolve version
         shell: bash
@@ -166,6 +235,7 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
           files: |
             ${{ github.workspace }}\build-release\Release\relayup_app.exe
+            ${{ github.workspace }}\build-release\Release\relayup_boot.exe
             ${{ github.workspace }}\build-release\Release\relayup_demo.exe
             ${{ github.workspace }}\build-release\Release\relayup_sign.exe
             ${{ github.workspace }}\build-release\Release\relayup_delta.exe
@@ -184,7 +254,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
+          $files = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           foreach ($file in $files) {
             & $signtool.FullName sign /sha1 $env:THUMBPRINT /fd SHA256 `
@@ -204,7 +274,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
+          $files = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           foreach ($file in $files) {
             & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD `
@@ -219,7 +289,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
+          $files = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           foreach ($file in $files) {
             & $signtool.FullName verify /pa /v $file
@@ -233,16 +303,30 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item README.md, LICENSE -Destination dist/
-          $files = "relayup_app", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
+          $stage = Join-Path $env:RUNNER_TEMP "relayup-$env:VERSION-windows-x64"
+          $sourceArchive = "relayup-$env:VERSION-source.tar.gz"
+          $sourceHash = (Get-FileHash (Join-Path "source-dist" $sourceArchive) -Algorithm SHA256).Hash.ToLower()
+          New-Item -ItemType Directory -Force dist, $stage | Out-Null
+          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
+          $files = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
-          New-Item -ItemType Directory -Force installer-ui, windows | Out-Null
-          Copy-Item assets\installer\* -Destination installer-ui\ -Force
+          Copy-Item $files -Destination $stage
+          $installerUi = New-Item -ItemType Directory -Force (Join-Path $stage "installer-ui")
+          $windows = New-Item -ItemType Directory -Force (Join-Path $stage "windows")
+          Copy-Item assets\installer\* -Destination $installerUi -Force
           Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1 `
-            -Destination windows\ -Force
-          $items = @($files) + @("installer-ui", "windows")
-          Compress-Archive -Path $items `
+            -Destination $windows -Force
+          @"
+          relayup $env:VERSION
+          Commit: $env:GITHUB_SHA
+          License: AGPL-3.0-only
+          Complete corresponding source: $sourceArchive
+          Source SHA-256: $sourceHash
+          Checksums: SHA256SUMS-source.txt
+          The source archive is published with this release (or the same manual-run artifacts).
+          Source commit: https://github.com/$env:GITHUB_REPOSITORY/commit/$env:GITHUB_SHA
+          "@ | Set-Content -Encoding ascii (Join-Path $stage "SOURCE.txt")
+          Compress-Archive -Path (Join-Path $stage "*") `
             -DestinationPath "dist\relayup-$env:VERSION-windows-x64.zip" -Force
           Get-FileHash "dist\relayup-$env:VERSION-windows-x64.zip" -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
@@ -254,10 +338,78 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  package-linux:
+    name: package (linux)
+    needs: [source]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: relayup-source
+          path: source-dist
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Resolve version and arch
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-release --parallel 4
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/relayup-${VERSION}-linux-${ARCH}"
+          source_archive="relayup-${VERSION}-source.tar.gz"
+          source_hash="$(sha256sum "source-dist/$source_archive")"
+          source_hash="${source_hash%% *}"
+          mkdir -p dist "$stage"
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+          cp build-release/relayup_app build-release/relayup_boot \
+             build-release/relayup_demo build-release/relayup_sign \
+             build-release/relayup_delta build-release/relayup_integration \
+             build-release/relayup_helper "$stage/"
+          mkdir -p "$stage/installer-ui" "$stage/linux"
+          cp assets/installer/* "$stage/installer-ui/"
+          cp platform/linux/install-helper.sh platform/linux/uninstall-helper.sh \
+             platform/linux/relayup-helper.service "$stage/linux/"
+          cat > "$stage/SOURCE.txt" <<EOF
+          relayup ${VERSION}
+          Commit: ${GITHUB_SHA}
+          License: AGPL-3.0-only
+          Complete corresponding source: ${source_archive}
+          Source SHA-256: ${source_hash}
+          Checksums: SHA256SUMS-source.txt
+          The source archive is published with this release (or the same manual-run artifacts).
+          Source commit: https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}
+          EOF
+          tar -C "$RUNNER_TEMP" -czf \
+            "dist/relayup-${VERSION}-linux-${ARCH}.tar.gz" \
+            "relayup-${VERSION}-linux-${ARCH}"
+          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS-linux.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relayup-linux
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: publish (tag only)
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [package-macos, package-windows]
+    needs: [source, package-macos, package-windows, package-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

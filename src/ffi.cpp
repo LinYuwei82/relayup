@@ -1,5 +1,6 @@
 #include "relayup/ffi.h"
 
+#include "relayup/health.h"
 #include "relayup/http.h"
 #include "relayup/provider.h"
 #include "relayup/update_manager.h"
@@ -154,7 +155,7 @@ relayup_manager *create_manager(const relayup_options *options,
         return nullptr;
     }
     if (options->abi_version != RELAYUP_ABI_VERSION ||
-        options->struct_size < offsetof(relayup_options, bootstrap_exe)) {
+        options->struct_size < sizeof(relayup_options)) {
         fail(error, relayup::ErrorCode::Unsupported, "relayup_options ABI 版本不匹配", "ffi");
         return nullptr;
     }
@@ -182,20 +183,21 @@ relayup_manager *create_manager(const relayup_options *options,
             cpp.state_file = path_from_utf8(options->state_file);
         cpp.install_root = path_from_utf8(options->install_root);
         cpp.updater_exe = path_from_utf8(options->updater_exe);
-        // bootstrap_exe 是追加字段：只有调用方结构体确实包含它时才读取。
-        if (options->struct_size >=
-            offsetof(relayup_options, bootstrap_exe) + sizeof(options->bootstrap_exe)) {
-            if (options->bootstrap_exe && options->bootstrap_exe[0] != '\0')
-                cpp.bootstrap_exe = path_from_utf8(options->bootstrap_exe);
-        }
+        if (options->bootstrap_exe && options->bootstrap_exe[0] != '\0')
+            cpp.bootstrap_exe = path_from_utf8(options->bootstrap_exe);
         cpp.relaunch_exe = copy_string(options->relaunch_exe);
         if (options->relaunch_args && options->relaunch_args_len > 0) {
             cpp.relaunch_args.reserve(options->relaunch_args_len);
             for (std::size_t i = 0; i < options->relaunch_args_len; ++i)
                 cpp.relaunch_args.push_back(copy_string(options->relaunch_args[i]));
         }
-        if (options->health_file && options->health_file[0] != '\0')
-            cpp.health_file = options->health_file;
+        cpp.health_timeout = std::chrono::milliseconds(
+            options->health_timeout_ms > 0 ? options->health_timeout_ms : 30000);
+        cpp.keep_backups = options->keep_backups;
+        if (options->max_payload_bytes > 0)
+            cpp.max_payload_bytes = options->max_payload_bytes;
+        if (options->max_payload_files > 0)
+            cpp.max_payload_files = options->max_payload_files;
         if (options->updater_manifest && options->updater_manifest[0] != '\0')
             cpp.updater_manifest = path_from_utf8(options->updater_manifest);
         cpp.updater_version = copy_string(options->updater_version);
@@ -285,14 +287,23 @@ relayup_manager *relayup_manager_create(const relayup_options *options,
                                         const relayup_provider_options *provider,
                                         const char *public_key_base64, relayup_error *error)
 {
-    if (!public_key_base64 || public_key_base64[0] == '\0') {
-        if (error)
-            *error = {};
-        fail(error, relayup::ErrorCode::InvalidManifest,
-             "public_key 不能为空：必须提供内置 Ed25519 公钥", "ffi");
+    if (error)
+        *error = {};
+    try {
+        if (!public_key_base64 || public_key_base64[0] == '\0') {
+            fail(error, relayup::ErrorCode::InvalidManifest,
+                 "public_key 不能为空：必须提供内置 Ed25519 公钥", "ffi");
+            return nullptr;
+        }
+        return create_manager(options, provider, {std::string(public_key_base64)}, error);
+    } catch (const std::exception &ex) {
+        fail(error, relayup::ErrorCode::Internal,
+             std::string("复制公钥失败：") + ex.what(), "ffi");
+        return nullptr;
+    } catch (...) {
+        fail(error, relayup::ErrorCode::Internal, "复制公钥失败：未知异常", "ffi");
         return nullptr;
     }
-    return create_manager(options, provider, {std::string(public_key_base64)}, error);
 }
 
 relayup_manager *relayup_manager_create_with_keys(const relayup_options *options,
@@ -300,21 +311,30 @@ relayup_manager *relayup_manager_create_with_keys(const relayup_options *options
                                                   const char *const *public_keys,
                                                   size_t public_keys_len, relayup_error *error)
 {
-    if (!public_keys || public_keys_len == 0) {
-        if (error)
-            *error = {};
-        fail(error, relayup::ErrorCode::InvalidManifest,
-             "public_keys 不能为空：至少提供一把可信 Ed25519 公钥", "ffi");
+    if (error)
+        *error = {};
+    try {
+        if (!public_keys || public_keys_len == 0) {
+            fail(error, relayup::ErrorCode::InvalidManifest,
+                 "public_keys 不能为空：至少提供一把可信 Ed25519 公钥", "ffi");
+            return nullptr;
+        }
+        std::vector<std::string> keys;
+        keys.reserve(public_keys_len);
+        for (size_t i = 0; i < public_keys_len; ++i) {
+            if (!public_keys[i])
+                continue;
+            keys.emplace_back(public_keys[i]);
+        }
+        return create_manager(options, provider, keys, error);
+    } catch (const std::exception &ex) {
+        fail(error, relayup::ErrorCode::Internal,
+             std::string("复制公钥列表失败：") + ex.what(), "ffi");
+        return nullptr;
+    } catch (...) {
+        fail(error, relayup::ErrorCode::Internal, "复制公钥列表失败：未知异常", "ffi");
         return nullptr;
     }
-    std::vector<std::string> keys;
-    keys.reserve(public_keys_len);
-    for (size_t i = 0; i < public_keys_len; ++i) {
-        if (!public_keys[i])
-            continue;
-        keys.emplace_back(public_keys[i]);
-    }
-    return create_manager(options, provider, keys, error);
 }
 
 void relayup_manager_destroy(relayup_manager *manager)
@@ -511,7 +531,40 @@ const char *relayup_manager_journal_path(const relayup_manager *manager)
 
 const char *relayup_version(void)
 {
-    return "0.1.0";
+    return "0.2.0";
+}
+
+std::int32_t relayup_report_update_ready(std::int32_t build, relayup_error *error)
+{
+    if (error)
+        *error = {};
+    try {
+        auto reported = relayup::report_update_ready(build);
+        return reported ? RELAYUP_ERROR_NONE : fail(error, reported.error());
+    } catch (const std::exception &ex) {
+        return fail(error, relayup::ErrorCode::Internal,
+                    std::string("report_update_ready 异常：") + ex.what(), "ffi");
+    } catch (...) {
+        return fail(error, relayup::ErrorCode::Internal,
+                    "report_update_ready 异常：未知异常", "ffi");
+    }
+}
+
+std::int32_t relayup_report_update_failure(std::int32_t build, const char *reason,
+                                           relayup_error *error)
+{
+    if (error)
+        *error = {};
+    try {
+        auto reported = relayup::report_update_failure(build, copy_string(reason));
+        return reported ? RELAYUP_ERROR_NONE : fail(error, reported.error());
+    } catch (const std::exception &ex) {
+        return fail(error, relayup::ErrorCode::Internal,
+                    std::string("report_update_failure 异常：") + ex.what(), "ffi");
+    } catch (...) {
+        return fail(error, relayup::ErrorCode::Internal,
+                    "report_update_failure 异常：未知异常", "ffi");
+    }
 }
 
 void relayup_check_result_free(relayup_check_result *result)

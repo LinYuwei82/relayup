@@ -25,12 +25,5 @@ enum class InstallPrivilege {
 // 仅对已存在的安装目录有意义；不存在的目录无法探测权限。
 InstallPrivilege classify_install_privilege(const std::filesystem::path &install_root);
 
-// XPC/特权助手侧的请求边界校验（更新器 --xpc-helper 模式使用）：
-// - install_root 必须与助手预配置的安装根一致；
-// - relaunch_exe 必须位于 install_root 内，相对路径不得包含 ".."；
-// - health_file 为绝对路径时同样必须位于 install_root 内。
-// journal 的签名绑定由 apply_journal 单独复核。
-Result<void> validate_helper_request(const Journal &journal,
-                                     const std::filesystem::path &expected_install_root);
 
 } // namespace relayup

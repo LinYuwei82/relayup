@@ -51,7 +51,6 @@ void test_manager_state_machine()
     options.install_root = install;
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
-    options.health_file = "update-health";
 
     auto verifier = std::make_shared<TestSignatureVerifier>();
     relayup::UpdateManager manager(options,
@@ -111,6 +110,116 @@ void test_manager_state_machine()
     CHECK(!relayup::is_sha256_hex(std::string(63, 'a')));
     CHECK(!relayup::is_sha256_hex(std::string(64, 'A')));
 
+    remove_tree(root);
+}
+
+void test_manager_handoff_policy()
+{
+    const auto root = make_temp("manager-handoff-policy");
+    const auto feed = root / "feed";
+    const auto payload = feed / "payload";
+    const auto install = root / "install";
+    write_text(payload / "new.txt", "new");
+    write_text(install / "old.txt", "old");
+    auto tree_hash = relayup::sha256_tree(payload);
+    CHECK(tree_hash.ok());
+    if (!tree_hash.ok()) {
+        remove_tree(root);
+        return;
+    }
+    const std::string manifest =
+        std::string(R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)") +
+        R"("url":"payload","size":0,"sha256":")" + tree_hash.value() +
+        R"(","signature":"test-signature"}})";
+    write_text(feed / "manifest.json", manifest);
+
+    relayup::UpdateOptions options;
+    options.product = "handoff-test";
+    options.work_root = root / "work";
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+#ifdef RELAYUP_FAKE_WORKER
+    options.bootstrap_exe = RELAYUP_FAKE_WORKER;
+#endif
+    options.relaunch_exe = "app";
+    options.relaunch_args = {"--updated", "two words"};
+    options.health_timeout = std::chrono::milliseconds{12345};
+    options.keep_backups = -1;
+    options.max_payload_bytes = 987654;
+    options.max_payload_files = 4321;
+    options.manifest_public_keys = {"rotation=test-public-key"};
+    options.updater_manifest = root / "updater.json";
+    options.updater_version = "1.0.0";
+    options.updater_build = 7;
+    options.require_platform_signature = true;
+    options.require_notarization = true;
+    options.require_signing_identity = true;
+
+    relayup::UpdateManager manager(options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   std::make_shared<TestSignatureVerifier>());
+    auto checked = manager.check("1.0.0", 1);
+    CHECK(checked.ok());
+    if (!checked.ok()) {
+        remove_tree(root);
+        return;
+    }
+    auto staged = manager.download_and_stage(checked.value().info);
+    CHECK(staged.ok());
+    if (!staged.ok()) {
+        remove_tree(root);
+        return;
+    }
+
+    const auto args_file = root / "handoff-args";
+    set_test_env("RELAYUP_TEST_ARGS_FILE", args_file.string());
+    auto receipt = manager.apply_and_relaunch(staged.value());
+    clear_test_env("RELAYUP_TEST_ARGS_FILE");
+    CHECK(receipt.ok());
+    if (receipt.ok())
+        CHECK(relayup::wait_for_exit(receipt.value().updater_pid,
+                                     std::chrono::seconds{5}).ok());
+    const std::string args = read_text(args_file);
+    auto has_pair = [&](std::string_view flag, const std::string &value) {
+        return args.find(std::string(flag) + "\n" + value + "\n") != std::string::npos;
+    };
+    CHECK(has_pair("--health-timeout-ms", "12345"));
+    CHECK(has_pair("--keep-backups", "-1"));
+    CHECK(has_pair("--max-payload-bytes", "987654"));
+    CHECK(has_pair("--max-payload-files", "4321"));
+    CHECK(has_pair("--relaunch-exe", "app"));
+    CHECK(has_pair("--relaunch-arg", "two words"));
+    CHECK(has_pair("--public-key", "rotation=test-public-key"));
+    CHECK(has_pair("--updater-manifest", options.updater_manifest.string()));
+    CHECK(has_pair("--current-updater-version", "1.0.0"));
+    CHECK(has_pair("--current-updater-build", "7"));
+    CHECK(has_pair("--worker", options.updater_exe.string()));
+    CHECK(args.find("--require-platform-signature\n") != std::string::npos);
+    CHECK(args.find("--require-notarization\n") != std::string::npos);
+    CHECK(args.find("--require-signing-identity\n") != std::string::npos);
+
+    // 缺失的安装根父目录必须在 handoff 前失败，不能先拉起更新器。
+    auto blocked_options = options;
+    blocked_options.work_root = root / "blocked-work";
+    blocked_options.install_root = root / "missing-parent" / "install";
+    relayup::UpdateManager blocked(blocked_options,
+                                   std::make_unique<relayup::FileSystemProvider>(feed),
+                                   std::make_shared<TestSignatureVerifier>());
+    auto blocked_check = blocked.check("1.0.0", 1);
+    CHECK(blocked_check.ok());
+    if (!blocked_check.ok()) {
+        remove_tree(root);
+        return;
+    }
+    auto blocked_stage = blocked.download_and_stage(blocked_check.value().info);
+    CHECK(blocked_stage.ok());
+    if (blocked_stage.ok()) {
+        auto blocked_apply = blocked.apply_and_relaunch(blocked_stage.value());
+        CHECK(!blocked_apply.ok());
+        CHECK(!blocked_apply.ok() &&
+              blocked_apply.error().code == relayup::ErrorCode::PermissionDenied);
+        CHECK(blocked.state() == relayup::UpdateState::Failed);
+    }
     remove_tree(root);
 }
 
@@ -214,7 +323,6 @@ void test_manifest_detached_signature()
     options.install_root = install;
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
-    options.health_file = "health";
 
     auto verifier =
         std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);

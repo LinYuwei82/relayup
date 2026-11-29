@@ -246,6 +246,12 @@ fn advice(code: ErrorCode, retryable: bool) -> &'static str {
 }
 
 fn main() {
+    if std::env::var_os("RELAYUP_HEALTH_ENDPOINT").is_some() {
+        if let Err(error) = relayup::report_update_ready(APP_BUILD) {
+            eprintln!("app_integration: 健康报告失败：{error}");
+            std::process::exit(1);
+        }
+    }
     let config = match AppConfig::from_env() {
         Ok(config) => config,
         Err(message) => {

@@ -1,38 +1,29 @@
 #include "relayup/binary_delta.h"
 
+#include "binary_delta_internal.h"
 #include "relayup/sha256.h"
 
-#include <algorithm>
+#include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
-#include <string>
-#include <string_view>
-#include <unordered_map>
-#include <vector>
+#include <limits>
 
-namespace relayup {
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
-namespace {
+namespace relayup::delta_detail {
 
-constexpr std::string_view kMagic = "RLDP1";
-constexpr std::uint64_t kBlockSize = 4096;
-constexpr std::uint64_t kHashBase = 0x100000001b3ULL;
-constexpr std::size_t kMaxCandidatesPerHash = 8;
-constexpr std::uint8_t kOpCopy = 0x01;
-constexpr std::uint8_t kOpInsert = 0x02;
-
-Result<std::string> read_file(const std::filesystem::path &path, std::string_view stage)
+Error invalid_patch(std::string message)
 {
-    std::ifstream input(path, std::ios::binary);
-    if (!input)
-        return make_error(ErrorCode::NotFound, "无法读取文件：" + path.string(),
-                          std::string(stage));
-    std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    if (input.bad())
-        return make_error(ErrorCode::Internal, "读取文件失败：" + path.string(),
-                          std::string(stage));
-    return data;
+    return make_error(ErrorCode::InvalidPatch, std::move(message), "delta");
+}
+
+Error io_error(std::string message)
+{
+    return make_error(ErrorCode::Internal, std::move(message), "delta");
 }
 
 void append_varint(std::string &out, std::uint64_t value)
@@ -44,380 +35,313 @@ void append_varint(std::string &out, std::uint64_t value)
     out.push_back(static_cast<char>(value));
 }
 
-bool read_varint(std::string_view data, std::size_t &pos, std::uint64_t &value)
+Result<void> write_varint(std::ofstream &output, std::uint64_t value)
 {
-    value = 0;
-    int shift = 0;
-    while (pos < data.size()) {
-        const auto byte = static_cast<std::uint8_t>(data[pos++]);
-        if (shift > 63)
-            return false;
-        value |= static_cast<std::uint64_t>(byte & 0x7f) << shift;
-        if ((byte & 0x80) == 0)
-            return true;
-        shift += 7;
-    }
-    return false;
+    std::string encoded;
+    append_varint(encoded, value);
+    output.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
+    if (!output)
+        return io_error("写入补丁 varint 失败");
+    return {};
 }
 
-std::uint64_t window_hash(std::string_view data, std::size_t pos, std::size_t window)
+Result<std::uint64_t> read_varint(std::ifstream &input)
+{
+    std::uint64_t value = 0;
+    for (unsigned index = 0; index < 10; ++index) {
+        char byte = 0;
+        input.read(&byte, 1);
+        if (input.gcount() != 1)
+            return invalid_patch("补丁 varint 被截断");
+        const auto octet = static_cast<std::uint8_t>(byte);
+        if (index == 9 && octet > 1)
+            return invalid_patch("补丁 varint 整数溢出");
+        value |= static_cast<std::uint64_t>(octet & 0x7f) << (index * 7);
+        if ((octet & 0x80) == 0) {
+            if (index > 0 && octet == 0)
+                return invalid_patch("补丁 varint 不是规范编码");
+            return value;
+        }
+    }
+    return invalid_patch("补丁 varint 超长");
+}
+
+Result<void> read_exact(std::ifstream &input, char *data, std::size_t size,
+                        std::string_view message)
+{
+    if (size == 0)
+        return {};
+    input.read(data, static_cast<std::streamsize>(size));
+    if (input.gcount() != static_cast<std::streamsize>(size))
+        return invalid_patch(std::string(message));
+    return {};
+}
+
+Result<void> read_at(std::ifstream &input, std::uint64_t offset, char *data, std::size_t size)
+{
+    if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max()))
+        return invalid_patch("文件偏移超出平台范围");
+    input.clear();
+    input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!input)
+        return invalid_patch("补丁 copy 随机读取定位失败");
+    return read_exact(input, data, size, "补丁 copy 读取旧文件被截断");
+}
+
+Result<std::uint64_t> file_size(const std::filesystem::path &path, std::ifstream &input)
+{
+    input.seekg(0, std::ios::end);
+    const auto end = input.tellg();
+    if (end < 0)
+        return io_error("无法确定文件大小：" + path.string());
+    input.seekg(0, std::ios::beg);
+    if (!input)
+        return io_error("无法重置文件读取位置：" + path.string());
+    return static_cast<std::uint64_t>(end);
+}
+
+Result<void> prepare_output(const std::filesystem::path &path)
+{
+    std::error_code ec;
+    if (!path.parent_path().empty())
+        std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied, "创建输出目录失败：" + ec.message(),
+                          "delta", false, ec.value());
+    std::filesystem::remove(path.string() + ".tmp", ec);
+    ec.clear();
+    return {};
+}
+
+Result<void> replace_file(const std::filesystem::path &temp,
+                          const std::filesystem::path &destination)
+{
+#ifdef _WIN32
+    if (!MoveFileExW(temp.wstring().c_str(), destination.wstring().c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return io_error("原子替换文件失败，Windows 错误 " + std::to_string(GetLastError()));
+#else
+    if (std::rename(temp.c_str(), destination.c_str()) != 0)
+        return io_error("原子替换文件失败：" + std::string(std::strerror(errno)));
+#endif
+    return {};
+}
+
+Result<std::array<std::uint8_t, 32>> hex_to_digest(std::string_view hex)
+{
+    if (hex.size() != 64)
+        return invalid_patch("结果 SHA-256 长度非法");
+    std::array<std::uint8_t, 32> digest{};
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < digest.size(); ++i) {
+        const int high = nibble(hex[i * 2]);
+        const int low = nibble(hex[i * 2 + 1]);
+        if (high < 0 || low < 0)
+            return invalid_patch("结果 SHA-256 编码非法");
+        digest[i] = static_cast<std::uint8_t>((high << 4) | low);
+    }
+    return digest;
+}
+
+std::string digest_to_hex(const std::array<std::uint8_t, 32> &digest)
+{
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string output(64, '0');
+    for (std::size_t i = 0; i < digest.size(); ++i) {
+        output[i * 2] = hex[digest[i] >> 4];
+        output[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    return output;
+}
+
+std::uint64_t window_hash(const std::uint8_t *data, std::size_t size)
 {
     std::uint64_t hash = 0;
-    for (std::size_t i = 0; i < window; ++i)
-        hash = hash * kHashBase + static_cast<std::uint8_t>(data[pos + i]);
+    for (std::size_t i = 0; i < size; ++i)
+        hash = hash * kHashBase + data[i];
     return hash;
 }
 
-// 写入临时文件后原子替换，避免生成器中断留下半截补丁。
-Result<void> write_file_atomic(const std::filesystem::path &path, std::string_view data)
+} // namespace relayup::delta_detail
+
+namespace relayup {
+namespace {
+
+using namespace delta_detail;
+
+Result<void> emit_chunk(std::ofstream &output, Sha256 &hasher, const char *data,
+                        std::size_t size)
 {
-    std::error_code ec;
-    if (!path.parent_path().empty()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-        if (ec)
-            return make_error(ErrorCode::PermissionDenied,
-                              "创建补丁目录失败：" + ec.message(), "delta", false, ec.value());
-    }
-    const std::filesystem::path temp = path.string() + ".tmp";
-    {
-        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
-        if (!output)
-            return make_error(ErrorCode::PermissionDenied, "无法写入补丁：" + temp.string(),
-                              "delta");
-        output.write(data.data(), static_cast<std::streamsize>(data.size()));
-        if (!output)
-            return make_error(ErrorCode::Internal, "写入补丁失败：" + temp.string(), "delta");
-    }
-    std::filesystem::remove(path, ec);
-    ec.clear();
-    std::filesystem::rename(temp, path, ec);
-    if (ec)
-        return make_error(ErrorCode::Internal, "替换补丁失败：" + ec.message(), "delta", false,
-                          ec.value());
-    return {};
-}
-
-// 索引旧文件中每个对齐窗口的哈希；同一哈希最多保留少量候选，控制内存。
-using BlockIndex = std::unordered_map<std::uint64_t, std::vector<std::size_t>>;
-
-BlockIndex build_block_index(std::string_view old_data, std::size_t window)
-{
-    BlockIndex index;
-    if (window == 0)
-        return index;
-    for (std::size_t offset = 0; offset + window <= old_data.size(); offset += window) {
-        auto &candidates = index[window_hash(old_data, offset, window)];
-        if (candidates.size() < kMaxCandidatesPerHash)
-            candidates.push_back(offset);
-    }
-    return index;
-}
-
-struct BlockMatch {
-    std::size_t offset = 0;
-    std::size_t length = 0;
-};
-
-// 在当前滚动哈希处寻找匹配块；命中后向后扩展，尽量把连续内容合并成一个 copy。
-BlockMatch find_block_match(const BlockIndex &index, std::string_view old_data,
-                            std::string_view new_data, std::size_t pos, std::size_t window,
-                            std::uint64_t rolling)
-{
-    const auto found = index.find(rolling);
-    if (found == index.end())
-        return {};
-
-    for (const std::size_t candidate : found->second) {
-        if (std::memcmp(old_data.data() + candidate, new_data.data() + pos, window) != 0)
-            continue;
-        std::size_t length = window;
-        while (pos + length < new_data.size() &&
-               candidate + length < old_data.size() &&
-               old_data[candidate + length] == new_data[pos + length])
-            ++length;
-        return {candidate, length};
-    }
-    return {};
-}
-
-struct PatchBuilder {
-    std::string_view new_data;
-    std::string body;
-    DeltaPatchStats stats;
-    std::size_t literal_begin = 0;
-};
-
-void flush_literal(PatchBuilder &builder, std::size_t end)
-{
-    if (end <= builder.literal_begin)
-        return;
-    append_varint(builder.body, kOpInsert);
-    append_varint(builder.body, end - builder.literal_begin);
-    builder.body.append(builder.new_data, builder.literal_begin, end - builder.literal_begin);
-    builder.stats.literal_bytes += end - builder.literal_begin;
-    ++builder.stats.op_count;
-    builder.literal_begin = end;
-}
-
-void emit_copy(PatchBuilder &builder, std::size_t offset, std::size_t length)
-{
-    append_varint(builder.body, kOpCopy);
-    append_varint(builder.body, offset);
-    append_varint(builder.body, length);
-    builder.stats.copied_bytes += length;
-    ++builder.stats.op_count;
-}
-
-// 滚动哈希扫描新文件：命中旧文件窗口输出 copy，否则累积为 insert。
-void emit_patch_ops(std::string_view old_data, std::string_view new_data,
-                    const BlockIndex &index, std::size_t window, PatchBuilder &builder)
-{
-    std::uint64_t power = 1;
-    for (std::size_t i = 0; i + 1 < window; ++i)
-        power *= kHashBase;
-
-    std::size_t pos = 0;
-    std::uint64_t rolling = window > 0 && new_data.size() >= window
-                                ? window_hash(new_data, 0, window)
-                                : 0;
-    while (window > 0 && pos + window <= new_data.size()) {
-        const BlockMatch match =
-            find_block_match(index, old_data, new_data, pos, window, rolling);
-        if (match.length > 0) {
-            flush_literal(builder, pos);
-            emit_copy(builder, match.offset, match.length);
-            pos += match.length;
-            builder.literal_begin = pos;
-            if (pos + window <= new_data.size())
-                rolling = window_hash(new_data, pos, window);
-            continue;
-        }
-
-        if (pos + window >= new_data.size())
-            break;
-        // 滚动到下一个字节：去掉最高位字节，加入新字节。
-        rolling = (rolling - static_cast<std::uint8_t>(new_data[pos]) * power) * kHashBase +
-                  static_cast<std::uint8_t>(new_data[pos + window]);
-        ++pos;
-    }
-    flush_literal(builder, new_data.size());
-}
-
-std::string assemble_patch(const PatchBuilder &builder, std::string_view new_hash)
-{
-    std::string patch;
-    patch.reserve(builder.body.size() + kMagic.size() + 16 + 64);
-    patch.append(kMagic);
-    append_varint(patch, builder.stats.op_count);
-    patch.append(builder.body);
-    patch.append(new_hash);
-    return patch;
-}
-
-struct PatchHeader {
-    std::uint64_t op_count = 0;
-    std::size_t body_pos = 0;
-    std::size_t trailer_pos = 0;
-    std::string expected_hash;
-};
-
-Result<PatchHeader> parse_patch_header(std::string_view data)
-{
-    if (data.size() < kMagic.size() + 1 + 64 ||
-        data.substr(0, kMagic.size()) != kMagic)
-        return make_error(ErrorCode::InvalidPatch, "补丁头非法", "delta");
-
-    PatchHeader header;
-    header.body_pos = kMagic.size();
-    if (!read_varint(data, header.body_pos, header.op_count))
-        return make_error(ErrorCode::InvalidPatch, "补丁操作数非法", "delta");
-
-    // 尾部固定 64 字节十六进制结果哈希。
-    header.trailer_pos = data.size() - 64;
-    if (header.body_pos > header.trailer_pos)
-        return make_error(ErrorCode::InvalidPatch, "补丁数据被截断", "delta");
-    header.expected_hash = std::string(data.substr(header.trailer_pos, 64));
-    return header;
-}
-
-Result<void> copy_op_to_output(std::string_view data, std::size_t &pos,
-                               std::size_t trailer_pos, std::uint64_t old_size,
-                               std::ifstream &old_input, std::ofstream &output)
-{
-    std::uint64_t offset = 0;
-    std::uint64_t length = 0;
-    if (!read_varint(data, pos, offset) || !read_varint(data, pos, length) ||
-        offset > old_size || length > old_size - offset)
-        return make_error(ErrorCode::InvalidPatch, "补丁 copy 操作越界", "delta");
-
-    old_input.clear();
-    old_input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    std::uint64_t remaining = length;
-    std::vector<char> buffer(64 * 1024);
-    while (remaining > 0) {
-        const auto chunk = static_cast<std::streamsize>(
-            std::min<std::uint64_t>(remaining, buffer.size()));
-        old_input.read(buffer.data(), chunk);
-        if (old_input.gcount() != chunk)
-            return make_error(ErrorCode::InvalidPatch, "补丁 copy 读取旧文件失败", "delta");
-        output.write(buffer.data(), chunk);
-        remaining -= static_cast<std::uint64_t>(chunk);
-    }
-    return {};
-}
-
-Result<void> insert_op_to_output(std::string_view data, std::size_t &pos,
-                                 std::size_t trailer_pos, std::ofstream &output)
-{
-    std::uint64_t length = 0;
-    if (!read_varint(data, pos, length) || pos > trailer_pos ||
-        length > trailer_pos - pos)
-        return make_error(ErrorCode::InvalidPatch, "补丁 insert 操作越界", "delta");
-    output.write(data.data() + pos, static_cast<std::streamsize>(length));
-    pos += static_cast<std::size_t>(length);
-    return {};
-}
-
-Result<void> write_patch_body(std::string_view data, const PatchHeader &header,
-                              std::uint64_t old_size, std::ifstream &old_input,
-                              std::ofstream &output)
-{
-    std::size_t pos = header.body_pos;
-    for (std::uint64_t index = 0; index < header.op_count; ++index) {
-        if (pos >= header.trailer_pos)
-            return make_error(ErrorCode::InvalidPatch, "补丁操作数超出数据范围", "delta");
-
-        const auto op = static_cast<std::uint8_t>(data[pos++]);
-        if (op == kOpCopy) {
-            auto copied = copy_op_to_output(data, pos, header.trailer_pos, old_size,
-                                            old_input, output);
-            if (!copied)
-                return copied.error();
-        } else if (op == kOpInsert) {
-            auto inserted = insert_op_to_output(data, pos, header.trailer_pos, output);
-            if (!inserted)
-                return inserted.error();
-        } else {
-            return make_error(ErrorCode::InvalidPatch, "未知补丁操作", "delta");
-        }
-        if (!output)
-            return make_error(ErrorCode::Internal, "写入补丁结果失败", "delta");
-    }
-
-    if (pos != header.trailer_pos)
-        return make_error(ErrorCode::InvalidPatch, "补丁尾部存在多余数据", "delta");
+    output.write(data, static_cast<std::streamsize>(size));
     if (!output)
-        return make_error(ErrorCode::Internal, "写入补丁结果失败", "delta");
+        return io_error("写入补丁结果失败");
+    hasher.update(reinterpret_cast<const std::uint8_t *>(data), size);
     return {};
 }
 
-// 结果哈希必须匹配补丁尾部声明，校验通过后才原子替换目标文件。
-Result<void> verify_and_install_output(const std::filesystem::path &temp,
-                                       std::string_view expected_hash,
-                                       const std::filesystem::path &new_file)
+Result<void> apply_copy(std::ifstream &old_input, std::ofstream &output, Sha256 &hasher,
+                        Buffer &buffer, std::uint64_t old_size, std::uint64_t offset,
+                        std::uint64_t length)
 {
-    auto actual_hash = sha256_file(temp);
-    if (!actual_hash) {
-        std::error_code ec;
-        std::filesystem::remove(temp, ec);
-        return actual_hash.error();
+    if (length == 0 || offset > old_size || length > old_size - offset)
+        return invalid_patch("补丁 copy 操作越界或长度为零");
+    while (length > 0) {
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(length, buffer.size()));
+        auto read = read_at(old_input, offset, buffer.data(), chunk);
+        if (!read)
+            return read.error();
+        auto written = emit_chunk(output, hasher, buffer.data(), chunk);
+        if (!written)
+            return written.error();
+        offset += chunk;
+        length -= chunk;
     }
-    if (actual_hash.value() != expected_hash) {
-        std::error_code ec;
-        std::filesystem::remove(temp, ec);
-        return make_error(ErrorCode::HashMismatch,
-                          "补丁应用后的哈希不匹配（期望 " + std::string(expected_hash) +
-                              "，实际 " + actual_hash.value() + "）",
-                          "delta");
-    }
+    return {};
+}
 
-    std::error_code ec;
-    std::filesystem::remove(new_file, ec);
-    ec.clear();
-    std::filesystem::rename(temp, new_file, ec);
-    if (ec)
-        return make_error(ErrorCode::Internal, "替换补丁结果失败：" + ec.message(), "delta",
-                          false, ec.value());
+Result<void> apply_insert(std::ifstream &patch_input, std::ofstream &output, Sha256 &hasher,
+                          Buffer &buffer, std::uint64_t length)
+{
+    if (length == 0)
+        return invalid_patch("补丁 insert 长度为零");
+    while (length > 0) {
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(length, buffer.size()));
+        auto read = read_exact(patch_input, buffer.data(), chunk, "补丁 insert 数据被截断");
+        if (!read)
+            return read.error();
+        auto written = emit_chunk(output, hasher, buffer.data(), chunk);
+        if (!written)
+            return written.error();
+        length -= chunk;
+    }
     return {};
 }
 
 } // namespace
 
-Result<void> create_binary_patch(const std::filesystem::path &old_file,
-                                 const std::filesystem::path &new_file,
-                                 const std::filesystem::path &patch_file,
-                                 DeltaPatchStats *stats)
-{
-    auto old_bytes = read_file(old_file, "delta");
-    if (!old_bytes)
-        return old_bytes.error();
-    auto new_bytes = read_file(new_file, "delta");
-    if (!new_bytes)
-        return new_bytes.error();
-
-    auto new_hash = sha256_file(new_file);
-    if (!new_hash)
-        return new_hash.error();
-
-    const auto &old_data = old_bytes.value();
-    const auto &new_data = new_bytes.value();
-    const std::size_t window =
-        static_cast<std::size_t>(std::min<std::uint64_t>(kBlockSize, old_data.size()));
-
-    const BlockIndex index = build_block_index(old_data, window);
-    PatchBuilder builder;
-    builder.new_data = new_data;
-    emit_patch_ops(old_data, new_data, index, window, builder);
-
-    const std::string patch = assemble_patch(builder, new_hash.value());
-    auto written = write_file_atomic(patch_file, patch);
-    if (!written)
-        return written;
-
-    builder.stats.patch_bytes = patch.size();
-    if (stats)
-        *stats = builder.stats;
-    return {};
-}
-
 Result<void> apply_binary_patch(const std::filesystem::path &old_file,
                                 const std::filesystem::path &patch_file,
                                 const std::filesystem::path &new_file)
 {
-    auto patch = read_file(patch_file, "delta");
-    if (!patch)
-        return patch.error();
-
-    auto header = parse_patch_header(patch.value());
-    if (!header)
-        return header.error();
+    auto prepared = prepare_output(new_file);
+    if (!prepared)
+        return prepared.error();
+    const std::filesystem::path temp = new_file.string() + ".tmp";
+    auto fail = [&temp](Error error) -> Result<void> {
+        std::error_code ignored;
+        std::filesystem::remove(temp, ignored);
+        return error;
+    };
 
     std::ifstream old_input(old_file, std::ios::binary);
-    if (!old_input)
-        return make_error(ErrorCode::NotFound, "无法读取旧文件：" + old_file.string(),
-                          "delta");
-    old_input.seekg(0, std::ios::end);
-    const auto old_size = static_cast<std::uint64_t>(old_input.tellg());
-    if (old_input.fail())
-        return make_error(ErrorCode::Internal, "无法确定旧文件大小", "delta");
+    std::ifstream patch_input(patch_file, std::ios::binary);
+    if (!old_input || !patch_input)
+        return fail(make_error(ErrorCode::NotFound, "无法读取旧文件或补丁", "delta"));
+    auto actual_old_size = file_size(old_file, old_input);
+    if (!actual_old_size)
+        return fail(actual_old_size.error());
 
-    const std::filesystem::path temp = new_file.string() + ".tmp";
-    {
-        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
-        if (!output)
-            return make_error(ErrorCode::PermissionDenied, "无法写入补丁结果：" + temp.string(),
-                              "delta");
+    std::array<char, 5> magic{};
+    auto magic_read = read_exact(patch_input, magic.data(), magic.size(), "补丁头被截断");
+    if (!magic_read)
+        return fail(magic_read.error());
+    if (std::string_view(magic.data(), magic.size()) != kMagic)
+        return fail(invalid_patch("仅支持 RLDP2 补丁"));
+    auto declared_old_size = read_varint(patch_input);
+    auto declared_new_size = declared_old_size ? read_varint(patch_input)
+                                               : Result<std::uint64_t>(declared_old_size.error());
+    if (!declared_old_size || !declared_new_size)
+        return fail(!declared_old_size ? declared_old_size.error() : declared_new_size.error());
+    if (*declared_old_size != *actual_old_size)
+        return fail(invalid_patch("补丁 old_size 与实际旧文件不一致"));
 
-        auto body = write_patch_body(patch.value(), header.value(), old_size, old_input, output);
-        output.close();
-        if (!body) {
-            std::error_code ec;
-            std::filesystem::remove(temp, ec);
-            return body.error();
+    std::array<std::uint8_t, 32> expected_digest{};
+    auto digest_read = read_exact(patch_input, reinterpret_cast<char *>(expected_digest.data()),
+                                  expected_digest.size(), "补丁结果哈希被截断");
+    if (!digest_read)
+        return fail(digest_read.error());
+
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return fail(make_error(ErrorCode::PermissionDenied, "无法创建补丁结果临时文件", "delta"));
+    Sha256 hasher;
+    Buffer buffer{};
+    std::uint64_t produced = 0;
+    bool eof = false;
+    while (!eof) {
+        char op = 0;
+        auto op_read = read_exact(patch_input, &op, 1, "补丁操作流缺少 EOF");
+        if (!op_read) {
+            output.close();
+            return fail(op_read.error());
         }
+        if (op == static_cast<char>(kOpEof)) {
+            eof = true;
+            break;
+        }
+        if (op != static_cast<char>(kOpCopy) && op != static_cast<char>(kOpInsert)) {
+            output.close();
+            return fail(invalid_patch("未知 RLDP2 操作"));
+        }
+        auto first = read_varint(patch_input);
+        if (!first) {
+            output.close();
+            return fail(first.error());
+        }
+        std::uint64_t offset = 0;
+        std::uint64_t length = 0;
+        if (op == static_cast<char>(kOpCopy)) {
+            offset = *first;
+            auto read_length = read_varint(patch_input);
+            if (!read_length) {
+                output.close();
+                return fail(read_length.error());
+            }
+            length = *read_length;
+        } else {
+            length = *first;
+        }
+        if (length > *declared_new_size - produced) {
+            output.close();
+            return fail(invalid_patch("补丁输出超过 new_size"));
+        }
+        Result<void> applied = op == static_cast<char>(kOpCopy)
+                                   ? apply_copy(old_input, output, hasher, buffer,
+                                                *actual_old_size, offset, length)
+                                   : apply_insert(patch_input, output, hasher, buffer, length);
+        if (!applied) {
+            output.close();
+            return fail(applied.error());
+        }
+        produced += length;
     }
-
-    return verify_and_install_output(temp, header.value().expected_hash, new_file);
+    if (produced != *declared_new_size) {
+        output.close();
+        return fail(invalid_patch("补丁最终大小与 new_size 不一致"));
+    }
+    char trailing = 0;
+    patch_input.read(&trailing, 1);
+    if (patch_input.gcount() != 0 || patch_input.bad()) {
+        output.close();
+        return fail(invalid_patch("RLDP2 EOF 后存在尾随数据"));
+    }
+    if (hasher.finish_hex() != digest_to_hex(expected_digest)) {
+        output.close();
+        return fail(make_error(ErrorCode::HashMismatch, "补丁结果 SHA-256 不匹配", "delta"));
+    }
+    output.close();
+    if (!output)
+        return fail(io_error("关闭补丁结果失败"));
+    old_input.close();
+    patch_input.close();
+    auto replaced = replace_file(temp, new_file);
+    if (!replaced)
+        return fail(replaced.error());
+    return {};
 }
 
 } // namespace relayup
