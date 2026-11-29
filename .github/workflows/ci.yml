@@ -30,6 +30,19 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
 
+      # 真实进程端到端：签名清单 → demo 暂存 → updater 换入 → 健康握手 → 提交/回滚/篡改拒绝。
+      - name: Real-process E2E
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export RELAYUP_BIN_DIR="$PWD/build/Debug"
+          else
+            export RELAYUP_BIN_DIR="$PWD/build"
+          fi
+          bash tests/e2e/run_local_update.sh
+
       - name: Linux systemd helper smoke
         if: runner.os == 'Linux'
         run: bash platform/linux/smoke-test.sh
