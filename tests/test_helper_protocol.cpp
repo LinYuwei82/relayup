@@ -119,6 +119,9 @@ void test_helper_protocol()
     CHECK(make_test_protected(config_path, false));
 #endif
     auto trusted = relayup::read_helper_config(config_path);
+    if (!trusted.ok())
+        std::cerr << "read_helper_config 失败：" << trusted.error().message
+                  << "（sys_error=" << trusted.error().sys_error << "）\n";
     CHECK(trusted.ok() && trusted.value().product == config.product);
 #ifndef _WIN32
     std::error_code permission_ec;

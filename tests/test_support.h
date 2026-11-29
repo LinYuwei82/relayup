@@ -48,6 +48,7 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
+#include <sddl.h>
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
@@ -88,19 +89,50 @@ inline void remove_tree(const std::filesystem::path &path)
 }
 
 #ifdef _WIN32
-// 提权会话下 Windows 的 helper 信任规则要求配置与目录属于 Administrators/SYSTEM。
-// 测试临时目录默认属于当前用户，需要显式收紧 ACL 才能覆盖“可信配置被接受”的路径。
+// helper 信任规则在提权与非提权会话下要求不同：
+//   提权：配置/目录必须属于 Administrators 或 SYSTEM；
+//   非提权：必须属于当前用户，且不得存在其他 SID 的写 ACE。
+// 测试临时目录继承的 ACL 往往含 CREATOR OWNER/Users 写权限，必须按会话类型收紧。
+inline std::string current_user_sid_string()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return {};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> buffer(size);
+    std::string result;
+    if (size != 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        const auto *user = reinterpret_cast<const TOKEN_USER *>(buffer.data());
+        LPWSTR text = nullptr;
+        if (ConvertSidToStringSidW(const_cast<PSID>(user->User.Sid), &text)) {
+            for (const wchar_t *p = text; *p != L'\0'; ++p)
+                result.push_back(static_cast<char>(*p));
+            LocalFree(text);
+        }
+    }
+    CloseHandle(token);
+    return result;
+}
+
 inline bool make_test_protected(const std::filesystem::path &path, bool directory)
 {
-    if (!relayup::is_process_elevated())
-        return true;
     const std::string target = "\"" + path.string() + "\"";
     const std::string rights = directory ? "(OI)(CI)F" : "F";
-    const std::string acl = "icacls " + target +
-                            " /inheritance:r /grant:r *S-1-5-32-544:" + rights +
-                            " *S-1-5-18:" + rights + " >NUL 2>&1";
-    const std::string owner = "icacls " + target + " /setowner *S-1-5-32-544 >NUL 2>&1";
-    return std::system(owner.c_str()) == 0 && std::system(acl.c_str()) == 0;
+    if (relayup::is_process_elevated()) {
+        const std::string acl = "icacls " + target +
+                                " /inheritance:r /grant:r *S-1-5-32-544:" + rights +
+                                " *S-1-5-18:" + rights + " >NUL 2>&1";
+        const std::string owner = "icacls " + target + " /setowner *S-1-5-32-544 >NUL 2>&1";
+        return std::system(owner.c_str()) == 0 && std::system(acl.c_str()) == 0;
+    }
+    // 非提权会话（如托管 CI runner）：保留当前用户为所有者，去掉继承的非特权写 ACE。
+    const std::string sid = current_user_sid_string();
+    if (sid.empty())
+        return false;
+    const std::string acl = "icacls " + target + " /inheritance:r /grant:r *" + sid + ":" +
+                            rights + " >NUL 2>&1";
+    return std::system(acl.c_str()) == 0;
 }
 #endif
 
