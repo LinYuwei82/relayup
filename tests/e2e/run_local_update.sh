@@ -197,11 +197,25 @@ wait_for_state "$TIMEOUT_DIR" "rollback_pending" || fail "timeout 用例未检�
 TIMEOUT_JOURNAL="$(find "$TIMEOUT_DIR" -path '*/.relayup-demo-*/journal/journal.json' -print -quit)"
 [ -n "$TIMEOUT_JOURNAL" ] || fail "timeout 用例缺少 journal"
 TIMEOUT_PID="$(sed -n 's/^[[:space:]]*"child_pid":[[:space:]]*\([0-9][0-9]*\),*$/\1/p' "$TIMEOUT_JOURNAL" | head -1)"
-[ -n "$TIMEOUT_PID" ] && [ "$TIMEOUT_PID" != "0" ] && kill -9 "$TIMEOUT_PID" 2>/dev/null || true
-"$(bin relayup_boot)" --recover-pending \
-  --product demo --install-root "$TIMEOUT_DIR/install" --relaunch-exe "MyApp$SUFFIX" \
-  --public-key "$PUBLIC_KEY" > "$ROOT/logs/timeout-recover.log" 2>&1 ||
-  fail "timeout 用例 recover-pending 失败"
+if [ -n "$TIMEOUT_PID" ] && [ "$TIMEOUT_PID" != "0" ]; then
+  kill -9 "$TIMEOUT_PID" 2>/dev/null || true
+  # 等测试进程被回收，避免恢复时仍判定“业务进程存活”而保持 rollback_pending。
+  for _ in $(seq 1 50); do
+    kill -0 "$TIMEOUT_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+fi
+RECOVERED=0
+for _ in $(seq 1 10); do
+  if "$(bin relayup_boot)" --recover-pending \
+      --product demo --install-root "$TIMEOUT_DIR/install" --relaunch-exe "MyApp$SUFFIX" \
+      --public-key "$PUBLIC_KEY" > "$ROOT/logs/timeout-recover.log" 2>&1; then
+    RECOVERED=1
+    break
+  fi
+  sleep 0.5
+done
+[ "$RECOVERED" = "1" ] || fail "timeout 用例 recover-pending 失败"
 wait_for_state "$TIMEOUT_DIR" "rolled_back" || fail "timeout 用例恢复后未回滚"
 [ -f "$TIMEOUT_DIR/install/old.txt" ] || fail "timeout 用例旧版本未恢复"
 [ ! -f "$TIMEOUT_DIR/install/new.txt" ] || fail "timeout 用例新版本残留"
