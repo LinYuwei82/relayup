@@ -637,6 +637,7 @@ void test_archive_preserves_executable_bit();
 void test_archive_security();
 void test_manager_archive_journal();
 void test_http_provider();
+void test_http_delta_support();
 void test_multi_cdn();
 void test_channel_rollout();
 void test_rollout_bucket_vectors();

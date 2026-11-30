@@ -214,6 +214,8 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
 - 解包只使用 vendored libarchive 3.7.7 + zlib 1.3.1，在进程内逐条创建普通目录/文件，不调用 `ditto`、系统 `tar` 或 `unzip`。
 - 写盘前拒绝绝对路径、盘符/UNC、`..`、反斜杠逃逸、符号/硬链接、特殊文件、重复或平台规范化后冲突的路径。
 - `ExtractLimits` 按实际输出限制条目数、单文件、总展开字节和压缩比；超限立即中止并清理半成品。解包后的目录树哈希仍是最终完整性校验，不能替代过程限制。
+- 归档产物同时声明 `delta` 时，必须额外提供 `artifact.tree_sha256`（目标目录树哈希）；
+  `sha256` 仍用于归档文件下载校验，增量结果按 `tree_sha256` 复核。
 - schema 2 journal 同时记录 `artifact_sha256`（目录树或单文件哈希）、`archive_sha256` 和 `archive_expanded_size`。普通文件产物记录 `install_mode=file` 与 `payload_file`，本地执行路径仍只来自 `ApplyPolicy`。
 - 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 → 复制旧安装目录 → 逐文件下载替换或应用 RLDP2 补丁 → 执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
 - RLDP2 应用采用固定 64 KiB I/O 缓冲并校验结果哈希；生成器的 `memory_budget` 限制索引、窗口和 literal 缓冲。RLDP1 不再兼容。

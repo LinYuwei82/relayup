@@ -47,6 +47,59 @@ jobs:
         if: runner.os == 'Linux'
         run: bash platform/linux/smoke-test.sh
 
+  https-e2e:
+    name: real HTTPS feed E2E
+    # fork PR 拿不到 secrets，直接不跑；同仓 PR / push 才进入凭据检查。
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev zip unzip curl
+
+      - name: Check OSS credentials
+        id: oss
+        env:
+          OSS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          if [ -z "${OSS_KEY_ID}" ] || [ -z "${OSS_KEY_SECRET}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=HTTPS E2E skipped::缺少 OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET，跳过真实 HTTPS 作业"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install ossutil
+        if: steps.oss.outputs.ready == 'true'
+        run: |
+          curl -fsSL "https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip" -o "$RUNNER_TEMP/ossutil.zip"
+          unzip -q "$RUNNER_TEMP/ossutil.zip" -d "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/ossutil-v1.7.19-linux-amd64/ossutil" "$RUNNER_TEMP/ossutil"
+          "$RUNNER_TEMP/ossutil" --version
+
+      - name: Build
+        if: steps.oss.outputs.ready == 'true'
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4
+
+      # 真实 TLS：上传带时间戳前缀的测试 feed，经公网域名拉清单/产物，跑 check/stage/apply。
+      - name: HTTPS feed E2E
+        if: steps.oss.outputs.ready == 'true'
+        timeout-minutes: 10
+        env:
+          RELAYUP_BIN_DIR: ${{ github.workspace }}/build
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'oss-cn-shenzhen.aliyuncs.com' }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET || 'xiaotu-update-sz' }}
+          # 公网基址：dl.xiaotu.online 已 CNAME 到 xiaotu-update-sz，证书有效；可用仓库变量覆盖。
+          OSS_PUBLIC_BASE_URL: ${{ vars.OSS_PUBLIC_BASE_URL || 'https://dl.xiaotu.online' }}
+          OSSUTIL: ${{ runner.temp }}/ossutil
+        run: bash tests/e2e/run_https_update.sh
+
   source-package:
     name: independent source archive build
     runs-on: ubuntu-latest

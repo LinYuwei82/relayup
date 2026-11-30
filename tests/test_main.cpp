@@ -41,6 +41,7 @@ int main()
         test_archive_security();
         test_manager_archive_journal();
         test_http_provider();
+        test_http_delta_support();
         test_multi_cdn();
         test_channel_rollout();
         test_rollout_bucket_vectors();

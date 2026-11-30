@@ -53,6 +53,9 @@ struct Artifact {
     std::string sha256;
     std::string signature;
     bool archive = false; // true: 下载/复制后解包，staging 结果为目录
+    // archive=true 且声明 deltas 时：解包后的目标目录树哈希；sha256 仍是归档文件哈希。
+    // 非归档增量沿用 sha256 作为目标目录树哈希。
+    std::string tree_sha256;
     // archive=true 时必须由签名清单声明；解包实际普通文件总字节必须精确匹配。
     std::optional<std::uint64_t> expanded_size;
     // 可选的文件级/二进制增量；支持多个基线，按 base_build 精确匹配。

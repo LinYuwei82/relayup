@@ -417,5 +417,155 @@ void test_multi_cdn()
     remove_tree(root);
 }
 
+// HTTPS 增量：命中时只拉增量文件；增量校验失败时回退完整产物。
+void test_http_delta_support()
+{
+    const auto root = make_temp("http-delta");
+    const auto install = root / "install";
+    write_text(install / "app.txt", "old");
+    write_text(install / "keep.txt", "keep");
+    write_text(install / "gone.txt", "gone");
+
+    const auto target = root / "target";
+    write_text(target / "app.txt", "new");
+    write_text(target / "keep.txt", "keep");
+    write_text(target / "added.txt", "added");
+    auto target_hash = relayup::sha256_tree(target);
+    CHECK(target_hash.ok());
+
+    const auto archive = root / "payload.zip";
+    CHECK(make_zip_entries(archive,
+                           {{"app.txt", "new", "", '0'},
+                            {"keep.txt", "keep", "", '0'},
+                            {"added.txt", "added", "", '0'}}));
+    auto archive_hash = relayup::sha256_file(archive);
+    CHECK(archive_hash.ok());
+    const std::string archive_bytes = read_text(archive);
+    const std::uint64_t archive_size = archive_bytes.size();
+    const std::uint64_t expanded_size = 3 + 4 + 5;
+
+    const std::string manifest_url = "https://example.com/manifest.json";
+    const std::string delta_app_url = "https://example.com/delta/app.txt";
+    const std::string delta_added_url = "https://example.com/delta/added.txt";
+    const std::string payload_url = "https://example.com/payload.zip";
+    const std::string app_hash = relayup::sha256_hex("new");
+    const std::string added_hash = relayup::sha256_hex("added");
+
+    auto manifest_json = [&](const std::string &delta_app_sha) {
+        return R"({"version":"1.3.0","build":3,"signature":"test-signature","artifact":{)"
+               R"("url":"payload.zip","size":)" +
+               std::to_string(archive_size) + R"(,"sha256":")" + archive_hash.value() +
+               R"(","signature":"test-signature","archive":true,"expanded_size":)" +
+               std::to_string(expanded_size) + R"(,"tree_sha256":")" + target_hash.value() +
+               R"(","delta":{"base_build":2,"files":[)"
+               R"({"path":"app.txt","url":"delta/app.txt","size":3,"sha256":")" +
+               delta_app_sha + R"("},)"
+               R"({"path":"added.txt","url":"delta/added.txt","size":5,"sha256":")" +
+               added_hash + R"("}],"deletes":["gone.txt"]}}})";
+    };
+
+    auto make_options = [&](const std::string &name) {
+        relayup::UpdateOptions options;
+        options.product = "test";
+        options.work_root = root / name;
+        options.install_root = install;
+        options.updater_exe = noop_executable();
+        options.relaunch_exe = options.updater_exe.string();
+        return options;
+    };
+
+    // 1. 增量命中：只请求两个增量文件，不请求完整产物。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest_json(app_hash), "\"m\"", "date", false};
+        fake->resources[delta_app_url] = FakeHttpTransport::Resource{"new"};
+        fake->resources[delta_added_url] = FakeHttpTransport::Resource{"added"};
+        fake->resources[payload_url] = FakeHttpTransport::Resource{archive_bytes};
+
+        relayup::HttpProviderOptions http_options;
+        http_options.manifest_url = manifest_url;
+        http_options.cache_root = root / "cache-http-delta";
+        http_options.max_attempts = 1;
+        http_options.retry_delay = std::chrono::milliseconds(1);
+
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-http-delta"),
+            std::make_unique<relayup::HttpProvider>(http_options, std::move(fake)),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.2.0", 2);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            if (staged.ok()) {
+                CHECK(read_text(staged.value().payload / "app.txt") == "new");
+                CHECK(read_text(staged.value().payload / "added.txt") == "added");
+                CHECK(read_text(staged.value().payload / "keep.txt") == "keep");
+                CHECK(!std::filesystem::exists(staged.value().payload / "gone.txt"));
+                CHECK(staged.value().journal.artifact_sha256 == target_hash.value());
+            }
+        }
+
+        bool saw_full = false;
+        bool saw_delta = false;
+        for (const auto &request : raw->requests) {
+            if (request.url == payload_url)
+                saw_full = true;
+            if (request.url == delta_app_url)
+                saw_delta = true;
+        }
+        CHECK(saw_delta);
+        CHECK(!saw_full);
+    }
+
+    // 2. 增量文件校验失败：回退完整产物并成功。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] = FakeHttpTransport::Resource{
+            manifest_json(std::string(64, '0')), "\"m2\"", "date", false};
+        fake->resources[delta_app_url] = FakeHttpTransport::Resource{"new"};
+        fake->resources[delta_added_url] = FakeHttpTransport::Resource{"added"};
+        fake->resources[payload_url] = FakeHttpTransport::Resource{archive_bytes};
+
+        relayup::HttpProviderOptions http_options;
+        http_options.manifest_url = manifest_url;
+        http_options.cache_root = root / "cache-http-fallback";
+        http_options.max_attempts = 1;
+        http_options.retry_delay = std::chrono::milliseconds(1);
+
+        auto manager = std::make_unique<relayup::UpdateManager>(
+            make_options("work-http-fallback"),
+            std::make_unique<relayup::HttpProvider>(http_options, std::move(fake)),
+            std::make_shared<TestSignatureVerifier>());
+        auto checked = manager->check("1.2.0", 2);
+        CHECK(checked.ok());
+        if (checked.ok()) {
+            auto staged = manager->download_and_stage(checked.value().info);
+            CHECK(staged.ok());
+            if (staged.ok()) {
+                CHECK(read_text(staged.value().payload / "app.txt") == "new");
+                CHECK(read_text(staged.value().payload / "added.txt") == "added");
+                CHECK(!std::filesystem::exists(staged.value().payload / "gone.txt"));
+                CHECK(staged.value().journal.artifact_sha256 == target_hash.value());
+            }
+        }
+
+        bool saw_full = false;
+        bool saw_delta = false;
+        for (const auto &request : raw->requests) {
+            if (request.url == payload_url)
+                saw_full = true;
+            if (request.url == delta_app_url)
+                saw_delta = true;
+        }
+        CHECK(saw_delta);
+        CHECK(saw_full);
+    }
+
+    remove_tree(root);
+}
 
 } // namespace relayup_tests
