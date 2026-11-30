@@ -64,8 +64,8 @@ die() { echo "错误: $*" >&2; exit 1; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "请在 git 仓库内运行"
 cd "$ROOT"
 
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取版本"
+VERSION="$(awk '/^project\(relayup([[:space:]]|$)/{f=1} f && /^[[:space:]]*VERSION[[:space:]]/{print $2; exit}' CMakeLists.txt)"
+[ -n "$VERSION" ] || die "无法从 CMakeLists.txt 读取 project() VERSION"
 RELEASE_VERSION="${VERSION_ARG:-v$VERSION}"
 ARCH="$(uname -m)"
 STAGE_NAME="relayup-${RELEASE_VERSION}-macos-${ARCH}"

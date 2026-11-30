@@ -1,0 +1,11 @@
+Conducting pre-submission checks for relayup-v0.2.7-macos-arm64.dmg and initiating connection to the Apple notary service...
+Submission ID received
+  id: 076fb683-9175-4484-a0f7-6a5c6c675b64
+Successfully uploaded file
+  id: 076fb683-9175-4484-a0f7-6a5c6c675b64
+  path: /Users/lin/Projects/relayup/dist/v0.2.7/relayup-v0.2.7-macos-arm64.dmg
+Waiting for processing to complete.
+Current status: In Progress...Current status: In Progress....Current status: Accepted.....Processing complete
+  id: 076fb683-9175-4484-a0f7-6a5c6c675b64
+  status: Accepted
+

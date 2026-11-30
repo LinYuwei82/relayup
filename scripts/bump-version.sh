@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 版本号 bump：以 Cargo.toml 的 [package] version 为唯一事实源，
+# 版本号 bump：以 CMakeLists.txt 的 project() VERSION 为唯一事实源，
 # 同步仓库内所有引用该版本号的位置。不创建 tag、不提交、不推送。
 set -euo pipefail
 
@@ -12,8 +12,7 @@ usage() {
   scripts/bump-version.sh v0.2.5 --dry-run
 
 同步文件:
-  Cargo.toml
-  Cargo.lock
+  CMakeLists.txt
   README.md
   docs/v2-protocol.md
   .github/workflows/ci.yml
@@ -57,8 +56,8 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 }
 cd "$ROOT"
 
-CURRENT="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-[ -n "$CURRENT" ] || { echo "无法从 Cargo.toml 读取当前版本" >&2; exit 1; }
+CURRENT="$(awk '/^project\(relayup([[:space:]]|$)/{f=1} f && /^[[:space:]]*VERSION[[:space:]]/{print $2; exit}' CMakeLists.txt)"
+[ -n "$CURRENT" ] || { echo "无法从 CMakeLists.txt 读取 project() VERSION" >&2; exit 1; }
 
 if [ "$CURRENT" = "$NEW_VERSION" ]; then
   echo "当前已是 ${CURRENT}，无需修改。"
@@ -66,8 +65,7 @@ if [ "$CURRENT" = "$NEW_VERSION" ]; then
 fi
 
 FILES=(
-  Cargo.toml
-  Cargo.lock
+  CMakeLists.txt
   README.md
   docs/v2-protocol.md
   .github/workflows/ci.yml
@@ -77,18 +75,16 @@ FILES=(
 apply_bump() {
   local kind="$1" file="$2"
   case "$kind" in
-    Cargo.toml)
-      perl -pi -e "s/^version = \"\Q$CURRENT\E\"\$/version = \"$NEW_VERSION\"/" "$file" ;;
-    Cargo.lock)
-      perl -0777 -pi -e "s/(\[\[package\]\]\nname = \"relayup\"\nversion = \")\Q$CURRENT\E(\")/\${1}$NEW_VERSION\${2}/" "$file" ;;
+    CMakeLists.txt)
+      perl -pi -e "s/^(\s*VERSION\s+)\Q$CURRENT\E(\s*\$)/\${1}$NEW_VERSION\${2}/" "$file" ;;
     README.md)
       perl -pi -e "s/v\Q$CURRENT\E/v$NEW_VERSION/g;
-        s/(Rust crate 为 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
-        s/(crate )\Q$CURRENT\E( 的 MSRV)/\${1}$NEW_VERSION\${2}/g;
+        s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
         s/(relayup-)\Q$CURRENT\E(\.crate)/\${1}$NEW_VERSION\${2}/g;
         s/(本次 )\Q$CURRENT\E( 采用)/\${1}$NEW_VERSION\${2}/g" "$file" ;;
     docs/v2-protocol.md)
-      perl -pi -e "s/(Rust crate )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+        s/(Rust crate )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
         s/(Rust )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
         s/(crate 版本为 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     .github/workflows/ci.yml)

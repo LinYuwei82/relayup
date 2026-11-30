@@ -77,8 +77,8 @@ cd "$ROOT"
 [ "$(uname -s)" = "Darwin" ] || die "本地发布编排必须在 macOS 上运行（签名与公证硬门禁）"
 
 if [ -z "$TAG" ]; then
-  VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-  [ -n "$VERSION" ] || die "无法从 Cargo.toml 读取版本"
+  VERSION="$(awk '/^project\(relayup([[:space:]]|$)/{f=1} f && /^[[:space:]]*VERSION[[:space:]]/{print $2; exit}' CMakeLists.txt)"
+  [ -n "$VERSION" ] || die "无法从 CMakeLists.txt 读取 project() VERSION"
   TAG="v$VERSION"
 fi
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "tag 格式无效: $TAG"

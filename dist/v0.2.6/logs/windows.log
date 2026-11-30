@@ -1,0 +1,701 @@
+-- Building for: Visual Studio 17 2022
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.26300.
+-- The C compiler identification is MSVC 19.44.35230.0
+-- The CXX compiler identification is MSVC 19.44.35230.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+CMake Warning (deprecated) at third_party/libarchive/CMakeLists.txt:2 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Found ZLIB: relayup_zlib (found suitable version "1.3.1", minimum required is "1.2.1")
+-- Performing Test ZLIB_WINAPI
+-- Performing Test ZLIB_WINAPI - Failed
+-- Performing Test ZLIB_DLL
+-- Performing Test ZLIB_DLL - Failed
+-- Performing Test WITHOUT_ZLIB_DLL
+-- Performing Test WITHOUT_ZLIB_DLL - Failed
+-- Performing Test HAVE_DIRENT_H
+-- Performing Test HAVE_DIRENT_H - Failed
+-- Performing Test HAVE_SYS_NDIR_H
+-- Performing Test HAVE_SYS_NDIR_H - Failed
+-- Performing Test HAVE_NDIR_H
+-- Performing Test HAVE_NDIR_H - Failed
+-- Performing Test HAVE_SYS_DIR_H
+-- Performing Test HAVE_SYS_DIR_H - Failed
+-- Looking for include file sys/types.h
+-- Looking for include file sys/types.h - found
+-- Looking for include files sys/types.h, acl/libacl.h
+-- Looking for include files sys/types.h, acl/libacl.h - not found
+-- Looking for include files sys/types.h, attr/xattr.h
+-- Looking for include files sys/types.h, attr/xattr.h - not found
+-- Looking for include files sys/types.h, ctype.h
+-- Looking for include files sys/types.h, ctype.h - found
+-- Looking for 3 include files sys/types.h, ..., copyfile.h
+-- Looking for 3 include files sys/types.h, ..., copyfile.h - not found
+-- Looking for 3 include files sys/types.h, ..., direct.h
+-- Looking for 3 include files sys/types.h, ..., direct.h - found
+-- Looking for 4 include files sys/types.h, ..., dlfcn.h
+-- Looking for 4 include files sys/types.h, ..., dlfcn.h - not found
+-- Looking for 4 include files sys/types.h, ..., errno.h
+-- Looking for 4 include files sys/types.h, ..., errno.h - found
+-- Looking for 5 include files sys/types.h, ..., ext2fs/ext2_fs.h
+-- Looking for 5 include files sys/types.h, ..., ext2fs/ext2_fs.h - not found
+-- Performing Test HAVE_WORKING_EXT2_IOC_GETFLAGS
+-- Performing Test HAVE_WORKING_EXT2_IOC_GETFLAGS - Failed
+-- Looking for 5 include files sys/types.h, ..., fcntl.h
+-- Looking for 5 include files sys/types.h, ..., fcntl.h - found
+-- Looking for 6 include files sys/types.h, ..., fnmatch.h
+-- Looking for 6 include files sys/types.h, ..., fnmatch.h - not found
+-- Looking for 6 include files sys/types.h, ..., grp.h
+-- Looking for 6 include files sys/types.h, ..., grp.h - not found
+-- Looking for 6 include files sys/types.h, ..., inttypes.h
+-- Looking for 6 include files sys/types.h, ..., inttypes.h - found
+-- Looking for 7 include files sys/types.h, ..., io.h
+-- Looking for 7 include files sys/types.h, ..., io.h - found
+-- Looking for 8 include files sys/types.h, ..., langinfo.h
+-- Looking for 8 include files sys/types.h, ..., langinfo.h - not found
+-- Looking for 8 include files sys/types.h, ..., limits.h
+-- Looking for 8 include files sys/types.h, ..., limits.h - found
+-- Looking for 9 include files sys/types.h, ..., linux/types.h
+-- Looking for 9 include files sys/types.h, ..., linux/types.h - not found
+-- Looking for 9 include files sys/types.h, ..., linux/fiemap.h
+-- Looking for 9 include files sys/types.h, ..., linux/fiemap.h - not found
+-- Looking for 9 include files sys/types.h, ..., linux/fs.h
+-- Looking for 9 include files sys/types.h, ..., linux/fs.h - not found
+-- Performing Test HAVE_WORKING_FS_IOC_GETFLAGS
+-- Performing Test HAVE_WORKING_FS_IOC_GETFLAGS - Failed
+-- Looking for 9 include files sys/types.h, ..., linux/magic.h
+-- Looking for 9 include files sys/types.h, ..., linux/magic.h - not found
+-- Looking for 9 include files sys/types.h, ..., locale.h
+-- Looking for 9 include files sys/types.h, ..., locale.h - found
+-- Looking for 10 include files sys/types.h, ..., membership.h
+-- Looking for 10 include files sys/types.h, ..., membership.h - not found
+-- Looking for 10 include files sys/types.h, ..., memory.h
+-- Looking for 10 include files sys/types.h, ..., memory.h - found
+-- Looking for 11 include files sys/types.h, ..., paths.h
+-- Looking for 11 include files sys/types.h, ..., paths.h - not found
+-- Looking for 11 include files sys/types.h, ..., poll.h
+-- Looking for 11 include files sys/types.h, ..., poll.h - not found
+-- Looking for 11 include files sys/types.h, ..., process.h
+-- Looking for 11 include files sys/types.h, ..., process.h - found
+-- Looking for 12 include files sys/types.h, ..., pthread.h
+-- Looking for 12 include files sys/types.h, ..., pthread.h - not found
+-- Looking for 12 include files sys/types.h, ..., pwd.h
+-- Looking for 12 include files sys/types.h, ..., pwd.h - not found
+-- Looking for 12 include files sys/types.h, ..., readpassphrase.h
+-- Looking for 12 include files sys/types.h, ..., readpassphrase.h - not found
+-- Looking for 12 include files sys/types.h, ..., regex.h
+-- Looking for 12 include files sys/types.h, ..., regex.h - not found
+-- Looking for 12 include files sys/types.h, ..., signal.h
+-- Looking for 12 include files sys/types.h, ..., signal.h - found
+-- Looking for 13 include files sys/types.h, ..., spawn.h
+-- Looking for 13 include files sys/types.h, ..., spawn.h - not found
+-- Looking for 13 include files sys/types.h, ..., stdarg.h
+-- Looking for 13 include files sys/types.h, ..., stdarg.h - found
+-- Looking for 14 include files sys/types.h, ..., stdint.h
+-- Looking for 14 include files sys/types.h, ..., stdint.h - found
+-- Looking for 15 include files sys/types.h, ..., stdlib.h
+-- Looking for 15 include files sys/types.h, ..., stdlib.h - found
+-- Looking for 16 include files sys/types.h, ..., string.h
+-- Looking for 16 include files sys/types.h, ..., string.h - found
+-- Looking for 17 include files sys/types.h, ..., strings.h
+-- Looking for 17 include files sys/types.h, ..., strings.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/acl.h
+-- Looking for 17 include files sys/types.h, ..., sys/acl.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/cdefs.h
+-- Looking for 17 include files sys/types.h, ..., sys/cdefs.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/extattr.h
+-- Looking for 17 include files sys/types.h, ..., sys/extattr.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/ioctl.h
+-- Looking for 17 include files sys/types.h, ..., sys/ioctl.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/mkdev.h
+-- Looking for 17 include files sys/types.h, ..., sys/mkdev.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/mount.h
+-- Looking for 17 include files sys/types.h, ..., sys/mount.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/param.h
+-- Looking for 17 include files sys/types.h, ..., sys/param.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/poll.h
+-- Looking for 17 include files sys/types.h, ..., sys/poll.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/richacl.h
+-- Looking for 17 include files sys/types.h, ..., sys/richacl.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/select.h
+-- Looking for 17 include files sys/types.h, ..., sys/select.h - not found
+-- Looking for 17 include files sys/types.h, ..., sys/stat.h
+-- Looking for 17 include files sys/types.h, ..., sys/stat.h - found
+-- Looking for 18 include files sys/types.h, ..., sys/statfs.h
+-- Looking for 18 include files sys/types.h, ..., sys/statfs.h - not found
+-- Looking for 18 include files sys/types.h, ..., sys/statvfs.h
+-- Looking for 18 include files sys/types.h, ..., sys/statvfs.h - not found
+-- Looking for 18 include files sys/types.h, ..., sys/sysmacros.h
+-- Looking for 18 include files sys/types.h, ..., sys/sysmacros.h - not found
+-- Looking for 18 include files sys/types.h, ..., sys/time.h
+-- Looking for 18 include files sys/types.h, ..., sys/time.h - not found
+-- Looking for 18 include files sys/types.h, ..., sys/utime.h
+-- Looking for 18 include files sys/types.h, ..., sys/utime.h - found
+-- Looking for 19 include files sys/types.h, ..., sys/utsname.h
+-- Looking for 19 include files sys/types.h, ..., sys/utsname.h - not found
+-- Looking for 19 include files sys/types.h, ..., sys/vfs.h
+-- Looking for 19 include files sys/types.h, ..., sys/vfs.h - not found
+-- Looking for 19 include files sys/types.h, ..., sys/wait.h
+-- Looking for 19 include files sys/types.h, ..., sys/wait.h - not found
+-- Looking for 19 include files sys/types.h, ..., sys/xattr.h
+-- Looking for 19 include files sys/types.h, ..., sys/xattr.h - not found
+-- Looking for 19 include files sys/types.h, ..., time.h
+-- Looking for 19 include files sys/types.h, ..., time.h - found
+-- Looking for 20 include files sys/types.h, ..., unistd.h
+-- Looking for 20 include files sys/types.h, ..., unistd.h - not found
+-- Looking for 20 include files sys/types.h, ..., utime.h
+-- Looking for 20 include files sys/types.h, ..., utime.h - not found
+-- Looking for 20 include files sys/types.h, ..., wchar.h
+-- Looking for 20 include files sys/types.h, ..., wchar.h - found
+-- Looking for 21 include files sys/types.h, ..., wctype.h
+-- Looking for 21 include files sys/types.h, ..., wctype.h - found
+-- Looking for 22 include files sys/types.h, ..., windows.h
+-- Looking for 22 include files sys/types.h, ..., windows.h - found
+-- Looking for 23 include files sys/types.h, ..., wincrypt.h
+-- Looking for 23 include files sys/types.h, ..., wincrypt.h - found
+-- Looking for 24 include files sys/types.h, ..., winioctl.h
+-- Looking for 24 include files sys/types.h, ..., winioctl.h - found
+-- Performing Test SAFE_TO_DEFINE_EXTENSIONS
+-- Performing Test SAFE_TO_DEFINE_EXTENSIONS - Success
+-- Looking for MD5Init in md
+-- Looking for MD5Init in md - not found
+-- Looking for _CrtSetReportMode
+-- Looking for _CrtSetReportMode - found
+-- Looking for arc4random_buf
+-- Looking for arc4random_buf - not found
+-- Looking for chflags
+-- Looking for chflags - not found
+-- Looking for chown
+-- Looking for chown - not found
+-- Looking for chroot
+-- Looking for chroot - not found
+-- Looking for ctime_r
+-- Looking for ctime_r - not found
+-- Looking for fchdir
+-- Looking for fchdir - not found
+-- Looking for fchflags
+-- Looking for fchflags - not found
+-- Looking for fchmod
+-- Looking for fchmod - not found
+-- Looking for fchown
+-- Looking for fchown - not found
+-- Looking for fcntl
+-- Looking for fcntl - not found
+-- Looking for fdopendir
+-- Looking for fdopendir - not found
+-- Looking for fnmatch
+-- Looking for fnmatch - not found
+-- Looking for fork
+-- Looking for fork - not found
+-- Looking for fstat
+-- Looking for fstat - found
+-- Looking for fstatat
+-- Looking for fstatat - not found
+-- Looking for fstatfs
+-- Looking for fstatfs - not found
+-- Looking for fstatvfs
+-- Looking for fstatvfs - not found
+-- Looking for ftruncate
+-- Looking for ftruncate - not found
+-- Looking for futimens
+-- Looking for futimens - not found
+-- Looking for futimes
+-- Looking for futimes - not found
+-- Looking for futimesat
+-- Looking for futimesat - not found
+-- Looking for geteuid
+-- Looking for geteuid - not found
+-- Looking for getgrgid_r
+-- Looking for getgrgid_r - not found
+-- Looking for getgrnam_r
+-- Looking for getgrnam_r - not found
+-- Looking for getline
+-- Looking for getline - not found
+-- Looking for getpwnam_r
+-- Looking for getpwnam_r - not found
+-- Looking for getpwuid_r
+-- Looking for getpwuid_r - not found
+-- Looking for getpid
+-- Looking for getpid - found
+-- Looking for getvfsbyname
+-- Looking for getvfsbyname - not found
+-- Looking for gmtime_r
+-- Looking for gmtime_r - not found
+-- Looking for lchflags
+-- Looking for lchflags - not found
+-- Looking for lchmod
+-- Looking for lchmod - not found
+-- Looking for lchown
+-- Looking for lchown - not found
+-- Looking for link
+-- Looking for link - not found
+-- Looking for linkat
+-- Looking for linkat - not found
+-- Looking for localtime_r
+-- Looking for localtime_r - not found
+-- Looking for lstat
+-- Looking for lstat - not found
+-- Looking for lutimes
+-- Looking for lutimes - not found
+-- Looking for mbrtowc
+-- Looking for mbrtowc - found
+-- Looking for memmove
+-- Looking for memmove - found
+-- Looking for mkdir
+-- Looking for mkdir - found
+-- Looking for mkfifo
+-- Looking for mkfifo - not found
+-- Looking for mknod
+-- Looking for mknod - not found
+-- Looking for mkstemp
+-- Looking for mkstemp - not found
+-- Looking for nl_langinfo
+-- Looking for nl_langinfo - not found
+-- Looking for openat
+-- Looking for openat - not found
+-- Looking for pipe
+-- Looking for pipe - not found
+-- Looking for poll
+-- Looking for poll - not found
+-- Looking for posix_spawnp
+-- Looking for posix_spawnp - not found
+-- Looking for readlink
+-- Looking for readlink - not found
+-- Looking for readpassphrase
+-- Looking for readpassphrase - not found
+-- Looking for select
+-- Looking for select - not found
+-- Looking for setenv
+-- Looking for setenv - not found
+-- Looking for setlocale
+-- Looking for setlocale - found
+-- Looking for sigaction
+-- Looking for sigaction - not found
+-- Looking for statfs
+-- Looking for statfs - not found
+-- Looking for statvfs
+-- Looking for statvfs - not found
+-- Looking for strchr
+-- Looking for strchr - found
+-- Looking for strdup
+-- Looking for strdup - found
+-- Looking for strerror
+-- Looking for strerror - found
+-- Looking for strncpy_s
+-- Looking for strncpy_s - found
+-- Looking for strnlen
+-- Looking for strnlen - found
+-- Looking for strrchr
+-- Looking for strrchr - found
+-- Looking for symlink
+-- Looking for symlink - not found
+-- Looking for sysconf
+-- Looking for sysconf - not found
+-- Looking for timegm
+-- Looking for timegm - not found
+-- Looking for tzset
+-- Looking for tzset - found
+-- Looking for unlinkat
+-- Looking for unlinkat - not found
+-- Looking for unsetenv
+-- Looking for unsetenv - not found
+-- Looking for utime
+-- Looking for utime - found
+-- Looking for utimes
+-- Looking for utimes - not found
+-- Looking for utimensat
+-- Looking for utimensat - not found
+-- Looking for vfork
+-- Looking for vfork - not found
+-- Looking for wcrtomb
+-- Looking for wcrtomb - found
+-- Looking for wcscmp
+-- Looking for wcscmp - found
+-- Looking for wcscpy
+-- Looking for wcscpy - found
+-- Looking for wcslen
+-- Looking for wcslen - found
+-- Looking for wctomb
+-- Looking for wctomb - found
+-- Looking for _fseeki64
+-- Looking for _fseeki64 - found
+-- Looking for _get_timezone
+-- Looking for _get_timezone - found
+-- Looking for ctime_s
+-- Looking for ctime_s - found
+-- Looking for gmtime_s
+-- Looking for gmtime_s - found
+-- Looking for localtime_s
+-- Looking for localtime_s - found
+-- Looking for _mkgmtime
+-- Looking for _mkgmtime - found
+-- Looking for cygwin_conv_path
+-- Looking for cygwin_conv_path - not found
+-- Looking for fseeko
+-- Looking for fseeko - not found
+-- Looking for strerror_r
+-- Looking for strerror_r - not found
+-- Looking for strftime
+-- Looking for strftime - found
+-- Looking for vprintf
+-- Looking for vprintf - not found
+-- Looking for wmemcmp
+-- Looking for wmemcmp - not found
+-- Looking for wmemcpy
+-- Looking for wmemcpy - not found
+-- Looking for wmemmove
+-- Looking for wmemmove - not found
+-- Performing Test HAVE_STRUCT_VFSCONF
+-- Performing Test HAVE_STRUCT_VFSCONF - Failed
+-- Performing Test HAVE_STRUCT_XVFSCONF
+-- Performing Test HAVE_STRUCT_XVFSCONF - Failed
+-- Performing Test HAVE_STRUCT_STATFS
+-- Performing Test HAVE_STRUCT_STATFS - Failed
+-- Performing Test HAVE_READDIR_R
+-- Performing Test HAVE_READDIR_R - Failed
+-- Performing Test HAVE_DIRFD
+-- Performing Test HAVE_DIRFD - Failed
+-- Performing Test HAVE_READLINKAT
+-- Performing Test HAVE_READLINKAT - Failed
+-- Performing Test MAJOR_IN_MKDEV
+-- Performing Test MAJOR_IN_MKDEV - Failed
+-- Performing Test MAJOR_IN_SYSMACROS
+-- Performing Test MAJOR_IN_SYSMACROS - Failed
+-- Looking for EFTYPE
+-- Looking for EFTYPE - not found
+-- Looking for EILSEQ
+-- Looking for EILSEQ - found
+-- Looking for D_MD_ORDER
+-- Looking for D_MD_ORDER - not found
+-- Looking for INT32_MAX
+-- Looking for INT32_MAX - found
+-- Looking for INT32_MIN
+-- Looking for INT32_MIN - found
+-- Looking for INT64_MAX
+-- Looking for INT64_MAX - found
+-- Looking for INT64_MIN
+-- Looking for INT64_MIN - found
+-- Looking for INTMAX_MAX
+-- Looking for INTMAX_MAX - found
+-- Looking for INTMAX_MIN
+-- Looking for INTMAX_MIN - found
+-- Looking for UINT32_MAX
+-- Looking for UINT32_MAX - found
+-- Looking for UINT64_MAX
+-- Looking for UINT64_MAX - found
+-- Looking for UINTMAX_MAX
+-- Looking for UINTMAX_MAX - found
+-- Looking for SIZE_MAX
+-- Looking for SIZE_MAX - found
+-- Looking for SSIZE_MAX
+-- Looking for SSIZE_MAX - not found
+-- Performing Test HAVE_STRUCT_TM_TM_GMTOFF
+-- Performing Test HAVE_STRUCT_TM_TM_GMTOFF - Failed
+-- Performing Test HAVE_STRUCT_TM___TM_GMTOFF
+-- Performing Test HAVE_STRUCT_TM___TM_GMTOFF - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_BIRTHTIME
+-- Performing Test HAVE_STRUCT_STAT_ST_BIRTHTIME - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_BIRTHTIMESPEC_TV_NSEC
+-- Performing Test HAVE_STRUCT_STAT_ST_BIRTHTIMESPEC_TV_NSEC - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIMESPEC_TV_NSEC
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIMESPEC_TV_NSEC - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIME_N
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIME_N - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_UMTIME
+-- Performing Test HAVE_STRUCT_STAT_ST_UMTIME - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIME_USEC
+-- Performing Test HAVE_STRUCT_STAT_ST_MTIME_USEC - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_BLKSIZE
+-- Performing Test HAVE_STRUCT_STAT_ST_BLKSIZE - Failed
+-- Performing Test HAVE_STRUCT_STAT_ST_FLAGS
+-- Performing Test HAVE_STRUCT_STAT_ST_FLAGS - Failed
+-- Looking for stddef.h
+-- Looking for stddef.h - found
+-- Check size of short
+-- Check size of short - done
+-- Check size of int
+-- Check size of int - done
+-- Check size of long
+-- Check size of long - done
+-- Check size of long long
+-- Check size of long long - done
+-- Check size of unsigned short
+-- Check size of unsigned short - done
+-- Check size of unsigned
+-- Check size of unsigned - done
+-- Check size of unsigned long
+-- Check size of unsigned long - done
+-- Check size of unsigned long long
+-- Check size of unsigned long long - done
+-- Check size of __int64
+-- Check size of __int64 - done
+-- Check size of unsigned __int64
+-- Check size of unsigned __int64 - done
+-- Check size of int16_t
+-- Check size of int16_t - done
+-- Check size of int32_t
+-- Check size of int32_t - done
+-- Check size of int64_t
+-- Check size of int64_t - done
+-- Check size of intmax_t
+-- Check size of intmax_t - done
+-- Check size of uint8_t
+-- Check size of uint8_t - done
+-- Check size of uint16_t
+-- Check size of uint16_t - done
+-- Check size of uint32_t
+-- Check size of uint32_t - done
+-- Check size of uint64_t
+-- Check size of uint64_t - done
+-- Check size of uintmax_t
+-- Check size of uintmax_t - done
+-- Check size of dev_t
+-- Check size of dev_t - done
+-- Check size of gid_t
+-- Check size of gid_t - failed
+-- Check size of id_t
+-- Check size of id_t - failed
+-- Check size of mode_t
+-- Check size of mode_t - failed
+-- Check size of off_t
+-- Check size of off_t - done
+-- Check size of size_t
+-- Check size of size_t - done
+-- Check size of ssize_t
+-- Check size of ssize_t - failed
+-- Check size of uid_t
+-- Check size of uid_t - failed
+-- Check size of pid_t
+-- Check size of pid_t - failed
+-- Check size of intptr_t
+-- Check size of intptr_t - done
+-- Check size of uintptr_t
+-- Check size of uintptr_t - done
+-- Check size of wchar_t
+-- Check size of wchar_t - done
+-- Checking _FILE_OFFSET_BITS for large files
+-- Checking _FILE_OFFSET_BITS for large files - not needed
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBC
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_RMD160_LIBC
+-- Checking support for ARCHIVE_CRYPTO_RMD160_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBC
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC2
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC2 -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC2
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC2 -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC2
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC2 -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC3
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBC3 -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC3
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBC3 -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC3
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBC3 -- not found
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBSYSTEM
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBSYSTEM -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBSYSTEM
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBSYSTEM -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBSYSTEM
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBSYSTEM -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBSYSTEM
+-- Checking support for ARCHIVE_CRYPTO_SHA384_LIBSYSTEM -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBSYSTEM
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBSYSTEM -- not found
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBMD
+-- Checking support for ARCHIVE_CRYPTO_MD5_LIBMD -- not found
+-- Checking support for ARCHIVE_CRYPTO_RMD160_LIBMD
+-- Checking support for ARCHIVE_CRYPTO_RMD160_LIBMD -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBMD
+-- Checking support for ARCHIVE_CRYPTO_SHA1_LIBMD -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBMD
+-- Checking support for ARCHIVE_CRYPTO_SHA256_LIBMD -- not found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBMD
+-- Checking support for ARCHIVE_CRYPTO_SHA512_LIBMD -- not found
+-- Checking support for ARCHIVE_CRYPTO_MD5_WIN
+-- Checking support for ARCHIVE_CRYPTO_MD5_WIN -- found
+-- Checking support for ARCHIVE_CRYPTO_SHA1_WIN
+-- Checking support for ARCHIVE_CRYPTO_SHA1_WIN -- found
+-- Checking support for ARCHIVE_CRYPTO_SHA256_WIN
+-- Checking support for ARCHIVE_CRYPTO_SHA256_WIN -- found
+-- Checking support for ARCHIVE_CRYPTO_SHA384_WIN
+-- Checking support for ARCHIVE_CRYPTO_SHA384_WIN -- found
+-- Checking support for ARCHIVE_CRYPTO_SHA512_WIN
+-- Checking support for ARCHIVE_CRYPTO_SHA512_WIN -- found
+-- Performing Test HAVE_VISIBILITY_ATTR
+-- Performing Test HAVE_VISIBILITY_ATTR - Failed
+-- Configuring done (169.7s)
+-- Generating done (0.2s)
+-- Build files have been written to: D:/build/relayup-v0.2.6/build-release
+适用于 .NET Framework MSBuild 版本 17.14.60+43b635718
+
+  1>Checking Build System
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  adler32.c
+  compress.c
+  crc32.c
+  deflate.c
+  gzclose.c
+  gzlib.c
+  gzread.c
+  gzwrite.c
+  infback.c
+  inffast.c
+  inflate.c
+  inftrees.c
+  trees.c
+  uncompr.c
+  zutil.c
+  正在生成代码...
+  relayup_zlib.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_zlib.lib
+  Building Custom Rule D:/build/relayup-v0.2.6/third_party/libarchive/libarchive/CMakeLists.txt
+  archive_acl.c
+  archive_check_magic.c
+  archive_cryptor.c
+  archive_digest.c
+  archive_entry.c
+  archive_entry_sparse.c
+  archive_entry_xattr.c
+  archive_hmac.c
+  archive_ppmd8.c
+  archive_rb.c
+  archive_read.c
+  archive_read_add_passphrase.c
+  archive_read_append_filter.c
+  archive_read_open_fd.c
+  archive_read_open_file.c
+  archive_read_open_filename.c
+  archive_read_support_filter_gzip.c
+  archive_read_support_filter_none.c
+  archive_read_support_format_tar.c
+  archive_read_support_format_zip.c
+  正在生成代码...
+  正在编译...
+  archive_string.c
+  archive_string_sprintf.c
+  archive_util.c
+  archive_virtual.c
+  archive_entry_copy_bhfi.c
+  archive_windows.c
+  正在生成代码...
+  archive_static.vcxproj -> D:\build\relayup-v0.2.6\build-release\third_party\libarchive\libarchive\Release\archive.lib
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  mini_json.cpp
+  base64.cpp
+  sha256.cpp
+  binary_delta.cpp
+  binary_delta_create.cpp
+  verifier.cpp
+  signer.cpp
+  random.cpp
+  journal.cpp
+  lock.cpp
+  provider_file.cpp
+  http_provider.cpp
+  http_provider_download.cpp
+  archive.cpp
+  applier.cpp
+  transaction.cpp
+  transaction_apply.cpp
+  health_common.cpp
+  ffi.cpp
+  platform_signature.cpp
+  正在生成代码...
+  正在编译...
+  platform_info.cpp
+  isolation.cpp
+  helper_protocol.cpp
+  helper_config_file.cpp
+  update_manager.cpp
+  update_manager_stage.cpp
+  update_manager_apply.cpp
+  update_state.cpp
+  auto_check.cpp
+  ui.cpp
+  webview_ui.cpp
+  self_update.cpp
+  bootstrap.cpp
+  process_win.cpp
+  health_win.cpp
+  http_transport_win.cpp
+  helper_client_win.cpp
+  正在生成代码...
+  tweetnacl.c
+  relayup_core.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_core.lib
+  Copying installer UI assets
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  relayup_main.cpp
+  helper_main_win.cpp
+  fake_worker.cpp
+  bootstrap_main.cpp
+  demo_main.cpp
+  delta_main.cpp
+  integration_main.cpp
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  sign_main.cpp
+  relayup_delta.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_delta.exe
+  relayup_fake_worker.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_fake_worker.exe
+  relayup_demo.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_demo.exe
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+  test_main.cpp
+  relayup_sign.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_sign.exe
+  relayup_integration.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_integration.exe
+  relayup_app.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_app.exe
+  relayup_boot.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_boot.exe
+  relayup_helper.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_helper.exe
+  test_core.cpp
+  test_manager.cpp
+  test_manager_features.cpp
+  test_archive_delta.cpp
+  archive_fixtures.cpp
+  test_archive_security.cpp
+  test_delta_streaming.cpp
+  test_http.cpp
+  test_platform_isolation.cpp
+  test_security.cpp
+  test_webview_ui.cpp
+  test_helper_protocol.cpp
+  test_apply_recovery.cpp
+  test_bootstrap.cpp
+  正在生成代码...
+  relayup_tests.vcxproj -> D:\build\relayup-v0.2.6\build-release\Release\relayup_tests.exe
+  Building Custom Rule D:/build/relayup-v0.2.6/CMakeLists.txt
+Test project D:/build/relayup-v0.2.6/build-release
+    Start 1: relayup_tests
+1/1 Test #1: relayup_tests ....................   Passed   12.71 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =  12.78 sec
+windows artifacts: D:\build\relayup-v0.2.6\out\relayup-v0.2.6-windows-x64.zip

@@ -1,0 +1,5 @@
+cef4ae6a8169a57cdd82e25b76394cc23b0d8fcf8b76048c3418eeb8e7d68bdf  relayup-v0.2.6-macos-arm64.tar.gz
+5fd28de5737d936007607c25f2881ac152b28431c4d239a38fe655d4fd42583c  relayup-v0.2.6-macos-arm64.dmg
+ab92094659c042f63ade140c871f488731748bf091ecdc39dc9c00fd37bca5fb  relayup-v0.2.6-windows-x64.zip
+d6945e31556596edc581242f1f6cd90509528da94dafca5af99a880a6308ac22  relayup-v0.2.6-linux-x86_64.tar.gz
+3ff4e83f39b8bc40776d5083f05d73b49d00b2cdf2adf286def216d861d56fe4  relayup-v0.2.6-source.tar.gz

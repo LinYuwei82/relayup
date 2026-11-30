@@ -1,0 +1,71 @@
+==> relayup 0.2.6 / macOS arm64
+    签名: Developer ID Application: Yuwei Lin (BMCUC4B6XX)
+    公证: profile notary-shared
+==> 构建 Release
+CMake Warning (deprecated) at third_party/libarchive/CMakeLists.txt:2 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Configuring done (0.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: /Users/lin/Projects/relayup/build-release
+[ 15%] Built target relayup_zlib
+[ 37%] Built target archive_static
+[ 72%] Built target relayup_core
+[ 74%] Built target relayup_delta
+[ 75%] Built target relayup_boot
+[ 77%] Built target relayup_demo
+[ 79%] Built target relayup_fake_worker
+[ 83%] Built target relayup_sign
+[ 83%] Built target relayup_app
+[ 85%] Built target relayup_integration
+[ 86%] Built target relayup_helper
+[100%] Built target relayup_tests
+==> 暂存产物
+==> 签名二进制
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_app: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_app: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_app: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_boot: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_boot: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_boot: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_demo: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_demo: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_demo: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_sign: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_sign: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_sign: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_delta: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_delta: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_delta: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_integration: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_integration: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_integration: satisfies its Designated Requirement
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_helper: replacing existing signature
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_helper: valid on disk
+/var/folders/yc/9mw41z7s1mq95d_h_s18001m0000gn/T//relayup-macos.CAJAvd/relayup-v0.2.6-macos-arm64/relayup_helper: satisfies its Designated Requirement
+==> 生成 tar.gz 与 dmg
+==> 签名 dmg
+/Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg: valid on disk
+/Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg: satisfies its Designated Requirement
+==> 公证 dmg（notarytool --wait）
+==> 装订并校验
+Processing: /Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg
+Processing: /Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg
+The staple and validate action worked!
+Processing: /Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg
+The validate action worked!
+/Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg: accepted
+source=Notarized Developer ID
+==> 生成校验和
+
+完成:
+-rw-r--r--@ 1 lin  staff   2.2M 11 30 09:44 /Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.dmg
+-rw-r--r--@ 1 lin  staff   1.7M 11 30 09:44 /Users/lin/Projects/relayup/dist/v0.2.6/relayup-v0.2.6-macos-arm64.tar.gz
+-rw-r--r--@ 1 lin  staff   197B 11 30 09:44 /Users/lin/Projects/relayup/dist/v0.2.6/SHA256SUMS-macos.txt

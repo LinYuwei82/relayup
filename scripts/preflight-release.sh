@@ -121,8 +121,7 @@ if [ -n "$VERSION" ]; then
   check_version_refs README.md \
     'v[0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
     '版本声明'
-  # ci.yml 目前仍有 Rust/crate 步骤（后续删除）；这里只要求出现的版本引用与 VERSION 一致，
-  # 允许暂时没有版本引用。
+  # ci.yml 只要求出现的版本引用与 VERSION 一致，允许没有版本引用。
   check_version_refs .github/workflows/ci.yml \
     'relayup-[0-9][0-9A-Za-z.-]*|v[0-9][0-9A-Za-z.-]*' \
     '版本引用' 1
