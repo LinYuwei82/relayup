@@ -20,6 +20,11 @@ macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` �
 没有降级开关。
 `--unsigned` 自测包（文件名带 `-UNSIGNED`、无 dmg、无发布校验和）不得上传，也不得写进本目录「产物」列表。
 
+`package-macos.sh` 新增的「生成 `notarized-cdhashes.txt` → 公证 `Accepted` → 用 `notarytool log`
+的 `ticketContents` 逐项核对」流程尚未端到端真跑，将在下一次发版首次执行。任一二进制 CDHash
+未出现在 `ticketContents` 中即中止发布，不产出可发布 dmg。该约定不回溯 v0.3.2：既有 v0.3.2
+产物与 Release 资产不重发、不覆盖。
+
 ## 提交范围
 
 发版提交必须按路径显式添加（`git add <file> ...`），禁止使用 `git add -A` / `git add .` 盲加整个工作区。
