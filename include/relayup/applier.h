@@ -30,6 +30,8 @@ struct ApplyPolicy {
     std::vector<std::string> manifest_public_keys;
     bool require_platform_signature = false;
     bool require_notarization = false;
+    // macOS：公证 CDHash 清单路径（root 安装，来自公证 Accepted 的发布产物）。
+    std::filesystem::path notarized_cdhashes;
     bool require_signing_identity = false;
     // 降级模式：平台签名未签名/不受信时只记录不拒绝；默认 false 保持严格。
     bool allow_untrusted_platform_signature = false;

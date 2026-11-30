@@ -120,8 +120,10 @@ Result<void> verify_platform(detail::InstallTransaction &transaction)
     const ApplyPolicy &policy = transaction.policy;
     PlatformSignatureOptions options;
     options.enabled = policy.require_platform_signature ||
+                      policy.require_notarization ||
                       policy.require_signing_identity;
     options.require_notarization = policy.require_notarization;
+    options.notarized_cdhashes = policy.notarized_cdhashes;
     options.require_identity_match = policy.require_signing_identity;
     options.allow_untrusted = policy.allow_untrusted_platform_signature;
     if (options.require_identity_match) {

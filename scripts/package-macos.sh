@@ -173,6 +173,14 @@ if [ "$UNSIGNED" = 0 ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$STAGE/$bin"
     codesign --verify --strict --verbose=2 "$STAGE/$bin"
   done
+  echo "==> 生成公证 CDHash 清单"
+  CDHASH_RECORD="$STAGE/notarized-cdhashes.txt"
+  : > "$CDHASH_RECORD"
+  for bin in "${BINARIES[@]}"; do
+    hash="$(codesign -dvvv "$STAGE/$bin" 2>&1 | sed -n 's/^CDHash=//p' | head -1)"
+    [ -n "$hash" ] || die "无法读取 $bin 的 CDHash"
+    printf '%s\n' "$hash" >> "$CDHASH_RECORD"
+  done
 fi
 
 if [ "$UNSIGNED" = 1 ]; then
@@ -209,6 +217,24 @@ if ! grep -q "status: Accepted" "$NOTARY_LOG"; then
   cat "$NOTARY_LOG" >&2
   die "公证未通过（日志 ${NOTARY_LOG}）"
 fi
+
+echo "==> 核对公证记录中的 CDHash"
+SUBMISSION_ID="$(sed -n 's/^ *id: //p' "$NOTARY_LOG" | head -1)"
+[ -n "$SUBMISSION_ID" ] || die "无法从公证日志解析 submission id"
+NOTARY_JSON="$OUT_DIR/notarize-${VERSION}.json"
+xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" >"$NOTARY_JSON"
+python3 - "$CDHASH_RECORD" "$NOTARY_JSON" <<'PY' || die "公证记录与本地 CDHash 不一致"
+import json, sys
+record = [line.strip().lower() for line in open(sys.argv[1]) if line.strip()]
+log = json.load(open(sys.argv[2]))
+known = {entry.get("cdhash", "").lower()
+         for entry in log.get("ticketContents", []) if entry.get("cdhash")}
+missing = [hash for hash in record if hash not in known]
+if missing:
+    print("公证记录缺少 CDHash: " + ", ".join(missing), file=sys.stderr)
+    sys.exit(1)
+print("公证记录校验通过：%d 个 CDHash" % len(record))
+PY
 
 echo "==> 装订并校验"
 xcrun stapler staple "$OUT_DIR/$STAGE_NAME.dmg"

@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <fstream>
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -383,6 +384,75 @@ Result<void> run_tool(const std::string &exe, const std::vector<std::string> &ar
                       "平台签名校验失败：" + std::string(stage), std::string(stage));
 }
 
+Result<std::string> read_cd_hash(const std::filesystem::path &target)
+{
+    auto output = run_tool_capture("/usr/bin/codesign",
+                                   {"-dvvv", target.string()},
+                                   "platform-notarization");
+    if (!output)
+        return output.error();
+    std::istringstream stream(output.value());
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.rfind("CDHash=", 0) != 0)
+            continue;
+        std::string hash = lowercase(line.substr(7));
+        const bool hex = !hash.empty() &&
+                         hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+        if (hex)
+            return hash;
+    }
+    return make_error(ErrorCode::SignatureInvalid,
+                      "无法读取载荷 CDHash：" + target.string(),
+                      "platform-notarization");
+}
+
+Result<void> verify_notarized_cdhash(const std::filesystem::path &target,
+                                     const std::filesystem::path &record,
+                                     PlatformSignatureReport *report)
+{
+    auto cdhash = read_cd_hash(target);
+    if (!cdhash) {
+        if (report) {
+            report->status = "invalid";
+            report->message = cdhash.error().message;
+        }
+        return cdhash.error();
+    }
+    if (record.empty()) {
+        const std::string message = "未配置公证 CDHash 记录";
+        if (report) {
+            report->status = "invalid";
+            report->message = message;
+        }
+        return make_error(ErrorCode::Unsupported, message, "platform-notarization");
+    }
+    std::ifstream input(record);
+    if (!input) {
+        const std::string message = "无法读取公证 CDHash 记录：" + record.string();
+        if (report) {
+            report->status = "invalid";
+            report->message = message;
+        }
+        return make_error(ErrorCode::NotFound, message, "platform-notarization");
+    }
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto begin = line.find_first_not_of(" \t\r\n");
+        if (begin == std::string::npos)
+            continue;
+        const auto end = line.find_last_not_of(" \t\r\n");
+        if (lowercase(line.substr(begin, end - begin + 1)) == cdhash.value())
+            return {};
+    }
+    const std::string message = "载荷 CDHash 不在公证记录中：" + cdhash.value();
+    if (report) {
+        report->status = "invalid";
+        report->message = message;
+    }
+    return make_error(ErrorCode::SignatureInvalid, message, "platform-notarization");
+}
+
 } // namespace
 
 Result<void> verify_platform_signature(const std::filesystem::path &target,
@@ -414,14 +484,8 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
         report->status = "verified";
 
     if (options.require_notarization) {
-        auto notarized = run_tool("/usr/sbin/spctl",
-                                  {"--assess", "--type", "execute", target.string()},
-                                  "platform-notarization");
+        auto notarized = verify_notarized_cdhash(target, options.notarized_cdhashes, report);
         if (!notarized) {
-            if (report) {
-                report->status = "invalid";
-                report->message = "平台公证校验失败：" + notarized.error().message;
-            }
             if (options.allow_untrusted)
                 return {};
             return notarized;

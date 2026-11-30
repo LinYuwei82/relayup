@@ -83,6 +83,9 @@ bool parse_args(int argc, char **argv, Args &args)
             args.config.require_platform_signature = true;
         } else if (flag == "--require-notarization") {
             args.config.require_notarization = true;
+        } else if (flag == "--notarized-cdhashes") {
+            if (!next(args.config.notarized_cdhashes))
+                return false;
         } else if (flag == "--require-signing-identity") {
             args.config.require_signing_identity = true;
         } else if (flag == "--keep-backups") {

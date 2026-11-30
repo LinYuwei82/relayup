@@ -12,8 +12,12 @@ namespace relayup {
 // 未必可用；生产环境应在 UpdateOptions 中显式开启。
 struct PlatformSignatureOptions {
     bool enabled = false;
-    // 仅 macOS：追加 spctl 公证评估。无公证的开发包应保持 false。
+    // 仅 macOS：要求载荷 CDHash 出现在公证记录清单中。裸可执行文件没有
+    // 可装订的 ticket，因此不调用 spctl，而是比对发布时由公证结果生成的清单。
     bool require_notarization = false;
+    // 公证记录清单路径（每行一个 CDHash，十六进制）。清单来自公证 Accepted 的
+    // 发布产物，由 root 安装；为空时 require_notarization 直接失败。
+    std::filesystem::path notarized_cdhashes;
     // 要求新包的签名身份与 reference（旧版本同一可执行文件）一致：
     // - macOS: Identifier + TeamIdentifier；旧包为 ad-hoc 时要求同为 ad-hoc 且 Identifier 相同
     // - Windows: 签名证书 SHA-1 指纹一致
@@ -37,7 +41,7 @@ std::string classify_windows_trust_status(std::uint32_t status);
 std::string format_windows_trust_code(std::uint32_t status);
 
 // 校验安装目录中的可执行文件是否带有平台签名：
-// - macOS: codesign --verify --deep --strict [--spctl 公证] [身份一致性]
+// - macOS: codesign --verify --deep --strict [CDHash 公证记录] [身份一致性]
 // - Windows: WinVerifyTrust（Embedded Authenticode）[签名证书指纹一致性]
 // allow_untrusted=true 时，签名本身失败会写入 report 并返回成功；身份不一致仍失败。
 Result<void> verify_platform_signature(const std::filesystem::path &target,

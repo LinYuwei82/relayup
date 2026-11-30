@@ -119,13 +119,20 @@ Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCU
   worker 载荷使 journal 记录 `platform_signature_mode=strict`、`platform_signature_status=verified`，
   `state=committed`、客户端 exit 0。
 
-已知限制：`--require-notarization` 对裸可执行文件不可通过。其实现调用
-`spctl --assess --type execute <可执行文件>`；即使该二进制已签名且 notarytool 状态为
-`Accepted`，spctl 仍返回 `rejected (Unnotarized Developer ID)`，Apple 自带的 `/bin/echo`
-也返回 `does not seem to be an app`。因此该开关对裸文件载荷必然失败（journal
-`status=invalid`、`state=rolled_back`），只有 dmg 级别的 `spctl --type open` 能接受。
-要支持裸文件需要改为按 CDHash 查询公证记录或校验 app bundle。公证凭据保存在 Keychain
-profile `relayup-notary`，App 专用密码未写入仓库或日志。
+公证校验（按 CDHash 记录）：
+
+- 安装时追加 `--require-notarization --notarized-cdhashes <包内清单>`；安装脚本把清单复制到
+  `/Library/Application Support/com.relayup.helper/notarized-cdhashes.txt`（root:wheel 0644）。
+- `--require-notarization` 不再调用 `spctl`，改为读取该清单，把载荷
+  `codesign -dvvv` 的 CDHash 与清单逐行比对。清单由 `scripts/package-macos.sh` 在
+  公证 `Accepted` 后用 `notarytool log` 的 `ticketContents` 核对，对裸可执行文件同样有效。
+- 实测（submission `736dab87-…` 的 `ticketContents`，worker CDHash `8fa19c90…`）：
+  记录内 CDHash → journal `strict/verified`、`committed`、客户端 exit 0；
+  已签名但未公证的 CDHash（`54812454…`）→ `invalid`、`rolled_back`、exit 8，
+  helper 日志 `载荷 CDHash 不在公证记录中`；
+  未配置记录 → 事务创建前拒绝（exit 7，日志 `未配置公证 CDHash 记录`）。
+- 清单由安装脚本以 `root:wheel 0644` 安装；缺失即失败，不会静默放行。
+- 公证凭据保存在 Keychain profile `relayup-notary`，App 专用密码未写入仓库或日志。
 
 查进程时注意：`ps -axo user,pid,comm | grep -F '[com.relayup.helper]'` 查不到属预期，
 `-F` 把方括号当作字面量，实际在找带方括号的字符串；应使用

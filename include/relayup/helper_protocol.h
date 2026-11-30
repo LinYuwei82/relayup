@@ -38,6 +38,8 @@ struct HelperConfig {
     std::string service_account_sid;
     bool require_platform_signature = false;
     bool require_notarization = false;
+    // macOS：公证 CDHash 清单绝对路径（root 安装）。
+    std::string notarized_cdhashes;
     bool require_signing_identity = false;
     bool allow_untrusted_platform_signature = false;
     int keep_backups = 1;

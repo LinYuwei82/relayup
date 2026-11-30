@@ -38,6 +38,7 @@ usage() {
        [--label <label>] [--service <mach-service>] [--keep-backups <n>] \\
        [--health-timeout-ms <n>] [--max-payload-bytes <n>] [--max-payload-files <n>] \\
        [--require-platform-signature] [--require-notarization] \\
+       [--notarized-cdhashes <file>] \\
        [--require-signing-identity] [--allow-unsigned] [--dry-run]
 EOF
 }
@@ -60,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --health-timeout-ms) HEALTH_TIMEOUT_MS="${2:-}"; shift 2 ;;
     --max-payload-bytes) MAX_PAYLOAD_BYTES="${2:-}"; shift 2 ;;
     --max-payload-files) MAX_PAYLOAD_FILES="${2:-}"; shift 2 ;;
+    --notarized-cdhashes) NOTARIZED_CDHASHES="${2:-}"; shift 2 ;;
     --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --require-platform-signature|--require-notarization|--require-signing-identity)
@@ -106,6 +108,14 @@ fi
 CONSOLE_UID="$(id -u "$CONSOLE_USER")"
 CONSOLE_GID="$(id -g "$CONSOLE_USER")"
 
+RECORD_DIR="/Library/Application Support/${LABEL}"
+NOTARIZED_RECORD="${RECORD_DIR}/notarized-cdhashes.txt"
+if [[ -n "$NOTARIZED_CDHASHES" ]]; then
+  [[ "$NOTARIZED_CDHASHES" = /* && -f "$NOTARIZED_CDHASHES" ]] || {
+    echo "--notarized-cdhashes 必须是可读的绝对路径文件" >&2; exit 1;
+  }
+fi
+
 if [[ $ALLOW_UNSIGNED -eq 0 ]]; then
   if ! codesign --verify --strict --deep "$HELPER" >/dev/null 2>&1; then
     echo "助手签名校验失败；请用 Developer ID 签名后重试（开发可用 --allow-unsigned）" >&2
@@ -121,6 +131,7 @@ HELPER_ARGS=(--service "$SERVICE" --product "$PRODUCT" --install-root "$INSTALL_
 [[ -n "$CLIENT_IDENTIFIER" ]] && HELPER_ARGS+=(--client-identifier "$CLIENT_IDENTIFIER")
 [[ -n "$CLIENT_TEAM_ID" ]] && HELPER_ARGS+=(--client-team-id "$CLIENT_TEAM_ID")
 [[ $ALLOW_UNSIGNED -eq 1 ]] && HELPER_ARGS+=(--allow-unsigned-client)
+[[ -n "$NOTARIZED_CDHASHES" ]] && HELPER_ARGS+=(--notarized-cdhashes "$NOTARIZED_RECORD")
 if [[ ${#RELAUNCH_ARGS[@]} -gt 0 ]]; then
   for arg in "${RELAUNCH_ARGS[@]}"; do HELPER_ARGS+=(--relaunch-arg "$arg"); done
 fi
@@ -156,6 +167,10 @@ fi
 
 install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools
 install -m 755 -o root -g wheel "$HELPER" "$HELPER_PATH"
+if [[ -n "$NOTARIZED_CDHASHES" ]]; then
+  install -d -m 755 -o root -g wheel "$RECORD_DIR"
+  install -m 644 -o root -g wheel "$NOTARIZED_CDHASHES" "$NOTARIZED_RECORD"
+fi
 "$HELPER_PATH" "${HELPER_ARGS[@]}" --check
 printf '%s\n' "$CONTENT" > "$PLIST"
 chown root:wheel "$PLIST"

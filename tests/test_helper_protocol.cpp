@@ -57,6 +57,7 @@ void test_helper_protocol()
     windows.health_timeout = std::chrono::milliseconds{12345};
     windows.max_payload_bytes = 1234567;
     windows.max_payload_files = 4567;
+    windows.notarized_cdhashes = "/Library/Application Support/com.relayup.helper/notarized-cdhashes.txt";
     CHECK(relayup::validate_helper_config(windows).ok());
     auto reloaded = relayup::parse_helper_config(relayup::helper_config_json(windows));
     CHECK(reloaded.ok());
@@ -75,6 +76,7 @@ void test_helper_protocol()
         CHECK(actual.client_exe == windows.client_exe);
         CHECK(actual.require_platform_signature == windows.require_platform_signature);
         CHECK(actual.require_notarization == windows.require_notarization);
+        CHECK(actual.notarized_cdhashes == windows.notarized_cdhashes);
         CHECK(actual.require_signing_identity == windows.require_signing_identity);
         CHECK(actual.allow_untrusted_platform_signature ==
               windows.allow_untrusted_platform_signature);

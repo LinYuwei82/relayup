@@ -78,6 +78,7 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
     if (const auto *v = root.find("require_signed_client")) config.require_signed_client = v->as_bool(true);
     if (const auto *v = root.find("require_platform_signature")) config.require_platform_signature = v->as_bool(false);
     if (const auto *v = root.find("require_notarization")) config.require_notarization = v->as_bool(false);
+    config.notarized_cdhashes = member_string(root, "notarized_cdhashes");
     if (const auto *v = root.find("require_signing_identity")) config.require_signing_identity = v->as_bool(false);
     if (const auto *v = root.find("allow_untrusted_platform_signature"))
         config.allow_untrusted_platform_signature = v->as_bool(false);
@@ -120,6 +121,7 @@ std::string helper_config_json(const HelperConfig &config)
     root.set("require_signed_client", json::Value::make_bool(config.require_signed_client));
     root.set("require_platform_signature", json::Value::make_bool(config.require_platform_signature));
     root.set("require_notarization", json::Value::make_bool(config.require_notarization));
+    root.set("notarized_cdhashes", json::Value::make_string(config.notarized_cdhashes));
     root.set("require_signing_identity", json::Value::make_bool(config.require_signing_identity));
     root.set("allow_untrusted_platform_signature",
              json::Value::make_bool(config.allow_untrusted_platform_signature));
@@ -150,6 +152,7 @@ ApplyPolicy helper_policy(const HelperConfig &config)
     policy.manifest_public_keys = config.manifest_public_keys;
     policy.require_platform_signature = config.require_platform_signature;
     policy.require_notarization = config.require_notarization;
+    policy.notarized_cdhashes = config.notarized_cdhashes;
     policy.require_signing_identity = config.require_signing_identity;
     policy.allow_untrusted_platform_signature = config.allow_untrusted_platform_signature;
     policy.enforce_helper_boundary = true;
