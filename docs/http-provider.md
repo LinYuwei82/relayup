@@ -159,7 +159,20 @@ If-Range: <ETag 或 Last-Modified>
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
 
-### 5.1 SPKI pinning 决策：暂不实现
+### 5.1 生产 feed 域名、备案与证书
+
+更新 feed 的公网基址是 `https://dl.xiaotu.online`，CNAME 到 `xiaotu-update-sz.oss-cn-shenzhen.aliyuncs.com`
+（深圳 `oss-cn-shenzhen`，bucket ACL `public-read`，对象需显式 `public-read` 才能匿名读）。
+CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产物、拉取清单与产物后清理前缀。
+
+- 备案：已通过，备案/许可证编号 **粤ICP备2026190345号**，审核通过日期 **2026-11-25**。
+- 证书：DigiCert DV，`CN=dl.xiaotu.online`（SAN 含 `www.dl.xiaotu.online`），有效期至 **2027-02-12**；
+  证书手动上传并绑定在 OSS 自定义域名上，**不是自动续期**，到期前必须重新签发并更新绑定，否则 TLS 校验失败、
+  `HttpProvider` 会按不可重试的 `Network` 错误中止。
+- `pre.xiaotu.online` 指向站点 bucket `xiaotu-site-sz`，不承载更新 feed，不要往那里放测试或发布产物。
+- `dl.xiaotu.com` / `pre.xiaotu.com` 无 DNS 记录，不可用；不要把基址写回 `.com`。
+
+### 5.2 SPKI pinning 决策：暂不实现
 
 当前版本**不做**证书 / SPKI pinning，明确依赖系统信任库 + Ed25519 签名：
 
