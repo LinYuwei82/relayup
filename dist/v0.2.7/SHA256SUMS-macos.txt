@@ -1,2 +1,0 @@
-a15d3421601f5ba3fc7f738fcda8ad645bbb920958ae09fddd6a246fdf5b4815  relayup-v0.2.7-macos-arm64.tar.gz
-101a813b24732df8f8457cfbb2f1b1d7a6aad95a44059f58e9a3fbfc7676d41c  relayup-v0.2.7-macos-arm64.dmg

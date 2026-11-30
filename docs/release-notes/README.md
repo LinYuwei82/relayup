@@ -20,6 +20,12 @@ macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` �
 没有降级开关。
 `--unsigned` 自测包（文件名带 `-UNSIGNED`、无 dmg、无发布校验和）不得上传，也不得写进本目录「产物」列表。
 
+## 提交范围
+
+发版提交必须按路径显式添加（`git add <file> ...`），禁止使用 `git add -A` / `git add .` 盲加整个工作区。
+工作区常含 `dist/` 发布产物、构建目录与临时文件；`dist/` 已加入 `.gitignore`，不得进入版本库，
+否则会把历史二进制带进 release 的对应源码包。
+
 ## 写法
 
 - 第一行标题固定为 `# relayup vX.Y.Z`，第二行写发布日期（`YYYY-MM-DD`）。
