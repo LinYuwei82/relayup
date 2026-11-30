@@ -1,6 +1,6 @@
 # relayup v2 协议与破坏性升级说明
 
-v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2、Rust crate 0.2.6**。
+v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2、Rust crate 0.2.7**。
 
 ## 1. 破坏性变更与升级顺序
 
@@ -10,7 +10,7 @@ v2 **不读取或静默回退到 v1 journal、v1 helper 请求或 RLDP1 补丁**
 
 1. 先让旧事务进入 `committed` 或 `rolled_back` 终态，不要在旧事务中途替换更新组件。
 2. 同时部署 v2 组件；保留旧事务目录仅作诊断，不把旧 journal 交给 v2。
-3. 宿主改用 v2 `UpdateOptions` / C ABI 4 / Rust 0.2.6，并在应用真正可用后接入 ready 报告。
+3. 宿主改用 v2 `UpdateOptions` / C ABI 4 / Rust 0.2.7，并在应用真正可用后接入 ready 报告。
 4. 特权安装重新运行 v2 helper 安装命令，写入包含 `product`、`relaunch_exe`、公钥和资源上限的可信配置。
 5. 发布端将归档清单补上 `expanded_size`，并用 `relayup_delta` 重新生成 RLDP2 补丁。
 
@@ -136,6 +136,6 @@ cargo publish --dry-run --allow-dirty --locked
 cargo run --example update_demo -- --help
 ```
 
-本地 path 依赖指向仓库根，例如 `relayup = { path = "../relayup" }`。crate 版本为 0.2.6，声明并验证的 MSRV 为 Rust 1.85；构建仍需要 CMake、C++23 编译器，Linux 还需要 libcurl 开发包。这里只保证 package 与 publish dry-run 流程，不代表已经真实发布到 crates.io。
+本地 path 依赖指向仓库根，例如 `relayup = { path = "../relayup" }`。crate 版本为 0.2.7，声明并验证的 MSRV 为 Rust 1.85；构建仍需要 CMake、C++23 编译器，Linux 还需要 libcurl 开发包。这里只保证 package 与 publish dry-run 流程，不代表已经真实发布到 crates.io。
 
 项目继续采用 **AGPL-3.0-only**。release 的完整对应源码包与二进制使用同一 tag/commit，包含全部 vendored 源码、构建脚本、`Cargo.lock`、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit 与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。
