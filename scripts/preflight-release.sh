@@ -102,13 +102,35 @@ if [ -n "$VERSION" ]; then
     fail "Cargo.lock 中 relayup 版本为 ${LOCK_VERSION:-<空>}，与 Cargo.toml 的 $VERSION 不一致"
   fi
 
-  for f in README.md docs/v2-protocol.md .github/workflows/ci.yml; do
-    if grep -Fq "$VERSION" "$f"; then
-      ok "$f 含版本 $VERSION"
-    else
-      fail "$f 缺少版本 ${VERSION}（先运行 scripts/bump-version.sh）"
+  check_version_refs() {
+    local file="$1" ctx="$2" label="$3"
+    local refs v bad=0
+    refs="$(grep -oE "$ctx" "$file" \
+      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sort -u)"
+    if [ -z "$refs" ]; then
+      fail "$file 未找到${label}（先运行 scripts/bump-version.sh）"
+      return
     fi
-  done
+    for v in $refs; do
+      if [ "$v" != "$VERSION" ]; then
+        fail "$file 的${label}包含 $v，与 Cargo.toml 的 $VERSION 不一致"
+        bad=1
+      fi
+    done
+    if [ "$bad" = 0 ]; then
+      ok "$file ${label} = $VERSION"
+    fi
+  }
+
+  check_version_refs README.md \
+    'Rust crate 为 [0-9][0-9A-Za-z.-]*|v[0-9][0-9A-Za-z.-]*|relayup-[0-9][0-9A-Za-z.-]*\.crate|crate [0-9][0-9A-Za-z.-]* 的 MSRV|本次 [0-9][0-9A-Za-z.-]* 采用' \
+    '版本声明'
+  check_version_refs docs/v2-protocol.md \
+    'Rust crate [0-9][0-9A-Za-z.-]*|Rust [0-9][0-9A-Za-z.-]*|crate 版本为 [0-9][0-9A-Za-z.-]*' \
+    '版本声明'
+  check_version_refs .github/workflows/ci.yml \
+    'relayup-[0-9][0-9A-Za-z.-]*' \
+    'crate 版本引用'
 
   CRATE_VERSION="$(grep -oE 'relayup-[0-9]+\.[0-9]+\.[0-9]+\.crate' .github/workflows/ci.yml \
     | head -1 | sed -E 's/^relayup-(.*)\.crate$/\1/')"
