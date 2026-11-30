@@ -2,11 +2,11 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.5。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.6。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建、`ctest` 与
 > Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
-> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.2.5 真实发布）。
+> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.2.6 真实发布）。
 > 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
@@ -444,7 +444,7 @@ if checked.available {
 ```
 
 - 本地依赖指向 **crate/仓库根**（按实际 checkout 调整）：`relayup = { path = "../relayup" }`，不再指向
-  `rust/relayup`。crate 0.2.5 的 MSRV 为 Rust 1.85；`build.rs` 从 `CARGO_MANIFEST_DIR` 定位自包含 CMake 源码并构建
+  `rust/relayup`。crate 0.2.6 的 MSRV 为 Rust 1.85；`build.rs` 从 `CARGO_MANIFEST_DIR` 定位自包含 CMake 源码并构建
   `relayup_core`（Release；MSVC 多配置同样强制 Release）。构建机需要 CMake 与 C++23 编译器，Linux 还需要 libcurl 开发包。
   当前仅验证 package / publish dry-run，尚未执行真实 crates.io 发布。
 - `public_key` 必填，同时用于清单验签和 journal 绑定；轮换期用
@@ -717,7 +717,7 @@ cargo publish --dry-run --allow-dirty --locked
 cargo +1.85.0 check --locked
 ```
 
-CI 还会显式解包 `target/package/relayup-0.2.5.crate`，在解包目录独立执行 `cargo test --locked`。
+CI 还会显式解包 `target/package/relayup-0.2.6.crate`，在解包目录独立执行 `cargo test --locked`。
 
 ### 发布端签名流程
 
@@ -834,13 +834,13 @@ CI 还会显式解包 `target/package/relayup-0.2.5.crate`，在解包目录独�
 export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
 
 # 方式 A：tag 已创建并推送到两个远端后，一次跑完构建、发布与校验
-scripts/release-local.sh --tag v0.2.5
+scripts/release-local.sh --tag v0.2.6
 
-# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.2.5 采用的方式）
-scripts/release-local.sh --tag v0.2.5 --build-only
-git tag -a v0.2.5 -m "relayup v0.2.5"
-git push origin v0.2.5 && git push github v0.2.5
-scripts/release-local.sh --tag v0.2.5 --resume
+# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.2.6 采用的方式）
+scripts/release-local.sh --tag v0.2.6 --build-only
+git tag -a v0.2.6 -m "relayup v0.2.6"
+git push origin v0.2.6 && git push github v0.2.6
+scripts/release-local.sh --tag v0.2.6 --resume
 ```
 
 脚本本身不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
@@ -1034,7 +1034,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.2.5 --output dist/v0.2.5
+scripts/package-macos.sh --version v0.2.6 --output dist/v0.2.6
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，
