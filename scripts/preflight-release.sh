@@ -15,8 +15,8 @@ usage() {
 
 检查项:
   1. 工作区是否干净、当前分支是否 main
-  2. Cargo.toml 版本格式、Cargo.lock 版本是否一致
-  3. README / docs / ci.yml 中的版本引用是否已同步
+  2. CMakeLists.txt 中 project() 的 VERSION 格式
+  3. CMakeLists / README / ci.yml 中的版本声明是否一致
   4. 发行说明 docs/release-notes/v<版本>.md 是否存在
   5. tag v<版本> 是否已存在，以及是否指向 HEAD
   6. origin（Gitee）与 github（GitHub）的 main、tag 是否与本地一致
@@ -80,40 +80,36 @@ else
 fi
 
 section "版本号"
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+VERSION="$(awk '/^project\(relayup([[:space:]]|$)/{f=1} f && /^[[:space:]]*VERSION[[:space:]]/{print $2; exit}' CMakeLists.txt)"
 if [ -z "$VERSION" ]; then
-  fail "无法从 Cargo.toml 读取 version"
+  fail "无法从 CMakeLists.txt 读取 project() VERSION"
   VERSION=""
 else
   if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    ok "Cargo.toml 版本 $VERSION"
+    ok "CMakeLists.txt 版本 $VERSION"
   else
-    fail "Cargo.toml 版本格式无效: $VERSION"
+    fail "CMakeLists.txt 版本格式无效: $VERSION"
   fi
 fi
 
 if [ -n "$VERSION" ]; then
   TAG="v$VERSION"
-  LOCK_VERSION="$(awk '/^name = "relayup"$/ { f=1; next } f && /^version = / { print; exit }' Cargo.lock \
-    | sed 's/^version = "\(.*\)"$/\1/')"
-  if [ "$LOCK_VERSION" = "$VERSION" ]; then
-    ok "Cargo.lock 版本 $LOCK_VERSION"
-  else
-    fail "Cargo.lock 中 relayup 版本为 ${LOCK_VERSION:-<空>}，与 Cargo.toml 的 $VERSION 不一致"
-  fi
-
   check_version_refs() {
-    local file="$1" ctx="$2" label="$3"
+    local file="$1" ctx="$2" label="$3" allow_empty="${4:-0}"
     local refs v bad=0
     refs="$(grep -oE "$ctx" "$file" \
       | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sort -u)"
     if [ -z "$refs" ]; then
-      fail "$file 未找到${label}（先运行 scripts/bump-version.sh）"
+      if [ "$allow_empty" = 1 ]; then
+        ok "$file 无${label}"
+      else
+        fail "$file 未找到${label}（先运行 scripts/bump-version.sh）"
+      fi
       return
     fi
     for v in $refs; do
       if [ "$v" != "$VERSION" ]; then
-        fail "$file 的${label}包含 $v，与 Cargo.toml 的 $VERSION 不一致"
+        fail "$file 的${label}包含 $v，与 CMakeLists.txt 的 $VERSION 不一致"
         bad=1
       fi
     done
@@ -123,22 +119,13 @@ if [ -n "$VERSION" ]; then
   }
 
   check_version_refs README.md \
-    'Rust crate 为 [0-9][0-9A-Za-z.-]*|v[0-9][0-9A-Za-z.-]*|relayup-[0-9][0-9A-Za-z.-]*\.crate|crate [0-9][0-9A-Za-z.-]* 的 MSRV|本次 [0-9][0-9A-Za-z.-]* 采用' \
+    'v[0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
     '版本声明'
-  check_version_refs docs/v2-protocol.md \
-    'Rust crate [0-9][0-9A-Za-z.-]*|Rust [0-9][0-9A-Za-z.-]*|crate 版本为 [0-9][0-9A-Za-z.-]*' \
-    '版本声明'
+  # ci.yml 目前仍有 Rust/crate 步骤（后续删除）；这里只要求出现的版本引用与 VERSION 一致，
+  # 允许暂时没有版本引用。
   check_version_refs .github/workflows/ci.yml \
-    'relayup-[0-9][0-9A-Za-z.-]*' \
-    'crate 版本引用'
-
-  CRATE_VERSION="$(grep -oE 'relayup-[0-9]+\.[0-9]+\.[0-9]+\.crate' .github/workflows/ci.yml \
-    | head -1 | sed -E 's/^relayup-(.*)\.crate$/\1/')"
-  if [ "$CRATE_VERSION" = "$VERSION" ]; then
-    ok "ci.yml crate 版本 $CRATE_VERSION"
-  else
-    fail "ci.yml crate 版本为 ${CRATE_VERSION:-<未找到>}，与 $VERSION 不一致"
-  fi
+    'relayup-[0-9][0-9A-Za-z.-]*|v[0-9][0-9A-Za-z.-]*' \
+    '版本引用' 1
 
   NOTES="docs/release-notes/${TAG}.md"
   if [ -f "$NOTES" ]; then
