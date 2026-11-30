@@ -461,24 +461,26 @@ except Exception:
 }
 
 upload_gitee_asset() {
-  local rid="$1" file="$2" name attempt code resp
+  local rid="$1" file="$2" name code resp
   name="$(basename "$file")"
   resp="$(mktemp "${TMPDIR:-/tmp}/gitee-upload.XXXXXX")"
-  for attempt in 1 2 3; do
-    code="$(curl -sS --max-time 600 --retry 2 --retry-delay 5 \
-      -o "$resp" -w '%{http_code}' -X POST \
+  # 上传是 POST，非幂等：不自动重试，失败后由 --resume 先删除同名附件再重传。
+  if ! code="$(curl -sS --max-time 600 -o "$resp" -w '%{http_code}' -X POST \
       "$(gitee_api)/releases/${rid}/attach_files" \
-      -F "access_token=${GITEE_TOKEN}" -F "file=@${file}")"
-    if [ "$code" = "201" ]; then
-      rm -f "$resp"
-      return 0
-    fi
-    echo "Gitee 上传 ${name} 失败 HTTP ${code}（第 ${attempt} 次）" >&2
-    sleep $((attempt * 10))
-  done
-  cat "$resp" >&2 || true
+      -F "access_token=${GITEE_TOKEN}" -F "file=@${file}")"; then
+    echo "Gitee 上传 ${name} 请求失败" >&2
+    cat "$resp" >&2 || true
+    rm -f "$resp"
+    return 1
+  fi
+  if [ "$code" != "201" ]; then
+    echo "Gitee 上传 ${name} 失败 HTTP ${code}；--resume 会先删除同名附件再重传" >&2
+    cat "$resp" >&2 || true
+    rm -f "$resp"
+    return 1
+  fi
   rm -f "$resp"
-  return 1
+  return 0
 }
 
 verify_gitee_assets() {
@@ -523,7 +525,7 @@ stage_gitee() {
     return
   fi
 
-  local rid api listing ids name id
+  local rid api listing ids name id del_code
   rid="$(gitee_release_id)" || die "无法创建或获取 Gitee 发行版 $TAG"
   log "Gitee release id=${rid}"
   api="$(gitee_api)"
@@ -544,8 +546,13 @@ for a in assets:
     while IFS=$'\t' read -r id aname; do
       [ -n "$id" ] || continue
       if [ "$aname" = "$name" ]; then
-        curl -sS --max-time 60 -o /dev/null -X DELETE \
-          "$api/releases/${rid}/attach_files/${id}?access_token=${GITEE_TOKEN}" || true
+        del_code="$(curl -sS --max-time 60 -o /dev/null -w '%{http_code}' -X DELETE \
+          "$api/releases/${rid}/attach_files/${id}?access_token=${GITEE_TOKEN}")" \
+          || die "Gitee 删除附件 $name 请求失败"
+        case "$del_code" in
+          200|204|404) ;;
+          *) die "Gitee 删除附件 $name 失败 HTTP $del_code" ;;
+        esac
       fi
     done < "$ids"
     upload_gitee_asset "$rid" "$DIST/$name" || die "Gitee 上传失败: $name"
