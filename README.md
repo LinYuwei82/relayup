@@ -5,8 +5,9 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.5。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建、`ctest` 与
-> Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`。
-> 未验证：UAC 提权交互、真实桌面会话、生产签名/公证、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
+> Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
+> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.2.5 真实发布）。
+> 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign、Windows Authenticode 和三平台特权 helper。
@@ -716,7 +717,7 @@ cargo publish --dry-run --allow-dirty --locked
 cargo +1.85.0 check --locked
 ```
 
-CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独立执行 `cargo test --locked`。
+CI 还会显式解包 `target/package/relayup-0.2.5.crate`，在解包目录独立执行 `cargo test --locked`。
 
 ### 发布端签名流程
 
@@ -811,29 +812,64 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
 发布时把 `patch_sha256`/`patch_size` 填到 `sha256`/`size`，`result_sha256`/`result_size` 照抄，
 `base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时整个增量更新失败，不会产生半成品。
 
-### 发布打包与签名流水线
+### 发布：本地脚本（唯一入口）
 
-[.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 或手动
-`workflow_dispatch` 时构建并打包：
+对外发布只由本机 `scripts/release-local.sh` 完成。CI 的 Release 工作流已改为仅手动触发，
+推送 `v*` tag 不会再自动构建或发布。
 
-- 对应源码：`relayup-<version>-source.tar.gz` 与 `SHA256SUMS-source.txt`，由 tag 对应的 `GITHUB_SHA`
-  通过 `git archive` 生成，包含全部 C++/Rust 源码、CMake/平台脚本、vendored 依赖、Cargo.lock 和许可；
-  release 会从解包后的源码包独立 configure 并构建 `relayup_core`。
-- macOS：`relayup-<version>-macos-<arch>.tar.gz` 与同名 `.dmg`。
-- Windows：`relayup-<version>-windows-x64.zip`。
-- Linux：`relayup-<version>-linux-<arch>.tar.gz`。
+产物：
+
+- 源码：`relayup-<tag>-source.tar.gz` 与 `SHA256SUMS-source.txt`，由本地 `git archive` 生成；
+  手动运行 CI 时，工作流还会从解包后的源码独立 configure 并构建 `relayup_core`。
+- macOS：`relayup-<tag>-macos-<arch>.tar.gz` 与同名 `.dmg`（当前构建机为 arm64）。
+- Windows：`relayup-<tag>-windows-x64.zip`（本地构建，未做 Authenticode 签名）。
+- Linux：`relayup-<tag>-linux-x86_64.tar.gz`（本地构建，不产出 deb/AppImage）。
 - 三平台二进制包均含 `relayup_app`、`relayup_boot`、`relayup_demo`、`relayup_sign`、`relayup_delta`、
-  `relayup_integration`、`relayup_helper`，以及 README、LICENSE、THIRD_PARTY_NOTICES 和 `SOURCE.txt`。
-  `SOURCE.txt` 记录对应 commit、源码包文件名和 SHA-256；各平台另有独立 SHA256SUMS。
-- 发布入口只有本机 `scripts/release-local.sh`；CI 的 Release 工作流已改为仅手动触发，推 tag 不会再自动发布。
+  `relayup_integration`、`relayup_helper`，以及 README、LICENSE、THIRD_PARTY_NOTICES 和 `SOURCE.txt`；
+  `SOURCE.txt` 记录对应 commit、源码包文件名；各平台另有独立 SHA256SUMS。
+
+用法：
+
+```bash
+export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
+
+# 方式 A：tag 已创建并推送到两个远端后，一次跑完构建、发布与校验
+scripts/release-local.sh --tag v0.2.5
+
+# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.2.5 采用的方式）
+scripts/release-local.sh --tag v0.2.5 --build-only
+git tag -a v0.2.5 -m "relayup v0.2.5"
+git push origin v0.2.5 && git push github v0.2.5
+scripts/release-local.sh --tag v0.2.5 --resume
+```
+
+脚本本身不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
+`--dry-run` 只打印将执行的远程命令与发布请求，不构建、不写产物、不调用发布 API；`--resume` 按阶段标记和已有产物
+跳过已完成步骤（不校验已有产物与 commit 的绑定）。SSH 只走密钥（BatchMode），凭据只读
+`GH_TOKEN` / `GITEE_TOKEN`。流程为：预检 → Windows（`D:/build/relayup-<tag>`）与 Debian 13
+（`~/build/relayup-<tag>`）全新目录并行构建 + 本机 macOS 签名公证打包 → 回拉产物到
+`dist/<tag>/` → 统一命名与 SHA256 → 发行说明 → GitHub draft 上传校验后 publish →
+Gitee 删同名附件后上传（校验 HTTP 201）→ 两端下载比对 SHA256。
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
-缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，CI 的 macOS 打包 job 与
-`scripts/preflight-release.sh` 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
+缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，`scripts/preflight-release.sh`
+与手动 CI 的 macOS 打包 job 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
 本机自测只能用 `scripts/package-macos.sh --unsigned`：产物名带 `-UNSIGNED`，不生成 dmg 与发布校验和，
 且禁止写入 `dist` 或上传为发行资产。
 
+待办（当前未实现，不要按已完成描述）：
+
+- 本地 Windows Authenticode 签名与 Inno 安装包未接入，发布物只有未签名 zip。
+- Linux 的 deb / AppImage 未接入，发布物只有 tar.gz。
+- macOS 只构建当前机器架构（arm64），Intel 或 universal 未支持。
+- CI 中 `publish` / `publish-gitee` job 仍保留：手动运行工作流并显式选择 tag ref 时仍会走 CI 发布；
+  计划移除或加禁用开关。手动在分支上运行只构建并上传 Actions artifacts，不发布。
+
 #### macOS：签名与公证
+
+本地发布使用钥匙串中的 Developer ID 证书和 `notary-shared` 公证 profile（可用
+`RELAYUP_SIGN_IDENTITY` / `RELAYUP_NOTARY_PROFILE` 覆盖），不需要下表 secrets；下表仅用于
+手动 CI 构建这条可选路径。
 
 | Secret | 用途 |
 | --- | --- |
@@ -844,29 +880,14 @@ CI 还会显式解包 `target/package/relayup-0.2.0.crate`，在解包目录独�
 | `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
 | `MACOS_NOTARY_PASSWORD` | App 专用密码（在 appleid.apple.com 生成） |
 
-流水线行为（发布必需，缺任一步即失败）：
+CI 手动构建时的行为（缺任一步即失败）：
 
 1. `codesign --options runtime --timestamp` 签 7 个可执行文件（含 boot/helper）并 `--verify`；
 2. 生成 `relayup-<version>-macos-<arch>.dmg`；
 3. `notarytool submit --wait` 提交 DMG，成功后 `stapler staple` 装订；
 4. 最后统一生成 SHA256。
 
-本机发布流程（唯一入口）：
-
-```bash
-export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
-scripts/release-local.sh --tag v0.2.5           # 正式发布
-scripts/release-local.sh --tag v0.2.5 --dry-run # 只打印，不构建/不发布
-```
-
-流程：创建并推送 annotated tag（推 tag 不再触发 CI）→ 预检 → Windows（`D:/build/relayup-<tag>`）
-与 Debian 13（`~/build/relayup-<tag>`）并行全新构建 + 本机 macOS 签名公证打包 → 回拉产物到
-`dist/<tag>/` → 统一命名与 SHA256 → 发行说明 → GitHub draft 上传校验后 publish →
-Gitee 删同名附件后上传（校验 HTTP 201）→ 两端下载比对 SHA256。SSH 只走密钥（BatchMode），
-支持 `--resume` 断点续跑。默认使用 Keychain profile `notary-shared`，可用 `RELAYUP_NOTARY_PROFILE` 覆盖。
-CI 的 Release 工作流已改为仅手动触发，推 tag 不再自动发布；`ci.yml` 构建检查不变。
-
-从零接入：
+（可选）CI 手动构建的凭据接入：
 
 1. 在 Apple Developer 后台创建 **Developer ID Application** 证书，从钥匙串导出为 `.p12`；
    在 Membership 页面记录 Team ID。
@@ -900,7 +921,7 @@ codesign --verify --strict --verbose=2 /Volumes/relayup*/relayup_app
 
 注意：
 
-- 公证只对 `.app` / `.dmg` / `.pkg` 生效，裸 Mach-O 无法装订，因此流水线额外产出 DMG；
+- 公证只对 `.app` / `.dmg` / `.pkg` 生效，裸 Mach-O 无法装订，因此打包流程额外产出 DMG；
   `tar.gz` 内的二进制由 Gatekeeper 在线校验。
 - 公证耗时通常几分钟，`--wait` 会阻塞到出结果；失败时 job 直接失败并保留日志。
 - 本地验证：
@@ -913,9 +934,10 @@ xcrun stapler validate app.dmg
 spctl --assess --type open --context context:primary-signature -v app.dmg
 ```
 
-#### Windows：PFX / Azure 云签名 / EV 硬件令牌
+#### Windows：CI 手动构建的可选签名（本地发布未接入）
 
-流水线按优先级选择一种方式：
+本地 `scripts/release-local.sh` 只产出未签名的 Windows zip，Authenticode 签名属于待办。
+以下方式仅适用于手动 CI 构建，CI 按优先级选择一种：
 
 1. **Azure Artifact Signing（推荐，云端 EV/HSM）**
 
@@ -986,7 +1008,7 @@ spctl --assess --type open --context context:primary-signature -v app.dmg
      --body "<THUMBPRINT>"
    ```
 
-   6. 运行 Release；流水线执行
+   6. 运行 Release；工作流执行
       `signtool sign /sha1 <thumbprint> /fd SHA256 /tr <RFC3161> /td SHA256`。
       本地验证：
 
@@ -995,8 +1017,8 @@ spctl --assess --type open --context context:primary-signature -v app.dmg
    Get-AuthenticodeSignature .\relayup_app.exe | Format-List Status
    ```
 
-   安全提示：release 只由 tag 或手动触发；请限制 tag 推送权限，自托管 runner 不要执行
-   不可信 PR 的代码。
+   安全提示：日常发布请使用本地脚本；CI 发布 job 仅在手动运行并显式选择 tag ref 时执行。
+   请限制 tag 推送权限，自托管 runner 不要执行不可信 PR 的代码。
 
 3. **PFX 证书（兼容路径）**
 
@@ -1009,29 +1031,14 @@ spctl --assess --type open --context context:primary-signature -v app.dmg
 
 macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 时间戳。
 
-本地复现 macOS 对应源码与二进制包（发布仍应使用 workflow 的签名/公证步骤）：
+本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release --parallel 4
-version="$(git describe --tags --always)"; arch="$(uname -m)"; commit="$(git rev-parse HEAD)"
-source_name="relayup-${version}-source"
-mkdir -p dist
-git archive --format=tar.gz --prefix="${source_name}/" -o "dist/${source_name}.tar.gz" "$commit"
-source_hash="$(shasum -a 256 "dist/${source_name}.tar.gz")"; source_hash="${source_hash%% *}"
-stage="$(mktemp -d)/relayup-${version}-macos-${arch}"; mkdir -p "$stage"
-cp README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
-printf 'Commit: %s\nSource: %s.tar.gz\nSHA-256: %s\n' \
-  "$commit" "$source_name" "$source_hash" > "$stage/SOURCE.txt"
-cp build-release/relayup_app build-release/relayup_boot build-release/relayup_demo \
-   build-release/relayup_sign build-release/relayup_delta \
-   build-release/relayup_integration build-release/relayup_helper "$stage/"
-mkdir -p "$stage/installer-ui" "$stage/macos"
-cp assets/installer/* "$stage/installer-ui/"
-cp platform/macos/com.relayup.helper.plist.in platform/macos/*-helper.sh "$stage/macos/"
-tar -C "$(dirname "$stage")" -czf "dist/relayup-${version}-macos-${arch}.tar.gz" "$(basename "$stage")"
-(cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS-local.txt)
+scripts/package-macos.sh --version v0.2.5 --output dist/v0.2.5
 ```
+
+完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，
+产物带 `-UNSIGNED` 且不可发布。
 
 ### 本地文件源 demo
 

@@ -9,9 +9,15 @@
 
 GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，否则两端内容会不一致。
 
+发布入口是本机 `scripts/release-local.sh`（唯一入口；CI Release 工作流只保留手动触发）。脚本不创建也不推送
+tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。也可以先用 `--build-only` 在当前 HEAD
+构建，打 tag 后再用 `--resume` 续跑发布；`--dry-run` 只打印命令，不构建、不发布。
+
 ## 发布门禁
 
 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订后才能作为发行资产。
+`scripts/preflight-release.sh` 缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时直接阻断，
+没有降级开关。
 `--unsigned` 自测包（文件名带 `-UNSIGNED`、无 dmg、无发布校验和）不得上传，也不得写进本目录「产物」列表。
 
 ## 写法

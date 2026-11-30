@@ -108,7 +108,7 @@ C ABI 使用 `relayup_manager_create_with_keys(options, provider, keys, len, &er
 
 ## 7. 注意事项
 
-- 私钥不要进入构建产物或客户端；签名在发布流水线完成。
+- 私钥不要进入构建产物或客户端；签名在发布流程中完成（本机 `scripts/release-local.sh`，或手动运行的 CI 工作流）。
 - `key_id` 必须唯一；重复 id 会让 keyring 构造直接失败。
 - 不要仅依赖 `key_id` 做安全判断：它只是选择密钥的提示，真正的信任来自客户端内置公钥。
 - 防降级、产物哈希与 journal 绑定仍独立生效；轮换不会放宽这些校验。
