@@ -42,7 +42,7 @@ The source archive is published with this release and records the same commit.
 "@ | Set-Content -Encoding ascii (Join-Path $stage "SOURCE.txt")
 
 $zip = Join-Path $Out "$name.zip"
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+Compress-Archive -Path $stage -DestinationPath $zip -Force
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 "$hash  $name.zip" | Set-Content -Encoding ascii (Join-Path $Out "SHA256SUMS-windows.txt")
 
