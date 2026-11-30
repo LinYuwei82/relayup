@@ -98,7 +98,7 @@ if [ -n "$VERSION" ]; then
     local file="$1" ctx="$2" label="$3" allow_empty="${4:-0}"
     local refs v bad=0
     refs="$(grep -oE "$ctx" "$file" \
-      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sort -u)"
+      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | sort -u || true)"
     if [ -z "$refs" ]; then
       if [ "$allow_empty" = 1 ]; then
         ok "$file 无${label}"
