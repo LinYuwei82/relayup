@@ -51,6 +51,9 @@ NOTES_SRC=""
 DIST_OVERRIDE=""
 WIN_HOST="${RELAYUP_WIN_HOST:-pc@192.168.2.200}"
 LINUX_HOST="${RELAYUP_LINUX_HOST:-lin@192.168.50.130}"
+# 构建可能持续数分钟：开启 keepalive，避免网络抖动导致远端构建进程被会话中断带走。
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
+SCP_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -104,7 +107,7 @@ if [ -z "$LINUX_ARCH" ]; then
     LINUX_ARCH="${LINUX_ARCH#relayup-${TAG}-linux-}"
     LINUX_ARCH="${LINUX_ARCH%.tar.gz}"
   else
-    LINUX_ARCH="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" uname -m)" \
+    LINUX_ARCH="$(ssh "${SSH_OPTS[@]}" "$LINUX_HOST" uname -m)" \
       || die "无法读取 Linux 构建机架构；用 RELAYUP_LINUX_ARCH 指定"
   fi
 fi
@@ -208,26 +211,32 @@ stage_source() {
 }
 
 prepare_remotes() {
-  local src_tar
+  local src_tar src_zip src_sha src_count
   src_tar="$(mktemp "${TMPDIR:-/tmp}/relayup-src.XXXXXX")"
+  src_zip="${src_tar}.zip"
+  src_count="$(git ls-tree -r --name-only "$REF" | wc -l | tr -d ' ')"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] git archive $REF -> $src_tar"
-    echo "[dry-run] scp $src_tar $WIN_HOST:D:/build/relayup-$TAG-src.tar.gz"
-    echo "[dry-run] ssh $WIN_HOST 清理并解包 D:/build/relayup-$TAG"
-    echo "[dry-run] ssh $LINUX_HOST 清理并解包 ~/build/relayup-$TAG"
-    rm -f "$src_tar"
+    echo "[dry-run] git archive $REF -> $src_tar / $src_zip（$src_count 个文件）"
+    echo "[dry-run] scp $src_zip + scripts/remote/extract-source.ps1 $WIN_HOST:D:/build/"
+    echo "[dry-run] ssh $WIN_HOST powershell -File extract-source.ps1（校验 SHA256 与文件数后 Expand-Archive）"
+    echo "[dry-run] ssh $LINUX_HOST 清理并流式解包 ~/build/relayup-$TAG，随后校验文件数"
+    rm -f "$src_tar" "$src_zip"
     return
   fi
   git archive --format=tar.gz -o "$src_tar" "$REF"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" "if not exist D:\\build mkdir D:\\build"
-  scp -q -o BatchMode=yes -o ConnectTimeout=10 "$src_tar" "$WIN_HOST:D:/build/relayup-$TAG-src.tar.gz"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
-    "if exist D:\\build\\relayup-$TAG rmdir /s /q D:\\build\\relayup-$TAG"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
-    "mkdir D:\\build\\relayup-$TAG 2>nul & tar -xzf D:\\build\\relayup-$TAG-src.tar.gz -C D:\\build\\relayup-$TAG"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" \
+  git archive --format=zip -o "$src_zip" "$REF"
+  src_sha="$(shasum -a 256 "$src_zip" | awk '{print $1}')"
+  ssh "${SSH_OPTS[@]}" "$WIN_HOST" "if not exist D:\\build mkdir D:\\build"
+  scp -q "${SCP_OPTS[@]}" "$src_zip" "$WIN_HOST:D:/build/relayup-$TAG-src.zip"
+  scp -q "${SCP_OPTS[@]}" scripts/remote/extract-source.ps1 "$WIN_HOST:D:/build/relayup-extract-source.ps1"
+  ssh "${SSH_OPTS[@]}" "$WIN_HOST" \
+    "powershell -NoProfile -ExecutionPolicy Bypass -File D:\\build\\relayup-extract-source.ps1 -Archive D:\\build\\relayup-$TAG-src.zip -Destination D:\\build\\relayup-$TAG -ExpectedSha256 $src_sha -ExpectedFiles $src_count"
+  ssh "${SSH_OPTS[@]}" "$LINUX_HOST" \
     "rm -rf ~/build/relayup-$TAG && mkdir -p ~/build/relayup-$TAG && tar -xzf - -C ~/build/relayup-$TAG" < "$src_tar"
-  rm -f "$src_tar"
+  ssh "${SSH_OPTS[@]}" "$LINUX_HOST" \
+    "test -f ~/build/relayup-$TAG/CMakeLists.txt && [ \"\$(find ~/build/relayup-$TAG -type f | wc -l)\" -eq $src_count ]" \
+    || die "Linux 源码解包不完整（文件数与 $src_count 不一致）"
+  rm -f "$src_tar" "$src_zip"
 }
 
 # ---------- 三平台构建 ----------
@@ -272,7 +281,7 @@ stage_build() {
   local win_rc=0 linux_rc=0 mac_rc=0
 
   if [ "$win_ready" = 0 ]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
+    ssh "${SSH_OPTS[@]}" "$WIN_HOST" \
       "cd /d D:\\build\\relayup-$TAG && powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\remote\\build-windows.ps1 -Version $TAG -Commit $COMMIT -Out D:/build/relayup-$TAG/out" \
       >"$LOGS/windows.log" 2>&1 &
     win_pid=$!
@@ -281,7 +290,7 @@ stage_build() {
   fi
 
   if [ "$linux_ready" = 0 ]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" \
+    ssh "${SSH_OPTS[@]}" "$LINUX_HOST" \
       "cd ~/build/relayup-$TAG && bash scripts/remote/build-linux.sh --version $TAG --commit $COMMIT --out ~/build/relayup-$TAG/out" \
       >"$LOGS/linux.log" 2>&1 &
     linux_pid=$!
@@ -311,11 +320,11 @@ stage_build() {
     log "回拉远程产物"
   fi
   if [ "$win_ready" = 0 ]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
+    ssh "${SSH_OPTS[@]}" "$WIN_HOST" \
       "cd /d D:\\build\\relayup-$TAG\\out && tar -cf - ." | tar -xf - -C "$DIST"
   fi
   if [ "$linux_ready" = 0 ]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" \
+    ssh "${SSH_OPTS[@]}" "$LINUX_HOST" \
       "cd ~/build/relayup-$TAG/out && tar -cf - ." | tar -xf - -C "$DIST"
   fi
 

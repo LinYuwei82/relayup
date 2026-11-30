@@ -26,6 +26,16 @@ macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` �
 工作区常含 `dist/` 发布产物、构建目录与临时文件；`dist/` 已加入 `.gitignore`，不得进入版本库，
 否则会把历史二进制带进 release 的对应源码包。
 
+## 远程源码分发
+
+Windows 构建机不使用系统 `tar` 解包源码，改为 zip + PowerShell `Expand-Archive`
+（`scripts/remote/extract-source.ps1`），并在解包前校验 SHA256、解包后校验 `CMakeLists.txt`
+与文件总数；Linux 侧流式解包后同样校验文件数。目的：
+
+- 避免不同 bsdtar/GNU tar 版本在参数、长路径和编码上的行为差异；
+- 解包不完整时立即失败，而不是等到 CMake configure 中途才报错；
+- 长时间远程构建使用 SSH keepalive，网络抖动不会静默带走构建进程。
+
 ## 写法
 
 - 第一行标题固定为 `# relayup vX.Y.Z`，第二行写发布日期（`YYYY-MM-DD`）。
