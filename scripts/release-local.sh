@@ -181,7 +181,9 @@ prepare_remotes() {
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" "if not exist D:\\build mkdir D:\\build"
   scp -q -o BatchMode=yes -o ConnectTimeout=10 "$src_tar" "$WIN_HOST:D:/build/relayup-$TAG-src.tar.gz"
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
-    "if exist D:\\build\\relayup-$TAG rmdir /s /q D:\\build\\relayup-$TAG & mkdir D:\\build\\relayup-$TAG & tar -xzf D:\\build\\relayup-$TAG-src.tar.gz -C D:\\build\\relayup-$TAG"
+    "if exist D:\\build\\relayup-$TAG rmdir /s /q D:\\build\\relayup-$TAG"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" \
+    "mkdir D:\\build\\relayup-$TAG 2>nul & tar -xzf D:\\build\\relayup-$TAG-src.tar.gz -C D:\\build\\relayup-$TAG"
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" \
     "rm -rf ~/build/relayup-$TAG && mkdir -p ~/build/relayup-$TAG && tar -xzf - -C ~/build/relayup-$TAG" < "$src_tar"
   rm -f "$src_tar"
@@ -242,7 +244,7 @@ stage_build() {
   fi
 
   if [ "$mac_ready" = 0 ]; then
-    scripts/package-macos.sh --output "$DIST" >"$LOGS/macos.log" 2>&1 &
+    scripts/package-macos.sh --version "$TAG" --output "$DIST" >"$LOGS/macos.log" 2>&1 &
     mac_pid=$!
   else
     log "macOS 产物已存在，跳过"

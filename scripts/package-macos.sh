@@ -23,6 +23,7 @@ usage() {
   --output DIR       产物目录（默认 dist；--unsigned 时必须显式指定且不能是 dist）
   --profile NAME     notarytool Keychain profile（默认 $RELAYUP_NOTARY_PROFILE 或 notary-shared）
   --identity NAME    codesign 标识（默认自动选择 Developer ID Application）
+  --version NAME     产物文件名使用的版本（默认 v<Cargo.toml 版本>，与 tag 一致）
   --keep-stage       保留临时打包目录，便于排查
   -h, --help         显示帮助
 
@@ -40,6 +41,7 @@ OUTPUT="dist"
 KEEP_STAGE=0
 IDENTITY="${RELAYUP_SIGN_IDENTITY:-}"
 PROFILE="${RELAYUP_NOTARY_PROFILE:-notary-shared}"
+VERSION_ARG=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
     --output) OUTPUT="${2:?--output 缺少参数}"; shift ;;
     --profile) PROFILE="${2:?--profile 缺少参数}"; shift ;;
     --identity) IDENTITY="${2:?--identity 缺少参数}"; shift ;;
+    --version) VERSION_ARG="${2:?--version 缺少参数}"; shift ;;
     --keep-stage) KEEP_STAGE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
@@ -63,8 +66,9 @@ cd "$ROOT"
 
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 [ -n "$VERSION" ] || die "无法从 Cargo.toml 读取版本"
+RELEASE_VERSION="${VERSION_ARG:-v$VERSION}"
 ARCH="$(uname -m)"
-STAGE_NAME="relayup-${VERSION}-macos-${ARCH}"
+STAGE_NAME="relayup-${RELEASE_VERSION}-macos-${ARCH}"
 case "$OUTPUT" in
   /*) OUT_DIR="$OUTPUT" ;;
   *) OUT_DIR="$ROOT/$OUTPUT" ;;
@@ -141,10 +145,10 @@ cp platform/macos/com.relayup.helper.plist.in \
 
 COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 cat > "$STAGE/SOURCE.txt" <<EOF
-relayup $VERSION
+relayup $RELEASE_VERSION
 Commit: $COMMIT
 License: AGPL-3.0-only
-Complete corresponding source: relayup-${VERSION}-source.tar.gz
+Complete corresponding source: relayup-${RELEASE_VERSION}-source.tar.gz
 The source archive is published with this release and records the same commit.
 EOF
 
