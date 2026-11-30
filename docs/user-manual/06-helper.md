@@ -10,8 +10,11 @@
 | Linux | systemd 服务 + Unix socket，`SO_PEERCRED` 校验 uid | `platform/linux/install-helper.sh` |
 
 > Windows 侧已在 12600K 上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
-> helper 自更新停服替换，以及计划任务降级模式。经命名管道执行一次真实替换尚未验证；
-> macOS/Linux 的服务安装与客户端身份校验本次未重新执行。
+> helper 自更新停服替换、计划任务降级模式，以及非提权客户端经 UAC 一次性提权完成真实替换
+> （默认 `C:\Program Files` 路径，服务账户 SID 白名单）。经命名管道执行一次真实替换尚未验证。
+> macOS 已在本机验证 LaunchDaemon 安装/运行/卸载（开发模式 `--allow-unsigned`），
+> Mach service 客户端校验与真实替换未验证；Linux 已在 Debian 13 验证 systemd + Unix socket
+> 安装、伪签名拒绝与有效更新提交。
 
 ## 6.1 先用 --check 自检配置
 
@@ -78,7 +81,25 @@ Developer ID 签名并公证 helper，宿主与 helper 使用同一 Team ID。
 sudo platform/macos/uninstall-helper.sh
 ```
 
-以上安装/卸载流程本次未验证。
+本安装/卸载流程已在本机 macOS 15.8.3 验证（开发模式 `--allow-unsigned`）：
+
+- `launchctl print system/com.relayup.helper` 显示 `state = running`、`type = LaunchDaemon`、
+  `program = /Library/PrivilegedHelperTools/com.relayup.helper`，参数含 `--service`、
+  `--install-root`、`--work-root`、`--relaunch-uid 501 --relaunch-gid 20`；
+- helper 与 plist 均为 `root:wheel`（0755/0644），plist `plutil -lint` 通过；
+- 卸载后服务从 system 域消失，两个文件均被删除。
+
+未验证的部分：
+
+- 经 Mach service 提交更新的真实替换、健康握手与提交；
+- `--client-identifier`/Team ID 客户端身份校验（本次用 `--allow-unsigned-client`）；
+- Developer ID 签名 + 公证后的 helper 安装；
+- 进程实际 uid 未用 `ps -p <pid> -o user` 单独测量，仅由 system LaunchDaemon 语义与
+  `root:wheel` 文件归属推断。
+
+查进程时注意：`ps -axo user,pid,comm | grep -F '[com.relayup.helper]'` 查不到属预期，
+`-F` 把方括号当作字面量，实际在找带方括号的字符串；应使用
+`ps -axo user,pid,comm | grep -F 'com.relayup.helper'` 或 `pgrep -f com.relayup.helper`。
 
 ## 6.3 Windows 安装
 
@@ -144,7 +165,9 @@ sudo platform/linux/install-helper.sh \
 sudo platform/linux/uninstall-helper.sh
 ```
 
-本次未验证。
+已在 Debian 13（kernel 6.12、systemd 257）验证：脚本安装并启动 `relayup-helper.service`，
+`/run/relayup/helper.sock` 就绪；伪签名 journal 被拒绝，有效更新完成换入、健康握手并提交；
+卸载后服务、socket、配置、二进制与 unit 文件均被清理。
 
 ## 6.5 安全清单
 
