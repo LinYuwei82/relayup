@@ -24,17 +24,33 @@ $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($null -ne $service) {
   if ($service.Status -ne "Stopped") {
     & sc.exe stop $ServiceName | Out-Null
+    $stopped = $false
     for ($i = 0; $i -lt 30; $i++) {
       Start-Sleep -Milliseconds 500
-      if ((Get-Service -Name $ServiceName).Status -eq "Stopped") { break }
+      if ((Get-Service -Name $ServiceName).Status -eq "Stopped") { $stopped = $true; break }
     }
+    if (-not $stopped) { throw "service $ServiceName did not stop" }
   }
-  & sc.exe delete $ServiceName | Out-Null
 }
 
 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName "relayup-recover-pending" -Confirm:$false -ErrorAction SilentlyContinue
+
+# Wait for the helper image to really exit before deleting anything: a process
+# that is still shutting down keeps relayup_helper.exe locked, which makes the
+# binary delete fail and leaves a half-removed installation behind.
+for ($i = 0; $i -lt 20; $i++) {
+  if ($null -eq (Get-Process relayup_helper -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($null -ne (Get-Process relayup_helper -ErrorAction SilentlyContinue)) {
+  throw "a relayup_helper process is still running; stop it before uninstalling"
+}
+
+if ($null -ne $service) {
+  & sc.exe delete $ServiceName | Out-Null
+}
 
 if (Test-Path -LiteralPath $bootTarget) { Remove-Item -LiteralPath $bootTarget -Force }
 if (Test-Path -LiteralPath $helperTarget) { Remove-Item -LiteralPath $helperTarget -Force }
