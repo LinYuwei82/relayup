@@ -290,8 +290,17 @@ stage_checksums() {
   fi
   (
     cd "$DIST"
+    tmp_sum="$(mktemp "${TMPDIR:-/tmp}/relayup-sums.XXXXXX")"
+    for sums in SHA256SUMS-macos.txt SHA256SUMS-windows.txt SHA256SUMS-linux.txt SHA256SUMS-source.txt; do
+      tr -d '\r' < "$sums" > "$tmp_sum"
+      if ! shasum -a 256 -c "$tmp_sum"; then
+        rm -f "$tmp_sum"
+        exit 1
+      fi
+    done
+    rm -f "$tmp_sum"
     shasum -a 256 "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" > SHA256SUMS-all.txt
-  )
+  ) || die "平台校验和校验失败；产物可能损坏或被替换"
   need_assets "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
     "SHA256SUMS-macos.txt" "SHA256SUMS-windows.txt" "SHA256SUMS-linux.txt" \
     "SHA256SUMS-source.txt" "SHA256SUMS-all.txt" || die "校验和生成后资产不完整"
