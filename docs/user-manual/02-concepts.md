@@ -1,0 +1,118 @@
+# 2. 核心概念：清单、feed、journal 与更新时序
+
+## 2.1 四个角色
+
+| 角色 | 职责 | 约束 |
+| --- | --- | --- |
+| 主程序 + `UpdateManager` | 拉清单、验签、下载、校验、写 journal、启动更新器 | 不碰安装目录里正在运行的文件 |
+| 更新器 `relayup_app` | 等主程序退出、复核清单、备份、替换、健康检查、回滚、重启 | 独立可执行文件，放在安装目录之外 |
+| 清单与产物 | 版本、build、URL、size、SHA-256、签名 | 公钥编译/配置进程序，不从清单动态获取 |
+| 工作目录 `work/` | 暂存产物、journal、锁、备份事务 | 与安装目录可位于不同文件系统 |
+
+## 2.2 更新时序
+
+```text
+主程序                                 更新器 / boot
+  check()
+  download_and_stage()
+  写 journal-<update_id>.json
+  apply_and_relaunch() ── spawn ───────► 复核 update_id 与签名清单
+  exit(0)                               等主程序 PID 退出
+                                        payload 物化到安装卷 new 并重算哈希
+                                        install → old；new → install（同卷 rename）
+                                        启动新程序并记录 PID/启动标识
+                                        等认证 IPC ready / failure
+                                        ready → health_passed → committed
+                                        失败 → rollback_pending → 恢复 old → rolled_back
+```
+
+两个关键点：
+
+1. `apply_and_relaunch()` 成功只表示更新器已经拉起，不代表安装完成。调用方必须立刻结束进程。
+2. 新应用必须在主循环/界面真正可用后调用 `report_update_ready(build)`；失败时调用
+   `report_update_failure(build, reason)` 并在提供服务前退出。否则更新器会按超时处理并回滚。
+
+## 2.3 feed 的两种形态
+
+### 单文件产物（本手册已验证）
+
+```text
+feed/
+  manifest.json
+  manifest.sig
+  MyApp                 # artifact.url 指向的文件
+```
+
+清单中 `artifact.archive` 为 `false`，`install_root` 是一个目录，`relaunch_exe` 是目录内的相对路径。
+macOS 上常见的 `.app` 内部可执行文件也属于这种形态。
+
+### 目录产物（本手册未验证）
+
+```text
+feed/
+  manifest.json
+  manifest.sig
+  payload/              # 整个目录会成为 install_root
+```
+
+清单中 `artifact.url` 指向 `payload`，`artifact.sha256` 是**目录树哈希**，不是单个文件哈希。
+如果使用压缩包，还要设置 `artifact.archive=true`，并在清单中加入精确的 `expanded_size`；
+缺少字段或解包后总字节不一致都会被拒绝。
+
+## 2.4 清单字段
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `version` | 是 | 面向用户的版本号，如 `1.1.0` |
+| `build` | 是 | 单调递增的整数，用于比较新旧和增量基线 |
+| `channel` | 否 | 渠道名，如 `stable` |
+| `rollout` | 否 | 灰度比例，具体策略由接入方使用 |
+| `minimum_os` | 否 | 最低系统版本 |
+| `architectures` | 否 | 允许的架构列表，如 `["arm64", "x86_64"]` |
+| `release_notes` | 否 | 展示给用户的更新说明 |
+| `release_notes_url` | 否 | 完整说明链接 |
+| `signature_url` | 是 | detached 签名文件，通常为 `manifest.sig` |
+| `artifact.url` | 是 | 产物相对路径或 URL；增量清单可省略表示没有全量回退 |
+| `artifact.size` | 是 | 产物字节数 |
+| `artifact.sha256` | 是 | 文件哈希或目录树哈希 |
+| `artifact.archive` | 否 | 是否为压缩包；为真时必须提供 `expanded_size` |
+| `artifact.expanded_size` | 条件 | 解包后普通文件总字节 |
+| `artifact.mirrors` | 否 | 备用下载地址 |
+| `artifact.deltas` | 否 | 增量补丁列表，见第 8 章 |
+| `key_id` | 否 | 选择用于验签的发布密钥 |
+
+清单的 `sha256` 与 `size` 会被客户端重新计算并比对，不能只依赖签名。
+
+## 2.5 journal 与工作目录
+
+一次暂存会在 `work/` 下生成：
+
+```text
+work/
+  journal-<update_id>.json    # 主程序与更新器的交接文件
+  stage-1.1.0/                # 暂存后的产物
+  apply.lock                  # 更新器单实例锁（更新时）
+```
+
+`update_id` 绑定 product、清单原始字节和签名。更新器不会把 journal 里的本地路径当作权限来源，
+而是重新校验清单、产物和安装根策略。
+
+更新器写入的主要状态值（源码中的 state 字符串）：
+
+```text
+ready / materializing / applying / health_wait / health_passed
+committed / rollback_pending / rolled_back
+```
+
+成功路径大致为 `applying → health_wait → health_passed → committed`；失败进入
+`rollback_pending → rolled_back`。失败时旧版本保留在事务目录中，更新器不会强杀业务进程；
+需要登录、服务启动或 `relayup_boot --recover-pending` 等后续触发来继续恢复（自恢复流程本手册未验证）。
+
+## 2.6 安全边界
+
+- 清单使用 Ed25519 detached 签名，公钥必须来自可信配置或编译进程序。
+- journal 不能被用来扩大权限：安装根、启动路径和公钥都来自可信的 `ApplyPolicy` 或 helper 配置。
+- 普通用户模式不承诺抵御同权限本地攻击者；系统级安装应使用特权 helper。
+- payload 在安装卷内物化并重新计算哈希，换入/回滚都使用同卷 rename。
+
+更完整的威胁模型见仓库 README 第 7 节。

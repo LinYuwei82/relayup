@@ -1,0 +1,116 @@
+# 9. 平台差异、限制与排障
+
+## 9.1 平台状态
+
+| 项目 | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| 0.2.6 发布产物 | arm64 | x64 | x86_64 |
+| 本次命令行示例 | 已验证 | 未验证 | 未验证 |
+| 0.2.6 发布构建 | 已完成 | 已完成 | 已完成 |
+| 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
+| 系统级安装 | XPC + LaunchDaemon | UAC helper | systemd + Unix socket |
+| 平台签名 | codesign / notarization / spctl | Authenticode / WinVerifyTrust | 无统一系统签名 |
+
+平台签名行为：
+
+- macOS：开启 `require_platform_signature` 后执行 `codesign --verify --deep --strict`；
+  开启 `require_notarization` 后再做 `spctl --assess --type execute`。ad-hoc 签名只适合本地验证。
+- Windows：开启策略后在替换完成、重启前用 WinVerifyTrust 校验 `relaunch_exe` 的 Authenticode；
+  未签名或损坏会回滚。
+- Linux：没有统一的系统级可执行文件签名校验；开启 `require_platform_signature` 会按失败处理。
+  安全边界由清单 Ed25519 签名与产物 SHA-256 保证。
+
+## 9.2 安装根与权限
+
+- 普通用户模式要求安装根是绝对路径、不是文件系统根，且父目录可写。
+- `/Applications`、`C:\Program Files`、`/opt` 等系统目录通常不可写，必须使用特权助手。
+- 不要用“把目录改成所有人可写”替代权限边界。
+- 更新器必须放在安装目录之外，否则替换时可能把自己覆盖。
+
+## 9.3 已知限制
+
+- v2 是破坏性协议升级，不兼容 v1 journal/helper、RLDP1 和旧健康文件，必须成套升级。
+- 普通用户模式不承诺抵御同权限本地攻击者；需要该威胁模型时使用特权 helper。
+- 框架不会强杀业务进程；文件占用或不协作退出会延长 `rollback_pending`，需要恢复入口。
+- 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
+- 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
+- UAC 交互、杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在目标环境验证。
+- Rust crate 尚未真实发布到 crates.io；只能路径依赖或使用源码。
+- HTTP 代理、SPKI pinning、HTTP/2 调优尚未实现。
+
+## 9.4 常见错误与处理
+
+### 签名验证失败
+
+```text
+signature invalid: Ed25519 签名验证失败（公钥不匹配或内容被改动）
+```
+
+处理：
+
+1. 确认客户端公钥与签名私钥成对。
+2. 确认清单签名后没有被编辑器改动（包括空格、换行、BOM）。
+3. 使用 `key_id` 时确认密钥存在。
+4. 重新签名并再次执行 `relayup_sign verify`。
+
+### helper 配置被拒绝
+
+```text
+invalid helper config: 助手必须配置 product 和绝对安装根
+```
+
+`--install-root` 必须是绝对路径，例如 `/Applications/MyApp.app`，不能写 `./MyApp.app`。
+
+```text
+invalid helper config: 助手未配置客户端身份
+```
+
+macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。不要用
+`--allow-unsigned-client` 绕过。
+
+### integration 缺少环境变量
+
+```text
+缺少环境变量：RELAYUP_FEED / RELAYUP_INSTALL / RELAYUP_WORK / RELAYUP_UPDATER / RELAYUP_PUBLIC_KEY
+```
+
+按第 4.3 节设置全部变量，并确认路径存在。
+
+### 没有出现新版本
+
+- 清单 `build` 是否大于当前 build（只改 `version` 不够）。
+- `channel` 是否与客户端请求的渠道一致。
+- `minimum_os` / `architectures` 是否过滤掉了当前系统。
+- feed 的 `manifest.json` 与 `manifest.sig` 是否成对更新。
+- 是否已经跳过该 build。
+
+### 安装根不可写
+
+普通用户模式直接失败。改用用户级目录，或按第 6 章安装特权 helper。
+
+### 更新后回滚或停在 pending
+
+通常是新程序没有完成健康握手、启动即退出、或文件被占用。检查：
+
+- 新程序是否在可用后调用 `report_update_ready(build)`。
+- 启动参数、工作目录、环境变量是否与旧版本一致。
+- 是否有进程仍占用安装目录文件。
+- journal 状态是否为 `rollback_pending`。
+
+恢复入口 `relayup_boot --recover-pending` 本次未在真机验证；不要手工删除事务目录或备份，
+以免破坏可恢复状态。
+
+## 9.5 排障顺序
+
+1. 用 `relayup_sign verify` 复现签名问题。
+2. 用 `relayup_demo` 在临时目录复现检查/暂存问题，排除应用代码干扰。
+3. 用 `relayup_integration` 复现应用接入问题（`RELAYUP_APPLY=0`）。
+4. 检查 work 目录的 journal、stage 和锁文件。
+5. 再进入 `--apply`、helper、回滚等更高风险路径，并在可回滚的测试机执行。
+
+## 9.6 版本与兼容性
+
+- 手册对应 0.2.6；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
+  RLDP2。
+- v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
+- 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。
