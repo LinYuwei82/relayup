@@ -2,7 +2,8 @@
 # relayup 真实进程端到端验证。
 #
 # 覆盖：Ed25519 签名清单 → demo 检查/下载/暂存 → 独立 updater 进程换入
-#       → 新进程健康握手 → 提交；以及健康失败回滚、清单篡改拒绝。
+#       → 新进程健康握手 → 提交；以及健康失败回滚、显式 failure 回滚、
+#       健康超时回滚、清单篡改拒绝。
 #
 # 所有输入通过环境变量提供，脚本不含任何凭据或证书：
 #   RELAYUP_BIN_DIR      构建产物目录（必填，含 relayup_demo/relayup_app/
@@ -176,7 +177,37 @@ wait_for_state "$ROLLBACK_DIR" "rolled_back" || fail "rollback 用例未在 ${TI
 [ ! -f "$ROLLBACK_DIR/install/new.txt" ] || fail "rollback 用例新版本残留"
 printf 'E2E rollback: ok\n'
 
-# 3) 清单签名后被篡改：检查阶段必须拒绝，不产生任何暂存。
+# 3) 新进程明确报告 failure：回滚到旧版本，不进入 committed。
+FAILURE_DIR="$ROOT/failure"
+prepare_case "$FAILURE_DIR"
+sign_manifest "$FAILURE_DIR"
+RELAYUP_FAKE_MODE=failure run_demo "$FAILURE_DIR" --apply > "$ROOT/logs/failure.log" 2>&1 || true
+wait_for_state "$FAILURE_DIR" "rolled_back" || fail "failure 用例未在 ${TIMEOUT}s 内回滚"
+[ -f "$FAILURE_DIR/install/old.txt" ] || fail "failure 用例旧版本未恢复"
+[ ! -f "$FAILURE_DIR/install/new.txt" ] || fail "failure 用例新版本残留"
+printf 'E2E explicit failure rollback: ok\n'
+
+# 4) 新进程健康握手超时（默认 30s）：按设计不强制结束业务进程，先把事务保持在
+#    rollback_pending；测试进程退出排队后，用 relayup_boot --recover-pending 完成回滚。
+TIMEOUT_DIR="$ROOT/timeout"
+prepare_case "$TIMEOUT_DIR"
+sign_manifest "$TIMEOUT_DIR"
+RELAYUP_FAKE_MODE=hang run_demo "$TIMEOUT_DIR" --apply > "$ROOT/logs/timeout.log" 2>&1 || true
+wait_for_state "$TIMEOUT_DIR" "rollback_pending" || fail "timeout 用例未检测到 rollback_pending"
+TIMEOUT_JOURNAL="$(find "$TIMEOUT_DIR" -path '*/.relayup-demo-*/journal/journal.json' -print -quit)"
+[ -n "$TIMEOUT_JOURNAL" ] || fail "timeout 用例缺少 journal"
+TIMEOUT_PID="$(sed -n 's/^[[:space:]]*"child_pid":[[:space:]]*\([0-9][0-9]*\),*$/\1/p' "$TIMEOUT_JOURNAL" | head -1)"
+[ -n "$TIMEOUT_PID" ] && [ "$TIMEOUT_PID" != "0" ] && kill -9 "$TIMEOUT_PID" 2>/dev/null || true
+"$(bin relayup_boot)" --recover-pending \
+  --product demo --install-root "$TIMEOUT_DIR/install" --relaunch-exe "MyApp$SUFFIX" \
+  --public-key "$PUBLIC_KEY" > "$ROOT/logs/timeout-recover.log" 2>&1 ||
+  fail "timeout 用例 recover-pending 失败"
+wait_for_state "$TIMEOUT_DIR" "rolled_back" || fail "timeout 用例恢复后未回滚"
+[ -f "$TIMEOUT_DIR/install/old.txt" ] || fail "timeout 用例旧版本未恢复"
+[ ! -f "$TIMEOUT_DIR/install/new.txt" ] || fail "timeout 用例新版本残留"
+printf 'E2E health timeout -> rollback_pending -> recover: ok\n'
+
+# 5) 清单签名后被篡改：检查阶段必须拒绝，不产生任何暂存。
 TAMPER_DIR="$ROOT/tamper"
 prepare_case "$TAMPER_DIR"
 sign_manifest "$TAMPER_DIR"

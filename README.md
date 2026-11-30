@@ -2,11 +2,11 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.2.7。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.3.0。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
 > Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
-> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.2.7 真实发布）。
+> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.0 真实发布）。
 > 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
@@ -70,7 +70,7 @@ include/relayup/
   lock.h              单实例锁
   applier.h           ApplyPolicy、安装事务、回滚与 pending 恢复
   platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust（Linux 返回不支持）
-  ffi.h               C ABI：供 Rust 及其他语言调用
+  ffi.h               C ABI：供 relayup-rs 及其他语言调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
 src/                  对应实现；process/health 按平台编译
@@ -698,13 +698,13 @@ C ABI 4 与纯 C 冒烟测试。
 export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
 
 # 方式 A：tag 已创建并推送到两个远端后，一次跑完构建、发布与校验
-scripts/release-local.sh --tag v0.2.7
+scripts/release-local.sh --tag v0.3.0
 
-# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.2.7 采用的方式）
-scripts/release-local.sh --tag v0.2.7 --build-only
-git tag -a v0.2.7 -m "relayup v0.2.7"
-git push origin v0.2.7 && git push github v0.2.7
-scripts/release-local.sh --tag v0.2.7 --resume
+# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.3.0 采用的方式）
+scripts/release-local.sh --tag v0.3.0 --build-only
+git tag -a v0.3.0 -m "relayup v0.3.0"
+git push origin v0.3.0 && git push github v0.3.0
+scripts/release-local.sh --tag v0.3.0 --resume
 ```
 
 脚本本身不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
@@ -898,7 +898,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.2.7 --output dist/v0.2.7
+scripts/package-macos.sh --version v0.3.0 --output dist/v0.3.0
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，

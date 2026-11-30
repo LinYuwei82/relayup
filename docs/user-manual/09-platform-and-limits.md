@@ -4,9 +4,9 @@
 
 | 项目 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| 0.2.6 发布产物 | arm64 | x64 | x86_64 |
+| 0.3.0 发布产物 | arm64 | x64 | x86_64 |
 | 本次命令行示例 | 已验证 | 未验证 | 未验证 |
-| 0.2.6 发布构建 | 已完成 | 已完成 | 已完成 |
+| 0.3.0 发布构建 | 已完成 | 已完成 | 已完成 |
 | 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
 | 系统级安装 | XPC + LaunchDaemon | UAC helper | systemd + Unix socket |
 | 平台签名 | codesign / notarization / spctl | Authenticode / WinVerifyTrust | 无统一系统签名 |
@@ -97,8 +97,8 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 - 是否有进程仍占用安装目录文件。
 - journal 状态是否为 `rollback_pending`。
 
-恢复入口 `relayup_boot --recover-pending` 本次未在真机验证；不要手工删除事务目录或备份，
-以免破坏可恢复状态。
+恢复入口 `relayup_boot --recover-pending` 已由 `tests/e2e` 的健康超时恢复用例在 macOS 真机执行；
+其他平台仍需演练。不要手工删除事务目录或备份，以免破坏可恢复状态。
 
 ## 9.5 排障顺序
 
@@ -110,7 +110,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册对应 0.2.6；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
+- 手册对应 0.3.0；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
   RLDP2。
 - v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

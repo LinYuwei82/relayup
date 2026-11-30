@@ -15,7 +15,6 @@ usage() {
   CMakeLists.txt
   README.md
   docs/v2-protocol.md
-  .github/workflows/ci.yml
 
 不做: 创建 git tag、提交、推送、生成发行说明。
 EOF
@@ -68,7 +67,6 @@ FILES=(
   CMakeLists.txt
   README.md
   docs/v2-protocol.md
-  .github/workflows/ci.yml
 )
 
 # 只替换已知的版本声明位置，避免误改正文中恰好相同的版本字符串。

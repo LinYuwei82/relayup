@@ -81,9 +81,34 @@ C ABI 是 relayup 面向 C++ 之外语言的稳定边界：调用方只依赖本
 - 明确失败时调用 `relayup_report_update_failure(build, reason)`，并在提供服务前退出。
 - 错误握手、提前退出、EOF 或超时都会触发回滚；不要用“进程已启动”代替“应用可用”。
 
-## 7. 变更检查清单
+## 7. 导出函数清单
+
+`ffi.h` 目前导出以下函数；新增函数只能追加，不得改变已有签名。
+
+| 函数 | 作用 | 所有权与线程 |
+|---|---|---|
+| `relayup_manager_create` | 单公钥创建管理器 | 返回指针需 `relayup_manager_destroy`；manager 非线程安全 |
+| `relayup_manager_create_with_keys` | 多公钥创建管理器（轮换期） | 同上 |
+| `relayup_manager_destroy` | 销毁管理器及其派生资源 | 销毁后所有派生指针失效 |
+| `relayup_manager_state` | 读取当前 `relayup_state` | 仅同一调用线程 |
+| `relayup_manager_cancel` | 取消进行中的 check/download | 可从任意线程调用，幂等 |
+| `relayup_manager_check` | 检查更新并填充 `relayup_check_result` | 结果需 `relayup_check_result_free` |
+| `relayup_manager_download_and_stage` | 下载并暂存最近一次 check 结果 | 进度回调在下载线程同步触发 |
+| `relayup_manager_skip` | 跳过指定 build | 成功后需重新 check |
+| `relayup_manager_apply_and_relaunch` | 拉起更新器交接安装 | 成功后调用方必须尽快退出 |
+| `relayup_manager_shutdown` | 释放后台资源，保留管理器对象 | 仅同一调用线程 |
+| `relayup_manager_journal_path` | 读取最近一次 stage 的 journal 路径 | 借用指针，manager 销毁或下次 stage 前有效 |
+| `relayup_version` | 返回库版本字符串 | 静态存储，与 CMake `project()` 的 `VERSION` 一致 |
+| `relayup_report_update_ready` | 新版本可用后报告 ready 并等待 ack | 新版本进程主循环可用后调用一次 |
+| `relayup_report_update_failure` | 明确失败时报告并退出 | 同上 |
+| `relayup_check_result_free` | 释放 check 结果内字符串 | 只能释放库分配的结果 |
+| `relayup_error_free` | 释放 `relayup_error.message/stage` | 只能释放库分配的错误 |
+
+## 8. 变更检查清单
 
 - 新增字段：追加到末尾、置 0、更新本文件与 `ffi.h` 注释、补兼容测试。
+- 新增函数：追加到本文件清单与 `ffi.h`，并在 `tests/test_c_abi.c` 或 C++ C ABI 用例中覆盖。
 - 新增错误码：只追加数值，更新错误码表。
 - 修改既有字段语义/类型/顺序或删除函数：递增 `RELAYUP_ABI_VERSION` 并给出迁移说明。
-- 每次 ABI 变更后，用 `tests/test_security.cpp` 中 C ABI 用例验证结构体与回调约束。
+- 每次 ABI 变更后，运行 `tests/test_security.cpp` 的 C ABI 用例与 `ctest` 中的
+  `relayup_c_abi_smoke`，验证结构体、错误码、回调与生命周期约束。

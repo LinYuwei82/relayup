@@ -48,7 +48,9 @@ std::thread worker([&] {
 
 ![integration 暂存实际输出](images/05-integration.png)
 
-`RELAYUP_APPLY=1` 的完整替换、重启和健康握手未在本次验证。
+完整替换、重启与健康握手由 `tests/e2e/run_local_update.sh` 在 macOS 真机执行；同一脚本还覆盖
+显式 failure 回滚和健康超时后的 `rollback_pending` → `--recover-pending` 恢复。交互式示例仍以
+`relayup_integration` 的仅暂存模式为准。
 
 ## 7.2 其他语言接入（C ABI）
 
@@ -104,8 +106,8 @@ relayup_boot --recover-pending \
   --relaunch-exe Contents/MacOS/MyApp
 ```
 
-清理 pending 事务、跨重启恢复、`--recover-pending` 的实际行为本次未验证。生产接入前应在目标平台
-演练“替换失败回滚”和进程被 `kill -9` 后的恢复。
+清理 pending 事务与 `--recover-pending` 已由 `tests/e2e` 的健康超时恢复用例在 macOS 真机执行；
+跨重启恢复仍需在目标平台演练。生产接入前应演练“替换失败回滚”和进程被 `kill -9` 后的恢复。
 
 ## 7.6 接入检查清单
 
