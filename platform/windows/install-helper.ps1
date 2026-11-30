@@ -58,7 +58,11 @@ function Resolve-Sid([string]$Account) {
 
 function Set-DirectoryAcl([string]$Path, [string]$ServiceSid, [bool]$AllowUsersRead, [bool]$ServiceWrite) {
   $serviceRights = if ($ServiceWrite) { "M" } else { "RX" }
-  $icaclsArgs = @($Path, "/inheritance:r", "/T",
+  # Do not pass /T here: applying the (OI)(CI) grant to existing files makes
+  # icacls drop the grant (inheritance flags are invalid on files) after
+  # /inheritance:r has stripped their ACEs, leaving an empty DACL. The caller
+  # resets child ACLs beforehand, so granting on the directory is enough.
+  $icaclsArgs = @($Path, "/inheritance:r",
     "/grant:r", "*${administratorsSid}:(OI)(CI)F",
     "*${systemSid}:(OI)(CI)F",
     "*${ServiceSid}:(OI)(CI)$serviceRights")
@@ -70,10 +74,15 @@ function Set-DirectoryAcl([string]$Path, [string]$ServiceSid, [bool]$AllowUsersR
   if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
 
-function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$ServiceWrite) {
+function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$ServiceWrite, [string]$UsersRights = "") {
   $rights = if ($ServiceWrite) { "M" } else { "RX" }
-  & icacls.exe $Path "/inheritance:r" "/grant:r" `
-    "*${administratorsSid}:F" "*${systemSid}:F" "*${ServiceSid}:$rights" | Out-Null
+  $icaclsArgs = @($Path, "/inheritance:r", "/grant:r",
+    "*${administratorsSid}:F", "*${systemSid}:F", "*${ServiceSid}:$rights")
+  if ($UsersRights) {
+    $icaclsArgs += "/grant:r"
+    $icaclsArgs += "*${usersSid}:$UsersRights"
+  }
+  & icacls.exe @icaclsArgs | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
 
@@ -268,7 +277,9 @@ if ($null -ne (Get-Process relayup_helper -ErrorAction SilentlyContinue)) {
 # Old work files may have been created with a narrower DACL; reset ownership/ACLs
 # before applying the explicit policy so icacls cannot fail on a stale lock/log.
 foreach ($path in @($resolvedInstallRoot, $resolvedWorkRoot, $Destination)) {
-  & takeown.exe /f $path /r /d Y | Out-Null
+  # /a gives ownership to Administrators instead of the invoking user: the
+  # helper rejects install/work roots owned by a plain user SID.
+  & takeown.exe /a /f $path /r /d Y | Out-Null
   & icacls.exe $path /reset /T /C | Out-Null
 }
 
@@ -287,7 +298,7 @@ foreach ($target in @($helperTarget, $bootTarget, $configTarget)) {
 }
 Copy-Item -LiteralPath $Helper -Destination $helperTarget -Force
 Copy-Item -LiteralPath $Boot -Destination $bootTarget -Force
-Set-ProtectedFileAcl $helperTarget $serviceAccountSid $false
+Set-ProtectedFileAcl $helperTarget $serviceAccountSid $false "RX"
 Set-ProtectedFileAcl $bootTarget $serviceAccountSid $false
 
 $config = [ordered]@{
@@ -302,6 +313,7 @@ $config = [ordered]@{
   client_team_id                      = ""
   client_exe                          = (Resolve-Path -LiteralPath $ClientExe).Path
   pipe_allowed_sid                    = $clientSid
+  service_account_sid                 = $serviceAccountSid
   require_signed_client               = $false
   require_platform_signature          = $RequirePlatformSignature
   require_notarization                = $RequireNotarization.IsPresent
@@ -322,13 +334,18 @@ if ($LASTEXITCODE -ne 0) { throw "helper config self-check failed ($LASTEXITCODE
 # ------------------------------------------------------------------ service / task
 
 $binPath = "`"$helperTarget`" --service --service-name $ServiceName --config `"$configTarget`""
+# Windows PowerShell 5.1 does not escape embedded quotes when it builds the
+# native command line, so sc.exe receives a broken binPath and fails with
+# exit 1639 whenever the destination contains spaces (the default
+# "C:\Program Files\relayup"). Escape the inner quotes ourselves.
+$scBinPath = $binPath -replace '"', '\"'
 if ($Mode -eq "Service") {
   $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
   if ($null -eq $service) {
-    & sc.exe create $ServiceName binPath= $binPath obj= ".\$ServiceAccount" `
+    & sc.exe create $ServiceName binPath= $scBinPath obj= ".\$ServiceAccount" `
       password= $password start= auto DisplayName= "relayup helper" | Out-Null
   } else {
-    & sc.exe config $ServiceName binPath= $binPath obj= ".\$ServiceAccount" `
+    & sc.exe config $ServiceName binPath= $scBinPath obj= ".\$ServiceAccount" `
       password= $password start= auto DisplayName= "relayup helper" | Out-Null
   }
   if ($LASTEXITCODE -ne 0) { throw "sc.exe create/config failed ($LASTEXITCODE)" }

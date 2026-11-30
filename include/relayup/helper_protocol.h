@@ -33,6 +33,9 @@ struct HelperConfig {
     // Windows 服务模式：命名管道 DACL 允许的客户端 SID（管理员组始终允许）。
     // 为空表示只允许管理员组连接。
     std::string pipe_allowed_sid;
+    // Windows：助手运行账户 SID。提权助手边界校验把它当作可信写入者，
+    // 避免标准安装的服务账户 ACL 在 UAC 路径下被误判。
+    std::string service_account_sid;
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
@@ -60,7 +63,8 @@ Result<void> validate_helper_config(const HelperConfig &config);
 Result<HelperConfig> parse_helper_config(std::string_view json_text);
 // 以 no-follow 方式读取并校验特权配置文件的所有者与 DACL/权限位。
 Result<HelperConfig> read_helper_config(const std::filesystem::path &path);
-Result<void> validate_helper_directory(const std::filesystem::path &path);
+Result<void> validate_helper_directory(const std::filesystem::path &path,
+                                       std::string_view trusted_sid = {});
 std::string helper_config_json(const HelperConfig &config);
 ApplyPolicy helper_policy(const HelperConfig &config);
 

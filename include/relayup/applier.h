@@ -34,6 +34,10 @@ struct ApplyPolicy {
     // 降级模式：平台签名未签名/不受信时只记录不拒绝；默认 false 保持严格。
     bool allow_untrusted_platform_signature = false;
     bool enforce_helper_boundary = false;
+    // Windows：助手服务账户 SID。提权助手做边界校验时把它视为可信写入者，
+    // 这样标准安装（按设计给服务账户授写权限）在 UAC 一次性提权路径下也能
+    // 通过。为空时只信任 Administrators/SYSTEM/TrustedInstaller。
+    std::string service_account_sid;
 
     int keep_backups = 1;
     std::chrono::milliseconds health_timeout{30000};

@@ -137,14 +137,14 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
         return make_error(ErrorCode::PermissionDenied, "安装根父目录不可写：" + parent.string(),
                           "apply");
     if (policy.enforce_helper_boundary) {
-        auto trusted_parent = validate_helper_directory(parent);
+        auto trusted_parent = validate_helper_directory(parent, policy.service_account_sid);
         if (!trusted_parent)
             return trusted_parent.error();
         if (!policy.work_root.empty()) {
             std::filesystem::path probe = policy.work_root;
             while (!std::filesystem::exists(probe, ec) && probe != probe.root_path())
                 probe = probe.parent_path();
-            auto trusted_work = validate_helper_directory(probe);
+            auto trusted_work = validate_helper_directory(probe, policy.service_account_sid);
             if (!trusted_work)
                 return trusted_work.error();
         }
@@ -188,7 +188,7 @@ Result<InstallTransaction> open_transaction(Journal journal,
     (void)::chmod(transaction.root.c_str(), 0700);
 #endif
     if (policy.enforce_helper_boundary) {
-        auto trusted_root = validate_helper_directory(transaction.root);
+        auto trusted_root = validate_helper_directory(transaction.root, policy.service_account_sid);
         if (!trusted_root)
             return trusted_root.error();
     }

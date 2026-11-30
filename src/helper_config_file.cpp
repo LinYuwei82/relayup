@@ -83,7 +83,8 @@ bool is_admin_or_system(const SID *sid)
            is_well_known_sid(sid, WinLocalSystemSid) || is_trusted_installer_sid(sid);
 }
 
-Result<void> validate_config_security(HANDLE file, bool directory)
+Result<void> validate_config_security(HANDLE file, bool directory,
+                                      const SID *trusted_sid = nullptr)
 {
     FILE_ATTRIBUTE_TAG_INFO attributes{};
     if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)))
@@ -113,7 +114,8 @@ Result<void> validate_config_security(HANDLE file, bool directory)
     const bool elevated = is_process_elevated();
     const bool trusted_owner =
         is_admin_or_system(static_cast<const SID *>(owner)) ||
-        (!elevated && EqualSid(owner, const_cast<SID *>(current_sid)));
+        (!elevated && EqualSid(owner, const_cast<SID *>(current_sid))) ||
+        (trusted_sid != nullptr && EqualSid(owner, const_cast<SID *>(trusted_sid)));
     if (!trusted_owner) {
         LocalFree(descriptor);
         return make_error(ErrorCode::PermissionDenied,
@@ -146,7 +148,10 @@ Result<void> validate_config_security(HANDLE file, bool directory)
                 const bool trusted = is_admin_or_system(sid) ||
                                      (!elevated && (EqualSid(owner, const_cast<SID *>(sid)) ||
                                                     EqualSid(const_cast<SID *>(current_sid),
-                                                             const_cast<SID *>(sid))));
+                                                             const_cast<SID *>(sid)))) ||
+                                     (trusted_sid != nullptr &&
+                                      EqualSid(const_cast<SID *>(sid),
+                                               const_cast<SID *>(trusted_sid)));
                 if ((ace->Mask & write_mask) != 0 && !trusted) {
                     LocalFree(descriptor);
                     return make_error(ErrorCode::PermissionDenied,
@@ -251,7 +256,8 @@ Result<HelperConfig> read_helper_config(const std::filesystem::path &path)
     return parse_helper_config(text.value());
 }
 
-Result<void> validate_helper_directory(const std::filesystem::path &path)
+Result<void> validate_helper_directory(const std::filesystem::path &path,
+                                       std::string_view trusted_sid)
 {
 #ifdef _WIN32
     HandleGuard directory{CreateFileW(path.wstring().c_str(), GENERIC_READ,
@@ -262,8 +268,19 @@ Result<void> validate_helper_directory(const std::filesystem::path &path)
     if (directory.value == INVALID_HANDLE_VALUE)
         return make_error(ErrorCode::PermissionDenied, "无法打开助手安全目录", "helper", false,
                           static_cast<int>(GetLastError()));
-    return validate_config_security(directory.value, true);
+    PSID trusted = nullptr;
+    if (!trusted_sid.empty()) {
+        const std::wstring wide(trusted_sid.begin(), trusted_sid.end());
+        if (!ConvertStringSidToSidW(wide.c_str(), &trusted))
+            return make_error(ErrorCode::InvalidState, "助手可信 SID 非法", "helper");
+    }
+    auto result = validate_config_security(directory.value, true,
+                                           static_cast<const SID *>(trusted));
+    if (trusted != nullptr)
+        LocalFree(trusted);
+    return result;
 #else
+    (void)trusted_sid;
     struct stat status {};
     if (::lstat(path.c_str(), &status) != 0)
         return make_error(ErrorCode::PermissionDenied, "读取助手安全目录失败", "helper", false,
