@@ -531,7 +531,7 @@ const char *relayup_manager_journal_path(const relayup_manager *manager)
 
 const char *relayup_version(void)
 {
-    return "0.2.0";
+    return RELAYUP_VERSION;
 }
 
 std::int32_t relayup_report_update_ready(std::int32_t build, relayup_error *error)

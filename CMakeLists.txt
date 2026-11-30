@@ -124,6 +124,7 @@ endif()
 
 target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweetnacl)
 target_link_libraries(relayup_core PUBLIC archive_static relayup_zlib)
+target_compile_definitions(relayup_core PRIVATE "RELAYUP_VERSION=\"${PROJECT_VERSION}\"")
 
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)
@@ -192,6 +193,27 @@ endif()
 add_test(NAME relayup_tests COMMAND relayup_tests)
 set_tests_properties(relayup_tests PROPERTIES
   ENVIRONMENT "RELAYUP_INSTALLER_ASSETS=${CMAKE_CURRENT_SOURCE_DIR}/assets/installer")
+
+# 纯 C 冒烟测试：只包含公开头文件 ffi.h，验证 C ABI 版本、check 与 stage。
+# C++ 工具只负责生成离线签名 feed，冒烟程序本身不依赖任何 C++ 内部 API。
+add_executable(relayup_c_abi_fixture tests/c_abi_fixture.cpp)
+target_link_libraries(relayup_c_abi_fixture PRIVATE relayup_core)
+
+add_executable(relayup_c_abi_smoke tests/test_c_abi.c)
+set_target_properties(relayup_c_abi_smoke PROPERTIES
+  C_STANDARD 11
+  C_STANDARD_REQUIRED ON
+  LINKER_LANGUAGE CXX)
+target_link_libraries(relayup_c_abi_smoke PRIVATE relayup_core)
+target_compile_definitions(relayup_c_abi_smoke PRIVATE
+  "RELAYUP_EXPECTED_VERSION=\"${PROJECT_VERSION}\"")
+add_test(NAME relayup_c_abi_smoke
+  COMMAND ${CMAKE_COMMAND}
+    -DFIXTURE=${CMAKE_CURRENT_BINARY_DIR}/c-abi-smoke
+    -DFIXTURE_TOOL=$<TARGET_FILE:relayup_c_abi_fixture>
+    -DSMOKE_TOOL=$<TARGET_FILE:relayup_c_abi_smoke>
+    -DUPDATER=$<TARGET_FILE:relayup_app>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_c_abi_smoke.cmake)
 
 # 安装器 WebView 资源随构建产物分发；宿主把 installer-ui 目录装进 WKWebView/WebView2。
 add_custom_command(TARGET relayup_core POST_BUILD
