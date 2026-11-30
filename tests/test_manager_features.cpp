@@ -356,5 +356,75 @@ void test_channel_rollout()
     remove_tree(root);
 }
 
+// relayup-rs 维护的共享向量（device_id|version|build → bucket）：
+// C++ 侧消费同一份 JSON 逐条比对，任一实现改动都会让两端测试同时红。
+void test_rollout_bucket_vectors()
+{
+    std::vector<std::filesystem::path> candidates;
+    const char *from_env = std::getenv("RELAYUP_ROLLOUT_VECTORS");
+    const bool env_set = from_env != nullptr && *from_env != '\0';
+    if (env_set)
+        candidates.emplace_back(from_env);
+#ifdef RELAYUP_ROLLOUT_VECTORS
+    candidates.emplace_back(RELAYUP_ROLLOUT_VECTORS);
+#endif
+    // 从仓库根目录直接运行测试二进制时的相对路径兜底。
+    candidates.emplace_back("relayup-rs/crates/relayup-core/tests/vectors/rollout_buckets.json");
+    candidates.emplace_back(
+        "../relayup-rs/crates/relayup-core/tests/vectors/rollout_buckets.json");
+
+    std::filesystem::path vectors_path;
+    for (const auto &candidate : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            vectors_path = candidate;
+            break;
+        }
+    }
+    if (vectors_path.empty()) {
+        if (env_set) {
+            std::cerr << "RELAYUP_ROLLOUT_VECTORS 指向的向量文件不存在: " << from_env << "\n";
+            CHECK(false);
+        } else {
+            std::cerr << "[skip] 未找到 relayup-rs 的 rollout 共享向量，跳过跨实现一致性校验\n";
+        }
+        return;
+    }
+
+    auto parsed = relayup::json::parse(read_text(vectors_path));
+    CHECK(parsed.ok());
+    if (!parsed.ok())
+        return;
+    const relayup::json::Value *vectors = parsed.value().find("vectors");
+    CHECK(vectors != nullptr && vectors->is_array());
+    if (vectors == nullptr || !vectors->is_array())
+        return;
+    CHECK(!vectors->children.empty());
+
+    int compared = 0;
+    for (const auto &vector : vectors->children) {
+        const relayup::json::Value *device = vector.find("device_id");
+        const relayup::json::Value *version = vector.find("version");
+        const relayup::json::Value *build = vector.find("build");
+        const relayup::json::Value *bucket = vector.find("bucket");
+        CHECK(device != nullptr && version != nullptr && build != nullptr &&
+              bucket != nullptr);
+        if (device == nullptr || version == nullptr || build == nullptr || bucket == nullptr)
+            continue;
+        const int expected = static_cast<int>(bucket->as_u64());
+        const int actual = relayup::detail::rollout_bucket(
+            device->as_string(), version->as_string(), static_cast<int>(build->as_u64()));
+        if (actual != expected) {
+            std::cerr << "rollout bucket 不一致: " << device->as_string() << "|"
+                      << version->as_string() << "|" << build->as_u64() << " 期望 "
+                      << expected << " 实际 " << actual << "\n";
+        }
+        CHECK(actual == expected);
+        ++compared;
+    }
+    // 每条向量都必须被真正比对，避免字段缺失时静默少跑。
+    CHECK(compared == static_cast<int>(vectors->children.size()));
+}
+
 
 } // namespace relayup_tests

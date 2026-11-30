@@ -23,6 +23,24 @@ bool has_manifest_keys(const UpdateOptions &options)
     return !options.manifest_public_key.empty() || !options.manifest_public_keys.empty();
 }
 
+namespace detail {
+
+// 同一设备访问同一版本必须落进同一桶；用 sha256(device|version|build) 取前 8 位 hex。
+// 放在 detail 并对外声明，测试才能拿 relayup-rs 的共享向量逐条比对。
+int rollout_bucket(std::string_view device_id, std::string_view version, int build)
+{
+    const std::string key =
+        std::string(device_id) + "|" + std::string(version) + "|" + std::to_string(build);
+    const std::string digest = sha256_hex(key);
+    std::uint32_t value = 0;
+    const auto parsed = std::from_chars(digest.data(), digest.data() + 8, value, 16);
+    if (parsed.ec != std::errc{})
+        return 0;
+    return static_cast<int>(value % 100);
+}
+
+} // namespace detail
+
 namespace {
 
 std::vector<int> version_parts(std::string_view version)
@@ -118,19 +136,6 @@ Result<std::string> resolve_device_id(const UpdateOptions &options)
     return generated;
 }
 
-// 同一设备访问同一版本必须落进同一桶；用 sha256(device|version|build) 取前 32 位。
-int rollout_bucket(std::string_view device_id, const UpdateInfo &info)
-{
-    const std::string key =
-        std::string(device_id) + "|" + info.version + "|" + std::to_string(info.build);
-    const std::string digest = sha256_hex(key);
-    std::uint32_t value = 0;
-    const auto parsed = std::from_chars(digest.data(), digest.data() + 8, value, 16);
-    if (parsed.ec != std::errc{})
-        return 0;
-    return static_cast<int>(value % 100);
-}
-
 struct VerifiedManifest {
     UpdateInfo info;
     std::string raw;
@@ -220,7 +225,8 @@ Result<void> apply_rollout_gate(const UpdateOptions &options, CheckResult &resul
     auto device_id = resolve_device_id(options);
     if (!device_id)
         return device_id.error();
-    if (rollout_bucket(device_id.value(), result.info) >= result.info.rollout) {
+    if (detail::rollout_bucket(device_id.value(), result.info.version, result.info.build) >=
+        result.info.rollout) {
         result.available = false;
         result.unavailable_reason = "未进入本版本的灰度范围";
     }

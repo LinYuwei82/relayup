@@ -43,6 +43,7 @@ int main()
         test_http_provider();
         test_multi_cdn();
         test_channel_rollout();
+        test_rollout_bucket_vectors();
         test_delta_update();
         test_binary_delta_patch();
         test_delta_streaming();

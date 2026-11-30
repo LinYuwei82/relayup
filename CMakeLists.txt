@@ -186,6 +186,13 @@ target_link_libraries(relayup_tests PRIVATE relayup_core)
 add_dependencies(relayup_tests relayup_fake_worker)
 target_compile_definitions(relayup_tests PRIVATE
   "RELAYUP_FAKE_WORKER=\"$<TARGET_FILE:relayup_fake_worker>\"")
+# 灰度分桶共享向量由 relayup-rs 维护，C++ 测试消费同一份 JSON 锁定两端算法一致。
+# 默认取同级 checkout；也可用 -DRELAYUP_ROLLOUT_VECTORS=<path> 或同名环境变量覆盖。
+set(RELAYUP_ROLLOUT_VECTORS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../relayup-rs/crates/relayup-core/tests/vectors/rollout_buckets.json"
+    CACHE FILEPATH "relayup-rs 维护的 rollout 分桶共享向量")
+target_compile_definitions(relayup_tests PRIVATE
+  "RELAYUP_ROLLOUT_VECTORS=\"${RELAYUP_ROLLOUT_VECTORS}\"")
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。
   target_link_libraries(relayup_tests PRIVATE ws2_32 psapi)

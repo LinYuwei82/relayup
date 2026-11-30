@@ -13,6 +13,7 @@
 #include <mutex>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace relayup {
@@ -109,6 +110,15 @@ const char *to_string(UpdateState state);
 
 bool is_newer_version(std::string_view candidate_version, int candidate_build,
                       std::string_view current_version, int current_build);
+
+namespace detail {
+
+// 灰度分桶纯函数：sha256("<device_id>|<version>|<build>") 前 8 位 hex 解析成 u32 再 % 100。
+// 生产路径只经由 check() 的灰度门槛调用；单独导出是为了让测试读取 relayup-rs 维护的
+// 共享向量逐条比对，锁死两端分桶算法一致。不承诺 ABI 稳定。
+int rollout_bucket(std::string_view device_id, std::string_view version, int build);
+
+} // namespace detail
 
 class UpdateManager {
 public:
