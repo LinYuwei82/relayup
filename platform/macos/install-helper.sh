@@ -166,8 +166,9 @@ chown root:wheel "$LOG_PATH"
 chmod 640 "$LOG_PATH"
 
 launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
-launchctl bootstrap system "$PLIST"
+# 卸载脚本会 disable 该 label；必须先 enable，否则 bootstrap 返回 EIO（5）。
 launchctl enable "system/${LABEL}"
+launchctl bootstrap system "$PLIST"
 launchctl kickstart -k "system/${LABEL}"
 launchctl print "system/${LABEL}" >/dev/null
 

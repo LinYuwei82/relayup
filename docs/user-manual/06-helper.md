@@ -12,9 +12,10 @@
 > Windows 侧已在 12600K 上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
 > helper 自更新停服替换、计划任务降级模式，以及非提权客户端经 UAC 一次性提权完成真实替换
 > （默认 `C:\Program Files` 路径，服务账户 SID 白名单）。经命名管道执行一次真实替换尚未验证。
-> macOS 已在本机验证 LaunchDaemon 安装/运行/卸载（开发模式 `--allow-unsigned`），
-> Mach service 客户端校验与真实替换未验证；Linux 已在 Debian 13 验证 systemd + Unix socket
-> 安装、伪签名拒绝与有效更新提交。
+> macOS 已在本机验证 LaunchDaemon 安装/运行/卸载，以及经 Mach service 完成真实更新
+> （成功提交、健康失败回滚、提前退出回滚，客户端与重启进程均以 `501:20` 运行）；
+> 本次为开发模式 `--allow-unsigned-client`，签名客户端校验与签名 helper 安装未验证。
+> Linux 已在 Debian 13 验证 systemd + Unix socket 安装、伪签名拒绝与有效更新提交。
 
 ## 6.1 先用 --check 自检配置
 
@@ -70,7 +71,8 @@ sudo platform/macos/install-helper.sh \
 1. `codesign --verify --strict` 校验 helper；
 2. 执行 `relayup_helper --check` 自检；
 3. 复制到 `/Library/PrivilegedHelperTools/com.relayup.helper`；
-4. 渲染 LaunchDaemon plist 并 `launchctl bootstrap`。
+4. 渲染 LaunchDaemon plist，先 `launchctl enable` 再 `launchctl bootstrap`
+   （卸载脚本会 disable 该 label，先 enable 才不会返回 EIO）。
 
 更新器侧在完整可信参数之外指定 `--helper-service com.relayup.helper`。生产环境要求使用
 Developer ID 签名并公证 helper，宿主与 helper 使用同一 Team ID。
@@ -81,21 +83,30 @@ Developer ID 签名并公证 helper，宿主与 helper 使用同一 Team ID。
 sudo platform/macos/uninstall-helper.sh
 ```
 
-本安装/卸载流程已在本机 macOS 15.8.3 验证（开发模式 `--allow-unsigned`）：
+本安装/卸载流程与 Mach service 更新链路已在本机 macOS 15.8.3 验证（开发模式 `--allow-unsigned`）：
 
-- `launchctl print system/com.relayup.helper` 显示 `state = running`、`type = LaunchDaemon`、
-  `program = /Library/PrivilegedHelperTools/com.relayup.helper`，参数含 `--service`、
-  `--install-root`、`--work-root`、`--relaunch-uid 501 --relaunch-gid 20`；
-- helper 与 plist 均为 `root:wheel`（0755/0644），plist `plutil -lint` 通过；
-- 卸载后服务从 system 域消失，两个文件均被删除。
+- 安装：`launchctl print` 显示 `state = running`、`type = LaunchDaemon`、
+  `program = /Library/PrivilegedHelperTools/com.relayup.helper`；helper 进程 `ps` 为 `root 0:0`，
+  plist 与 helper 为 `root:wheel`（0644/0755），`plutil -lint` 通过。
+- 成功链路：客户端（`lin 501:20`）经 `--helper-service com.relayup.helper` 提交 journal，
+  helper 完成物化与同卷换入（安装根与事务目录 device 相同），以 `501:20` 重启新进程
+  （`ps` 实测 `lin 501 20`）；ready 握手后 journal 先落盘 `health_passed=true`，最终
+  `state=committed`、客户端 exit 0；安装根 `new.txt` 出现、`old.txt` 消失、`app` 为新实体哈希。
+- 健康失败回滚：新程序显式报告失败，journal 依次经过 `health_wait → rollback_pending →
+  rolled_back`，客户端 exit 8，helper 日志为 `新程序显式报告更新失败：fake failure`；
+  `old.txt` 与旧 `app` 哈希回位，`new.txt` 不存在。
+- 提前退出回滚：新程序在健康检查前退出，journal 经过 `health_wait → rollback_pending →
+  rolled_back`，客户端 exit 8，helper 日志为 `等待新程序健康报告超时`，旧实体同样回位。
+- 平台签名未启用，journal 中 `platform_signature_status=not_checked`。
 
-未验证的部分：
+重装缺陷：卸载脚本会把 label 置为 disabled，旧版安装脚本在 `bootstrap` 之后才 `enable`，
+导致“装过—卸载—再安装”返回 `Bootstrap failed: 5: Input/output error`。现已改为
+`bootstrap` 前先 `launchctl enable`。
 
-- 经 Mach service 提交更新的真实替换、健康握手与提交；
-- `--client-identifier`/Team ID 客户端身份校验（本次用 `--allow-unsigned-client`）；
-- Developer ID 签名 + 公证后的 helper 安装；
-- 进程实际 uid 未用 `ps -p <pid> -o user` 单独测量，仅由 system LaunchDaemon 语义与
-  `root:wheel` 文件归属推断。
+仍未验证：
+
+- `--client-identifier`/Team ID 签名客户端校验（本次用 `--allow-unsigned-client`）；
+- Developer ID 签名 + 公证后的 helper 安装。
 
 查进程时注意：`ps -axo user,pid,comm | grep -F '[com.relayup.helper]'` 查不到属预期，
 `-F` 把方括号当作字面量，实际在找带方括号的字符串；应使用
