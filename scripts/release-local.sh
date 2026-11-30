@@ -149,9 +149,29 @@ need_assets() {
   [ "$missing" = 0 ]
 }
 
+# 续跑时必须确认已有构建状态对应当前 commit；不一致则丢弃构建与校验和状态。
+REBUILD=0
+if [ -f "$STATE/build.done" ]; then
+  RECORDED_COMMIT="$(cat "$STATE/build.commit" 2>/dev/null || true)"
+  if [ "$RECORDED_COMMIT" != "$COMMIT" ]; then
+    log "已有构建状态对应 commit ${RECORDED_COMMIT:-<未知>}，与本次 ${SHORT_COMMIT} 不一致；重新构建"
+    REBUILD=1
+    if [ "$DRY_RUN" = 0 ]; then
+      rm -f "$STATE/build.done" "$STATE/checksums.done" "$STATE/source.done" \
+        "$DIST/$SOURCE_TAR" "$DIST/SHA256SUMS-source.txt" "$DIST/SHA256SUMS-all.txt"
+    fi
+  fi
+fi
+
+record_build_commit() {
+  if [ "$DRY_RUN" = 0 ]; then
+    printf '%s\n' "$COMMIT" > "$STATE/build.commit"
+  fi
+}
+
 # ---------- 源码包与远程源码分发 ----------
 stage_source() {
-  if stage_done source && [ -f "$DIST/$SOURCE_TAR" ] && [ -f "$DIST/SHA256SUMS-source.txt" ]; then
+  if [ "$REBUILD" = 0 ] && stage_done source && [ -f "$DIST/$SOURCE_TAR" ] && [ -f "$DIST/SHA256SUMS-source.txt" ]; then
     log "源码包已存在，跳过"
     return
   fi
@@ -192,11 +212,15 @@ prepare_remotes() {
 # ---------- 三平台构建 ----------
 stage_build() {
   local mac_ready=0 win_ready=0 linux_ready=0
-  if [ -f "$DIST/$MAC_TAR" ] && [ -f "$DIST/$MAC_DMG" ] && [ -f "$DIST/SHA256SUMS-macos.txt" ]; then mac_ready=1; fi
-  if [ -f "$DIST/$WIN_ZIP" ] && [ -f "$DIST/SHA256SUMS-windows.txt" ]; then win_ready=1; fi
-  if [ -f "$DIST/$LINUX_TAR" ] && [ -f "$DIST/SHA256SUMS-linux.txt" ]; then linux_ready=1; fi
+  if [ "$REBUILD" = 1 ] && [ "$SKIP_BUILD" = 0 ]; then
+    mac_ready=0; win_ready=0; linux_ready=0
+  else
+    if [ -f "$DIST/$MAC_TAR" ] && [ -f "$DIST/$MAC_DMG" ] && [ -f "$DIST/SHA256SUMS-macos.txt" ]; then mac_ready=1; fi
+    if [ -f "$DIST/$WIN_ZIP" ] && [ -f "$DIST/SHA256SUMS-windows.txt" ]; then win_ready=1; fi
+    if [ -f "$DIST/$LINUX_TAR" ] && [ -f "$DIST/SHA256SUMS-linux.txt" ]; then linux_ready=1; fi
+  fi
 
-  if stage_done build && [ "$mac_ready" = 1 ] && [ "$win_ready" = 1 ] && [ "$linux_ready" = 1 ]; then
+  if [ "$REBUILD" = 0 ] && stage_done build && [ "$mac_ready" = 1 ] && [ "$win_ready" = 1 ] && [ "$linux_ready" = 1 ]; then
     log "三平台产物已存在，跳过构建"
     return
   fi
@@ -205,6 +229,7 @@ stage_build() {
     [ "$mac_ready" = 1 ] && [ "$win_ready" = 1 ] && [ "$linux_ready" = 1 ] \
       || die "--skip-build 但产物不完整"
     mark_done build
+    record_build_commit
     return
   fi
 
@@ -275,10 +300,11 @@ stage_build() {
 
   need_assets "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" || die "回拉后产物不完整"
   mark_done build
+  record_build_commit
 }
 
 stage_checksums() {
-  if stage_done checksums && [ -f "$DIST/SHA256SUMS-all.txt" ]; then
+  if [ "$REBUILD" = 0 ] && stage_done checksums && [ -f "$DIST/SHA256SUMS-all.txt" ]; then
     log "汇总校验和已存在，跳过"
     return
   fi
