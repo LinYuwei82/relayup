@@ -573,7 +573,7 @@ void test_ffi_missing_manifest()
     const std::string device_id;
     const std::string public_key = key.value().public_key_base64();
 
-    // 与 Rust 默认值一致：state_file/channel 为空指针，device_id 为空字符串。
+    // C ABI 默认值：state_file/channel 为空指针，device_id 为空字符串。
     relayup_options options{};
     options.abi_version = RELAYUP_ABI_VERSION;
     options.struct_size = sizeof(options);

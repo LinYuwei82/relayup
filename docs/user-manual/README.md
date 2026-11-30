@@ -1,8 +1,8 @@
 # relayup 用户手册（v0.2.6）
 
 relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验签、下载和暂存，独立更新器负责在
-主程序退出后替换文件、健康检查、失败回滚并重启。仓库同时提供命令行工具、演示程序、Rust 封装
-和安装器页面。
+主程序退出后替换文件、健康检查、失败回滚并重启。仓库同时提供命令行工具、演示程序、安装器页面
+和稳定的 C ABI。
 
 本手册面向第一次接入 relayup 的开发者，按“先本地跑通、再发布、再接入真实应用”的顺序编写。
 所有示例都以真实执行结果为准，未在真机验证的内容会明确标注。
@@ -30,7 +30,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | keygen 私钥权限 | 已验证 | 创建即为 `0600`，见第 1、3 章 |
 | 文件源 feed + `relayup_demo` 暂存 | 已验证 | 见第 4 章 |
 | `relayup_integration` 仅暂存模式 | 已验证 | `RELAYUP_APPLY=0`，见第 4 章 |
-| Rust `update_demo` 暂存 | 已验证 | 见第 7 章 |
+| 纯 C 冒烟（C ABI check + stage） | 已验证 | `relayup_c_abi_smoke`，见第 7 章 |
 | `relayup_delta` 生成 RLDP2 补丁 | 已验证 | 见第 8 章 |
 | `relayup_helper --check` 配置自检 | 已验证 | 见第 6 章 |
 | 安装器页面的真实渲染 | 已验证 | 浏览器演示模式截图，见第 5 章 |
@@ -52,7 +52,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 4. [本地文件源：用 demo 和 integration 试运行](04-local-feed.md)
 5. [安装器界面：页面状态与 WebView 协议](05-installer-ui.md)
 6. [特权助手：系统级安装前的配置自检](06-helper.md)
-7. [接入应用：C++、Rust 与健康握手](07-integration.md)
+7. [接入应用：C++、其他语言与健康握手](07-integration.md)
 8. [增量更新：生成 RLDP2 补丁](08-delta.md)
 9. [平台差异、限制与排障](09-platform-and-limits.md)
 
@@ -76,7 +76,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 - [ ] 写出一个 `manifest.json`，签名后 `relayup_sign verify` 返回 `signature ok`
 - [ ] 用 `relayup_demo` 对本地 feed 暂存成功，看到 `update available` 与 `dry run`
 - [ ] 用 `relayup_integration` 以 `RELAYUP_APPLY=0` 跑通检查、下载、暂存
-- [ ] 用 `update_demo` 以 `--yes` 跑通 Rust 封装的暂存流程
+- [ ] 运行 `ctest`，确认 `relayup_c_abi_smoke` 通过（纯 C 调用 check + stage）
 - [ ] 用 `relayup_delta` 生成补丁，并看懂 JSON 元数据
 - [ ] 用 `relayup_helper --check` 通过一次配置自检
 - [ ] 明确自己的安装根是否需要特权助手；需要时走第 6 章，不要直接用普通用户权限写系统目录

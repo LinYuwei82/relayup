@@ -52,7 +52,7 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 - **健康语义**：不是健康标记文件，而是 POSIX Unix socket / Windows named pipe 的认证 ready/failure 握手。
 - **特权模式**：macOS LaunchDaemon/XPC、Windows UAC helper + 恢复任务、Linux systemd/Unix socket 均有实现；请求不接受任意 journal 路径作为授权。
 - **清单与 UI**：使用 JSON 清单；同时提供最小 UI、控制台 prompt 和本地 WebView installer 资源。
-- **发布形态**：Rust crate 根就是完整源码仓库根，release 同时提供 AGPL 对应源码包和校验值。
+- **发布形态**：本仓库发布 C++ 核心与 C ABI，release 同时提供 AGPL 对应源码包和校验值；Rust 绑定由独立仓库 relayup-rs 发布。
 
 ## 5. 仍真实存在的边界
 

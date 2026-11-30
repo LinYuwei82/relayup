@@ -35,7 +35,7 @@
 - 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
 - UAC 交互、杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在目标环境验证。
-- Rust crate 尚未真实发布到 crates.io；只能路径依赖或使用源码。
+- Rust 用户请使用独立维护的 relayup-rs 封装（对本仓库 C ABI 的安全绑定）；本仓库不再内置 crate。
 - HTTP 代理、SPKI pinning、HTTP/2 调优尚未实现。
 
 ## 9.4 常见错误与处理

@@ -1,11 +1,11 @@
-# relayup v2（C++23 软件更新框架）
+# relayup（C++23 更新框架：C++ API + 稳定 C ABI）
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；Rust crate 为 0.2.7。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.2.7。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
-> 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建、`ctest` 与
-> Rust 1.85 `cargo fmt` / `clippy` / `test`；Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
+> 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
+> Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
 > macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.2.7 真实发布）。
 > 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
@@ -73,7 +73,6 @@ include/relayup/
   ffi.h               C ABI：供 Rust 及其他语言调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
-rust/relayup/         Rust 源码；Cargo package 根已上移到仓库根
 src/                  对应实现；process/health 按平台编译
   transaction.cpp     目录/单文件共享的物化、换入、回滚与恢复矩阵
   applier.cpp         清单绑定、平台签名、健康与提交流程
@@ -109,10 +108,8 @@ tests/
   test_platform_isolation.cpp 平台过滤、沙盒/提权/助手边界
   test_security.cpp   journal 签名绑定、C ABI、自更新验签
   test_apply_recovery.cpp 安装根校验、幂等、崩溃恢复、备份清理
-rust/relayup/         Rust 源码（crate 根为仓库根）：C ABI 安全封装与冒烟测试
-  src/{lib,error,types,ffi,manager}.rs
-  examples/update_demo.rs  可运行的 Rust 应用接入示例（CLI）
-  examples/app_integration.rs 桌面应用接入示例（后台线程 + 事件通道）
+  test_c_abi.c       纯 C 冒烟测试：仅含公开 ffi.h，校验 ABI 版本、check 与 stage
+  c_abi_fixture.cpp  为 C 冒烟测试生成离线签名 feed
 .github/workflows/
   ci.yml              macOS / Windows / Linux 构建与 ctest
 ```
@@ -409,145 +406,21 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - TLS：由 NSURLSession / WinHTTP / libcurl 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
 - 详细设计、状态码处理和与 Sparkle 的对照见 [docs/http-provider.md](docs/http-provider.md)；与 Sparkle 的完整设计对齐见 [docs/sparkle-alignment.md](docs/sparkle-alignment.md)。
 
-### 5.3 Rust 接入（C ABI）
+### 5.3 其他语言接入（C ABI）
 
-Rust 应用不需要重写更新逻辑：`include/relayup/ffi.h` 提供稳定的 C ABI，
-仓库根的 Rust crate（源码位于 [rust/relayup](rust/relayup)）是安全封装，复用同一套验签、journal 绑定、增量与回滚。
+C++ 是 relayup 的主接口；其他语言不需要重写更新逻辑：`include/relayup/ffi.h` 提供稳定的 C ABI
+（当前 `RELAYUP_ABI_VERSION` 为 4），复用同一套验签、journal 绑定、增量与回滚。
 
-```rust
-use relayup::{Provider, UpdateManager, UpdateOptions};
+- 结构体带 `abi_version` 与 `struct_size`，调用方零初始化后逐字段填写；新增字段只追加、不重排。
+- 字符串统一 UTF-8、以 NUL 结尾，仅在调用期间借用；返回的 `char *` 用对应的 `relayup_*_free` 释放。
+- `relayup_manager` 不是线程安全的；只有 `relayup_manager_cancel` 可以在其他线程调用。
+- 更新后的宿主调用 `relayup_report_update_ready` / `relayup_report_update_failure` 完成健康握手。
 
-let options = UpdateOptions {
-    product: "my-rust-app".into(),
-    work_root: "/tmp/my-app-work".into(),
-    install_root: "/Applications/MyApp.app".into(),
-    updater_exe: "/Applications/MyApp.app/Contents/MacOS/relayup_app".into(),
-    relaunch_exe: "Contents/MacOS/MyApp".into(),
-    ..Default::default()
-};
-let provider = Provider::FileSystem { root: "/tmp/my-app-feed".into() };
-let mut updater = UpdateManager::new(options, provider, kPublicKeyBase64)?;
+最小调用顺序：`relayup_manager_create` → `relayup_manager_check` → `relayup_manager_download_and_stage`
+→ `relayup_manager_apply_and_relaunch`（成功后调用方必须尽快退出进程）。
 
-let checked = updater.check("1.0.0", 1)?;
-if checked.available {
-    if !checked.release_notes.is_empty() {
-        println!("{}", checked.release_notes);
-    }
-    updater.download_and_stage(|done, total| {
-        eprintln!("{done}/{total}");
-    })?;
-    updater.apply_and_relaunch()?; // 返回更新器 PID
-    // 更新器已拉起，调用方必须尽快退出进程。
-} else if !checked.unavailable_reason.is_empty() {
-    eprintln!("暂不更新：{}", checked.unavailable_reason);
-}
-```
-
-- 本地依赖指向 **crate/仓库根**（按实际 checkout 调整）：`relayup = { path = "../relayup" }`，不再指向
-  `rust/relayup`。crate 0.2.7 的 MSRV 为 Rust 1.85；`build.rs` 从 `CARGO_MANIFEST_DIR` 定位自包含 CMake 源码并构建
-  `relayup_core`（Release；MSVC 多配置同样强制 Release）。构建机需要 CMake 与 C++23 编译器，Linux 还需要 libcurl 开发包。
-  当前仅验证 package / publish dry-run，尚未执行真实 crates.io 发布。
-- `public_key` 必填，同时用于清单验签和 journal 绑定；轮换期用
-  `UpdateManager::new_with_keys(options, provider, &[key_a, key_b])` 同时信任多把密钥。
-  Rust 侧不提供关闭签名校验的开关。
-- `check` / `download_and_stage` / `apply_and_relaunch` 与 C++ 一样是同步 API。
-- `CheckResult` 除版本信息外还包含 `release_notes`、`release_notes_url` 与
-  `unavailable_reason`；`skip(build, version)` 可记录“跳过该版本”。
-- `cancel_token()` 返回可 `Clone` 的 `CancelToken`，可移动到任意线程在 check/download 中
-  `cancel()`；token 持有管理器句柄所有权，不会因 drop 顺序产生悬垂指针。
-- `state()` 返回与 C++ 一致的状态；`journal_path()` 返回最近一次 stage 的 journal 路径。
-- 支持 macOS / Windows / Linux；目录产物走整目录或 `.app` 事务替换，普通文件产物走单文件事务替换。
-- 更新后的 Rust 应用在主循环可用后调用 `relayup::report_update_ready(APP_BUILD)`；明确失败时调用
-  `relayup::report_update_failure(APP_BUILD, reason)`，报告失败都必须在提供服务前退出。
-- C ABI 4 的字符串统一为 UTF-8；Windows 路径在库内转成宽字符路径。
-
-可直接运行的完整接入示例见
-[examples/update_demo.rs](rust/relayup/examples/update_demo.rs)：支持本地目录或 HTTPS 清单、
-用户确认、进度回调、只暂存或暂存后立即交接。运行方式：
-
-```bash
-# 在 relayup 仓库根运行
-cargo run --example update_demo -- --help
-cargo run --example update_demo -- \
-  --source ./feed --install ./MyApp.app --work /tmp/myapp-update \
-  --updater ./MyApp.app/Contents/MacOS/relayup_app \
-  --relaunch Contents/MacOS/MyApp \
-  --version 1.0.0 --build 1 --public-key "$RELAYUP_PUBLIC_KEY" --apply
-```
-
-桌面应用通常不希望 UI 线程阻塞在下载上：把 `UpdateManager` 放进后台线程，用事件通道驱动界面。
-完整可运行代码见 [examples/app_integration.rs](rust/relayup/examples/app_integration.rs)，核心结构：
-
-```rust
-pub enum UpdateEvent {
-    Checking,
-    UpToDate { reason: String },
-    Available { version: String, build: i32, channel: String,
-                release_notes: String, release_notes_url: String },
-    Progress { done: u64, total: u64 },
-    Staged { journal: String },
-    HandedOff { updater_pid: u64 },
-    Cancelled,
-    Failed { code: ErrorCode, message: String, retryable: bool },
-}
-
-// 先创建管理器并拿取消令牌，再把管理器 move 进工作线程。
-let manager = UpdateManager::new(options, provider, PUBLIC_KEY)?;
-let cancel = manager.cancel_token(); // Clone + 'static，可交给 UI 线程
-let (tx, rx) = std::sync::mpsc::channel();
-std::thread::spawn(move || run_worker(manager, tx));
-
-fn run_worker(mut manager: UpdateManager, tx: Sender<UpdateEvent>) {
-    let _ = tx.send(UpdateEvent::Checking);
-    let checked = match manager.check(APP_VERSION, APP_BUILD) {
-        Ok(checked) => checked,
-        Err(error) => return report(error, &tx),
-    };
-    if !checked.available {
-        let _ = tx.send(UpdateEvent::UpToDate {
-            reason: checked.unavailable_reason.clone(),
-        });
-        return;
-    }
-    let _ = tx.send(UpdateEvent::Available {
-        version: checked.version.clone(),
-        build: checked.build,
-        channel: checked.channel.clone(),
-        release_notes: checked.release_notes.clone(),
-        release_notes_url: checked.release_notes_url.clone(),
-    });
-
-    if manager.download_and_stage(|done, total| {
-        let _ = tx.send(UpdateEvent::Progress { done, total });
-    }).is_err() {
-        return;
-    }
-    let _ = tx.send(UpdateEvent::Staged { journal: manager.journal_path() });
-
-    let pid = match manager.apply_and_relaunch() {
-        Ok(pid) => pid,
-        Err(error) => return report(error, &tx),
-    };
-    let _ = tx.send(UpdateEvent::HandedOff { updater_pid: pid });
-    std::process::exit(0); // 更新器已接管安装，应用必须退出
-}
-
-// UI 线程：for event in rx { ... }；窗口关闭时调用 cancel.cancel()
-```
-
-```bash
-# 在 relayup 仓库根运行
-RELAYUP_FEED=./feed RELAYUP_INSTALL=./MyApp.app RELAYUP_WORK=/tmp/myapp-update \
-RELAYUP_UPDATER=./MyApp.app/Contents/MacOS/relayup_app \
-RELAYUP_PUBLIC_KEY="$RELAYUP_PUBLIC_KEY" \
-cargo run --example app_integration
-```
-
-> `RELAYUP_APPLY=0` 只暂存、不交接，适合联调；默认暂存成功后立即拉起更新器并退出。
-
-> 项目约定：单个源文件不超过 500 行；每个函数只承担单一职责，避免“上帝函数”，
-> 编排函数只做流程串联，细节下沉到匿名命名空间的小函数。测试、Rust 模块与 HTTP 实现都按此约定拆分。
-
+Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑定），不再从本仓库内置 crate 接入。
+完整的字段演进规则、错误码、内存所有权与回调线程模型见 [C ABI 契约](docs/abi-contract.md)。
 ---
 
 ## 6. 更新器自更新（重点）
@@ -704,20 +577,11 @@ Debian 13 默认 GCC 14 可直接使用，无需额外指定编译器。
 单测覆盖 SHA/JSON、schema 2 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
 健康 ready/failure/重连、rollback_pending、Ed25519 与密钥轮换、updater 自更新、HTTP 续传/重试、
 受控归档的路径/类型/冲突/截断/资源上限、RLDP2 畸形输入和有界内存、平台签名、helper 配置与权限边界、
-C ABI 4 和 Rust crate 冒烟测试。
+C ABI 4 与纯 C 冒烟测试。
 
-Rust 从仓库根执行完整发布前检查（不真实发布）：
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo package --allow-dirty --locked
-cargo publish --dry-run --allow-dirty --locked
-cargo +1.85.0 check --locked
-```
-
-CI 还会显式解包 `target/package/relayup-0.2.7.crate`，在解包目录独立执行 `cargo test --locked`。
+`ctest` 会自动运行 `relayup_c_abi_smoke`：先用 C++ 工具生成离线签名 feed，再由只包含
+`include/relayup/ffi.h` 的 C 程序调用 `relayup_manager_create` / `check` / `download_and_stage`，
+并断言 `RELAYUP_ABI_VERSION` 与 `relayup_version()` 和 CMake 工程版本一致。
 
 ### 发布端签名流程
 
@@ -1217,7 +1081,7 @@ sudo platform/linux/install-helper.sh \
 - systemd 的加固项（`RestrictAddressFamilies=AF_UNIX`、`PrivateTmp`、`NoNewPrivileges`）
   不限制安装根写入；GUI 应用的 `DISPLAY`/`WAYLAND_DISPLAY` 需宿主自行注入或改用用户级服务。
 - 卸载：`sudo platform/linux/uninstall-helper.sh`。
-- 已在 Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机完成 CMake 构建、全量 `ctest` 和 Rust `fmt`/`clippy`/`test`；
+- 已在 Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机完成 CMake 构建与全量 `ctest`；
   CI（ubuntu-latest）另执行 Linux 构建、单测和 `platform/linux/smoke-test.sh` systemd helper smoke。
 
 **所有平台**
@@ -1258,8 +1122,8 @@ sudo platform/linux/install-helper.sh \
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，但 UAC 交互、杀毒软件
   锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
-- **Rust crate 尚未真实发布到 crates.io**：可从仓库根 path 依赖并运行 package/publish dry-run；
-  构建需要 CMake、C++23 编译器，Linux 需要 libcurl，首次编译 C++ 核心较慢。
+- **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；Rust 绑定、
+  MSRV 与发布节奏由 relayup-rs 负责。
 - **HTTP 边界**：代理配置、SPKI pinning 和 HTTP/2 调优尚未实现；详见 [http-provider.md](docs/http-provider.md)。
 
 ---
@@ -1271,8 +1135,8 @@ sudo platform/linux/install-helper.sh \
 与 [third_party/VENDORED.json](third_party/VENDORED.json)。
 
 每个 release 都提供与 tag/commit 对应的 `relayup-<version>-source.tar.gz` 和 `SHA256SUMS-source.txt`，
-包含全部构建输入、vendored 源码、Cargo.lock、平台脚本、LICENSE 和 notices。三平台二进制包中的
+包含全部构建输入、vendored 源码、平台脚本、LICENSE 和 notices。三平台二进制包中的
 `SOURCE.txt` 给出 commit、源码包文件名和 SHA-256；源码也可从
-[GitHub Releases](https://github.com/LinYuwei82/relayup/releases) 获取。Rust `.crate` 同样是自包含源码包。
+[GitHub Releases](https://github.com/LinYuwei82/relayup/releases) 获取。
 网络分发或修改后分发时，必须继续提供对应的完整源码及许可，不能只提供二进制。发布前由项目所有者审核
 AGPL 与第三方合规清单；本流程不改变 AGPL 的 copyleft 义务。

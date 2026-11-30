@@ -96,9 +96,8 @@ relayup_app --apply /work/journal-<update_id>.json \
   --public-key "release-2026-b=$KEY_B"
 ```
 
-Rust 侧使用 `UpdateManager::new_with_keys(options, provider, &[spec_a, spec_b])`。
 C ABI 使用 `relayup_manager_create_with_keys(options, provider, keys, len, &error)`；
-旧的 `relayup_manager_create` 仍然可用。
+旧的 `relayup_manager_create` 仍然可用。Rust 用户通过独立仓库 relayup-rs 的对应入口传入多公钥。
 
 ## 6. 自更新清单
 

@@ -1,6 +1,6 @@
 # 第三方组件与许可通知
 
-relayup 本身采用 **AGPL-3.0-only**；本文件不改变项目许可证，也不改变各第三方组件自身的许可条款。发布二进制、crate 和完整对应源码包时均附带本通知。完整 vendored 源码、各文件原始许可头及构建输入包含在源码包和 Rust crate 中；固定版本与本地修改同时记录在 [`third_party/VENDORED.json`](third_party/VENDORED.json)。
+relayup 本身采用 **AGPL-3.0-only**；本文件不改变项目许可证，也不改变各第三方组件自身的许可条款。发布二进制和完整对应源码包时均附带本通知。完整 vendored 源码、各文件原始许可头及构建输入包含在源码包中；固定版本与本地修改同时记录在 [`third_party/VENDORED.json`](third_party/VENDORED.json)。
 
 ## 组件清单
 
@@ -132,4 +132,4 @@ Copyright notice:
 
 ## 对应源码
 
-每个 release 都提供与 tag/commit 对应的 `relayup-<version>-source.tar.gz` 和 `SHA256SUMS-source.txt`。其中包含 C++/Rust 源码、CMake 与平台脚本、全部 vendored 依赖、`Cargo.lock`、`LICENSE`、本通知及第三方完整许可文本。二进制包中的 `SOURCE.txt` 给出同一源码包的文件名、commit 和 SHA-256。网络分发场景下的 AGPL 对应源码获取方式见 [`README.md`](README.md)。
+每个 release 都提供与 tag/commit 对应的 `relayup-<version>-source.tar.gz` 和 `SHA256SUMS-source.txt`。其中包含 C++ 源码、CMake 与平台脚本、全部 vendored 依赖、`LICENSE`、本通知及第三方完整许可文本。二进制包中的 `SOURCE.txt` 给出同一源码包的文件名、commit 和 SHA-256。网络分发场景下的 AGPL 对应源码获取方式见 [`README.md`](README.md)。

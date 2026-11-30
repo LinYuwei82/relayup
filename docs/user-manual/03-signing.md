@@ -11,7 +11,7 @@ relayup_sign keygen --out release-key --id manual-demo
 
 ![keygen 实际输出](images/01-keygen.png)
 
-- `public_key`：Base64 公钥，配置到客户端的 `ApplyPolicy` / Rust `UpdateOptions` / helper 配置。
+- `public_key`：Base64 公钥，配置到客户端的 `ApplyPolicy` / C ABI 选项 / helper 配置。
 - `key_id`：密钥标识。清单可写 `"key_id": "manual-demo"` 选择密钥。
 - `public_key_spec`：`manual-demo=<base64>`，用于同时配置多把公钥。
 - `secret_file`：私钥，只留在发布机。

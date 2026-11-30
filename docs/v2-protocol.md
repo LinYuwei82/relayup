@@ -1,6 +1,6 @@
 # relayup v2 协议与破坏性升级说明
 
-v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2、Rust crate 0.2.7**。
+v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2；当前版本 0.2.7**。
 
 ## 1. 破坏性变更与升级顺序
 
@@ -10,7 +10,7 @@ v2 **不读取或静默回退到 v1 journal、v1 helper 请求或 RLDP1 补丁**
 
 1. 先让旧事务进入 `committed` 或 `rolled_back` 终态，不要在旧事务中途替换更新组件。
 2. 同时部署 v2 组件；保留旧事务目录仅作诊断，不把旧 journal 交给 v2。
-3. 宿主改用 v2 `UpdateOptions` / C ABI 4 / Rust 0.2.7，并在应用真正可用后接入 ready 报告。
+3. 宿主改用 v2 `UpdateOptions` / C ABI 4，并在应用真正可用后接入 ready 报告。
 4. 特权安装重新运行 v2 helper 安装命令，写入包含 `product`、`relaunch_exe`、公钥和资源上限的可信配置。
 5. 发布端将归档清单补上 `expanded_size`，并用 `relayup_delta` 重新生成 RLDP2 补丁。
 
@@ -84,7 +84,7 @@ if (!ready) {
 }
 ```
 
-明确知道初始化失败时可调用 `report_update_failure(build, reason)`，随后同样退出。Rust 对应 `relayup::report_update_ready(build)` 和 `report_update_failure(build, reason)`。没有更新交接环境时，普通启动不需要报告。
+明确知道初始化失败时可调用 `report_update_failure(build, reason)`，随后同样退出。Rust 用户通过 relayup-rs 调用同一语义的 ready/failure 接口。没有更新交接环境时，普通启动不需要报告。
 
 updater/boot 通过继承环境传递 IPC endpoint、`update_id` 和随机 nonce，不把 nonce 放到命令行。POSIX 使用私有 Unix domain socket，Windows 使用带 ACL 的 named pipe。服务端校验 protocol、nonce、update_id、build、PID 和进程启动标识，并在返回 ready ack 前持久化 `health_passed`。错误消息、显式 failure、提前退出、EOF 和超时都进入回滚。
 
@@ -123,19 +123,12 @@ RLDP2 包含 magic、old/new size、结果 SHA-256 和 copy/insert/EOF 操作流
 
 输出的 `format` 为 `RLDP2`；发布时仍把 `patch_sha256` / `patch_size` 填入清单文件的 `sha256` / `size`，并保留 `base_sha256`、`result_sha256`、`result_size`。
 
-## 7. Rust crate 根与 AGPL 对应源码
+## 7. C ABI 与 AGPL 对应源码
 
-Cargo package 根就是仓库根，不再是 `rust/relayup`：
+本仓库只提供 C++ 核心与稳定 C ABI（`include/relayup/ffi.h`），Rust 绑定由独立仓库
+[relayup-rs](https://github.com/LinYuwei82/relayup-rs) 维护，不再随本仓库发布 crate。
+`ctest` 中的 `relayup_c_abi_smoke` 用纯 C 程序验证 ABI 版本、`check` 与 `download_and_stage`。
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo package --allow-dirty --locked
-cargo publish --dry-run --allow-dirty --locked
-cargo run --example update_demo -- --help
-```
-
-本地 path 依赖指向仓库根，例如 `relayup = { path = "../relayup" }`。crate 版本为 0.2.7，声明并验证的 MSRV 为 Rust 1.85；构建仍需要 CMake、C++23 编译器，Linux 还需要 libcurl 开发包。这里只保证 package 与 publish dry-run 流程，不代表已经真实发布到 crates.io。
-
-项目继续采用 **AGPL-3.0-only**。release 的完整对应源码包与二进制使用同一 tag/commit，包含全部 vendored 源码、构建脚本、`Cargo.lock`、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit 与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。
+项目继续采用 **AGPL-3.0-only**。release 的完整对应源码包与二进制使用同一 tag/commit，包含全部
+vendored 源码、构建脚本、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit
+与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。

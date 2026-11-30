@@ -1,4 +1,4 @@
-# 7. 接入应用：C++、Rust 与健康握手
+# 7. 接入应用：C++、其他语言与健康握手
 
 ## 7.1 最小 C++ 接入
 
@@ -50,65 +50,30 @@ std::thread worker([&] {
 
 `RELAYUP_APPLY=1` 的完整替换、重启和健康握手未在本次验证。
 
-## 7.2 Rust 接入
+## 7.2 其他语言接入（C ABI）
 
-仓库根就是 crate 根，路径依赖写 `relayup = { path = "../relayup" }`。crate 0.2.6 的 MSRV 为
-Rust 1.85；`build.rs` 会调用 CMake 构建 C++ 核心，首次编译较慢。
+C++ 之外的宿主语言通过 `include/relayup/ffi.h` 的稳定 C ABI 接入，不需要重写更新逻辑。
+当前 C ABI 版本为 4。
 
-```rust
-use relayup::{Provider, UpdateManager, UpdateOptions};
+接入步骤：
 
-let options = UpdateOptions {
-    product: "my-rust-app".into(),
-    work_root: "/tmp/my-app-work".into(),
-    install_root: "/Applications/MyApp.app".into(),
-    updater_exe: "/Applications/MyApp.app/Contents/MacOS/relayup_app".into(),
-    relaunch_exe: "Contents/MacOS/MyApp".into(),
-    ..Default::default()
-};
-let provider = Provider::FileSystem { root: "/tmp/my-app-feed".into() };
-let mut updater = UpdateManager::new(options, provider, kPublicKeyBase64)?;
+1. 零初始化 `relayup_options` 与 `relayup_provider_options`，填写 `abi_version`、`struct_size`
+   与业务字段（`product`、`work_root`、`install_root`、`updater_exe`、`relaunch_exe` 等）。
+2. 调用 `relayup_manager_create`（轮换期用 `relayup_manager_create_with_keys`），传入 Base64 公钥。
+3. 依次调用 `relayup_manager_check` → `relayup_manager_download_and_stage`
+   → `relayup_manager_apply_and_relaunch`；最后一步成功后，宿主必须尽快退出，由更新器接管安装。
+4. 更新后的新版本在真正可用后调用 `relayup_report_update_ready`；明确失败时调用
+   `relayup_report_update_failure`，并在提供服务前退出。
 
-let checked = updater.check("1.0.0", 1)?;
-if checked.available {
-    updater.download_and_stage(|done, total| {
-        eprintln!("{done}/{total}");
-    })?;
-    updater.apply_and_relaunch()?; // 返回更新器 PID，随后尽快退出
-} else if !checked.unavailable_reason.is_empty() {
-    eprintln!("暂不更新：{}", checked.unavailable_reason);
-}
-```
+约定：
 
-可运行示例 `update_demo` 的实际输出：
+- 字符串统一 UTF-8、以 NUL 结尾，只在调用期间借用；返回的 `char *` 用 `relayup_error_free` /
+  `relayup_check_result_free` 释放。
+- `relayup_manager` 不是线程安全的；只有 `relayup_manager_cancel` 可以在其他线程调用。
+- 进度回调 `relayup_progress_fn` 在下载线程触发，回调里不要阻塞、不要销毁管理器。
 
-![Rust update_demo 暂存实际输出](images/07-rust-demo.png)
-
-运行命令：
-
-```bash
-cargo run --example update_demo -- --help
-
-cargo run --example update_demo -- \
-  --source ./feed --install ./MyApp.app --work /tmp/myapp-update \
-  --updater ./build/relayup_app \
-  --relaunch Contents/MacOS/MyApp \
-  --version 1.0.0 --build 1 --public-key "$RELAYUP_PUBLIC_KEY" --yes
-```
-
-输出中的关键行：
-
-```text
-当前版本 1.0.0 (build 1)
-发现新版本 1.1.0 (build 2)，渠道 stable，产物 8677e9c0440bf1caaf6c7266d898313e68328d7f3a94d5f5f3f5abe16b1b44eb
-已暂存，journal = /tmp/relayup-manual-demo/work-rust/journal-88acbbdccfe3af45a74af3bc23797bce69bd22229ee70d9e171ab4594341289b.json
-未传 --apply，本次只做暂存。安装入口可稍后调用 apply_and_relaunch()。
-```
-
-Rust 侧不提供关闭签名校验的开关；`public_key` 必填。轮换期可用
-`UpdateManager::new_with_keys` 同时信任多把公钥。crate 尚未真实发布到 crates.io，只能 path 依赖
-或使用仓库源码；`cargo package` / `cargo publish --dry-run` 属于发布前检查，未在本次执行。
-
+Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑定）。字段演进规则、错误码、
+内存所有权与回调线程模型的完整约定见仓库 `docs/abi-contract.md`。
 ## 7.3 健康握手：必须实现的部分
 
 更新器替换文件并启动新程序后，会等待认证 IPC：
