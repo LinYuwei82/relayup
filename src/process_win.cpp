@@ -23,6 +23,18 @@ std::wstring to_wide(const std::string &text)
     return output;
 }
 
+std::string to_utf8(const std::wstring &text)
+{
+    if (text.empty())
+        return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                         nullptr, 0, nullptr, nullptr);
+    std::string output(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), output.data(), size,
+                        nullptr, nullptr);
+    return output;
+}
+
 std::wstring quote_arg(const std::wstring &arg)
 {
     if (arg.empty())
@@ -160,9 +172,12 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
 
     const std::filesystem::path absolute_exe = std::filesystem::absolute(exe);
     if (!std::filesystem::is_regular_file(absolute_exe))
-        return make_error(ErrorCode::NotFound, "更新器不存在：" + absolute_exe.string(), "spawn");
+        return make_error(ErrorCode::NotFound, "更新器不存在：" + to_utf8(absolute_exe.wstring()),
+                          "spawn");
 
-    std::wstring command_line = quote_arg(to_wide(absolute_exe.string()));
+    // path::string() 在 Windows 返回系统 ANSI（CP936）字节，被当成 UTF-8 解码后中文路径会损坏；
+    // 这里直接用宽字符路径，CreateProcessW 才能正确解析非 ASCII 目录。
+    std::wstring command_line = quote_arg(absolute_exe.wstring());
     for (const auto &arg : args) {
         command_line.push_back(L' ');
         command_line += quote_arg(to_wide(arg));
@@ -179,7 +194,7 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    const std::wstring cwd = working_dir.empty() ? std::wstring{} : to_wide(working_dir.string());
+    const std::wstring cwd = working_dir.empty() ? std::wstring{} : working_dir.wstring();
     DWORD flags = CREATE_NO_WINDOW;
     void *environment_pointer = nullptr;
     if (!environment_block.empty()) {
@@ -199,9 +214,12 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
                                  nullptr, FALSE, flags | DETACHED_PROCESS, environment_pointer,
                                  cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
     }
-    if (!created)
-        return make_error(ErrorCode::Internal, "CreateProcess 失败", "spawn", false,
-                          static_cast<int>(GetLastError()));
+    if (!created) {
+        const DWORD error = GetLastError();
+        return make_error(ErrorCode::Internal,
+                          "CreateProcess 失败（GetLastError=" + std::to_string(error) + "）",
+                          "spawn", false, static_cast<int>(error));
+    }
 
     CloseHandle(process.hThread);
     auto started = process_start_id(process.hProcess);

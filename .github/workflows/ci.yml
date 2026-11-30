@@ -74,9 +74,10 @@ jobs:
       - name: Install ossutil
         if: steps.oss.outputs.ready == 'true'
         run: |
-          curl -fsSL "https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip" -o "$RUNNER_TEMP/ossutil.zip"
+          OSSUTIL_VER=1.7.19
+          curl -fsSL "https://gosspublic.alicdn.com/ossutil/${OSSUTIL_VER}/ossutil-v${OSSUTIL_VER}-linux-amd64.zip" -o "$RUNNER_TEMP/ossutil.zip"
           unzip -q "$RUNNER_TEMP/ossutil.zip" -d "$RUNNER_TEMP"
-          install -m 0755 "$RUNNER_TEMP/ossutil-v1.7.19-linux-amd64/ossutil" "$RUNNER_TEMP/ossutil"
+          install -m 0755 "$RUNNER_TEMP/ossutil-v${OSSUTIL_VER}-linux-amd64/ossutil" "$RUNNER_TEMP/ossutil"
           "$RUNNER_TEMP/ossutil" --version
 
       - name: Build

@@ -72,6 +72,7 @@ int main()
         test_apply_materialize_permissions();
 #ifdef _WIN32
         test_apply_cross_volume();
+        test_apply_non_ascii_install_root();
         test_apply_locked_install_file();
 #endif
         test_bootstrap_fallback_apply();

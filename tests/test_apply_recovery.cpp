@@ -611,6 +611,55 @@ void test_apply_cross_volume()
     remove_tree(other);
 }
 
+void test_apply_non_ascii_install_root()
+{
+    // 中文安装根回归：若把 path::string() 的 CP936 字节当 UTF-8 解码，CreateProcessW 会因
+    // 路径乱码失败。提交（拉起新程序）与回滚（拉起旧程序）两条拉起路径都要覆盖。
+    const auto run = [](const std::string &mode, bool expect_commit, const std::string &name) {
+        auto fixture = make_apply_fixture(name);
+        const auto install = fixture.root / L"\u5B89\u88C5\u76EE\u5F55";
+        std::error_code ec;
+        std::filesystem::create_directories(install, ec);
+        CHECK(!ec);
+        if (ec) {
+            remove_tree(fixture.root);
+            return;
+        }
+        std::filesystem::copy(fixture.install, install,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              ec);
+        CHECK(!ec);
+        if (ec) {
+            remove_tree(fixture.root);
+            return;
+        }
+        remove_tree(fixture.install);
+        fixture.install = install;
+        fixture.policy.install_root = install;
+        if (!expect_commit)
+            fixture.policy.health_timeout = std::chrono::milliseconds{300};
+        set_test_env("RELAYUP_FAKE_MODE", mode);
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        if (!applied.ok())
+            std::cerr << "中文安装根 apply 失败（" << name << "）：" << applied.error().message
+                      << "（sys_error=" << applied.error().sys_error << "）\n";
+        CHECK(applied.ok() == expect_commit);
+        if (expect_commit) {
+            CHECK(read_text(install / "new.txt") == "new");
+        } else {
+            CHECK(settle_rollback(fixture, std::chrono::seconds(5)));
+            CHECK(std::filesystem::exists(install / "old.txt"));
+            CHECK(!std::filesystem::exists(install / "new.txt"));
+        }
+        remove_tree(fixture.root);
+    };
+    run("ready", true, "non-ascii-install-commit");
+    run("early-exit", false, "non-ascii-install-rollback");
+}
+
 void test_apply_locked_install_file()
 {
     auto fixture = make_apply_fixture("apply-locked");

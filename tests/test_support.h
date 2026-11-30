@@ -667,6 +667,7 @@ void test_apply_fault_points();
 void test_apply_crash_points();
 void test_apply_materialize_permissions();
 void test_apply_cross_volume();
+void test_apply_non_ascii_install_root();
 void test_apply_locked_install_file();
 void test_bootstrap_fallback_apply();
 void test_bootstrap_recovers_after_backup();
