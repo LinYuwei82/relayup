@@ -18,9 +18,29 @@ KEEP="${RELAYUP_E2E_KEEP:-0}"
 TIMEOUT="${RELAYUP_E2E_TIMEOUT:-40}"
 
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) SUFFIX=".exe" ;;
-  *) SUFFIX="" ;;
+  MINGW*|MSYS*|CYGWIN*) SUFFIX=".exe"; PLATFORM="windows" ;;
+  *) SUFFIX=""; PLATFORM="posix" ;;
 esac
+
+# Windows 原生进程不在 MSYS 进程表里，Git Bash 的 kill 无法结束它们（会静默失败），
+# 必须用 taskkill；存活判断同理改用 tasklist。
+process_alive() {
+  local pid="$1"
+  if [ "$PLATFORM" = "windows" ]; then
+    tasklist //FI "PID eq $pid" //NH 2>/dev/null | grep -q "[[:space:]]$pid[[:space:]]"
+  else
+    kill -0 "$pid" 2>/dev/null
+  fi
+}
+
+kill_process() {
+  local pid="$1"
+  if [ "$PLATFORM" = "windows" ]; then
+    taskkill //F //T //PID "$pid" >/dev/null 2>&1 || true
+  else
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+}
 
 # Git Bash 下把 POSIX 路径转成 C:/ 形式，避免原生进程参数解析歧义。
 to_native_path() {
@@ -198,10 +218,10 @@ TIMEOUT_JOURNAL="$(find "$TIMEOUT_DIR" -path '*/.relayup-demo-*/journal/journal.
 [ -n "$TIMEOUT_JOURNAL" ] || fail "timeout 用例缺少 journal"
 TIMEOUT_PID="$(sed -n 's/^[[:space:]]*"child_pid":[[:space:]]*\([0-9][0-9]*\),*$/\1/p' "$TIMEOUT_JOURNAL" | head -1)"
 if [ -n "$TIMEOUT_PID" ] && [ "$TIMEOUT_PID" != "0" ]; then
-  kill -9 "$TIMEOUT_PID" 2>/dev/null || true
+  kill_process "$TIMEOUT_PID"
   # 等测试进程被回收，避免恢复时仍判定“业务进程存活”而保持 rollback_pending。
   for _ in $(seq 1 50); do
-    kill -0 "$TIMEOUT_PID" 2>/dev/null || break
+    process_alive "$TIMEOUT_PID" || break
     sleep 0.1
   done
 fi
