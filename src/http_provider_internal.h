@@ -1,5 +1,6 @@
 #pragma once
 
+#include "relayup/path_utf8.h"
 #include "relayup/http.h"
 #include "relayup/mini_json.h"
 
@@ -290,7 +291,7 @@ inline Result<void> write_meta(const std::filesystem::path &path, const ResumeMe
     root.set("sha256", json::Value::make_string(meta.sha256));
     root.set("total", json::Value::make_number(static_cast<double>(meta.total)));
 
-    const std::filesystem::path temporary = path.string() + ".tmp";
+    const std::filesystem::path temporary = path_with_suffix(path, ".tmp");
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output)
         return make_error(ErrorCode::PermissionDenied, "无法写入续传元数据", "download");

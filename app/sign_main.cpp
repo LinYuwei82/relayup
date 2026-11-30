@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/signer.h"
 #include "relayup/verifier.h"
 
@@ -119,8 +120,8 @@ int keygen_command(int argc, char **argv)
     auto key = relayup::generate_ed25519_keypair();
     if (!key)
         return 1;
-    const std::filesystem::path public_path = prefix.string() + ".public";
-    const std::filesystem::path secret_path = prefix.string() + ".secret";
+    const std::filesystem::path public_path = relayup::path_with_suffix(prefix, ".public");
+    const std::filesystem::path secret_path = relayup::path_with_suffix(prefix, ".secret");
     if (!write_text(public_path, key.value().public_key_base64() + "\n") ||
         !write_secret_text(secret_path, key.value().secret_key_base64() + "\n")) {
         std::cerr << "failed to write key files\n";

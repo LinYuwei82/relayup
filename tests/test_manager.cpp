@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "test_support.h"
 
 namespace relayup_tests {
@@ -172,7 +173,7 @@ void test_manager_handoff_policy()
     }
 
     const auto args_file = root / "handoff-args";
-    set_test_env("RELAYUP_TEST_ARGS_FILE", args_file.string());
+    set_test_env("RELAYUP_TEST_ARGS_FILE", relayup::path_to_utf8(args_file));
     auto receipt = manager.apply_and_relaunch(staged.value());
     clear_test_env("RELAYUP_TEST_ARGS_FILE");
     CHECK(receipt.ok());
@@ -190,10 +191,10 @@ void test_manager_handoff_policy()
     CHECK(has_pair("--relaunch-exe", "app"));
     CHECK(has_pair("--relaunch-arg", "two words"));
     CHECK(has_pair("--public-key", "rotation=test-public-key"));
-    CHECK(has_pair("--updater-manifest", options.updater_manifest.string()));
+    CHECK(has_pair("--updater-manifest", relayup::path_to_utf8(options.updater_manifest)));
     CHECK(has_pair("--current-updater-version", "1.0.0"));
     CHECK(has_pair("--current-updater-build", "7"));
-    CHECK(has_pair("--worker", options.updater_exe.string()));
+    CHECK(has_pair("--worker", relayup::path_to_utf8(options.updater_exe)));
     CHECK(args.find("--require-platform-signature\n") != std::string::npos);
     CHECK(args.find("--require-notarization\n") != std::string::npos);
     CHECK(args.find("--require-signing-identity\n") != std::string::npos);

@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/update_manager.h"
 
 #include "update_state.h"
@@ -115,7 +116,7 @@ Result<std::string> resolve_device_id(const UpdateOptions &options)
         return make_error(ErrorCode::PermissionDenied,
                           "创建 device id 目录失败：" + ec.message(), "check", false, ec.value());
 
-    const std::filesystem::path temp = path.string() + ".tmp";
+    const std::filesystem::path temp = path_with_suffix(path, ".tmp");
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
         if (!output)

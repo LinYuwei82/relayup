@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/binary_delta.h"
 
 #include "binary_delta_internal.h"
@@ -378,7 +379,7 @@ Result<void> create_binary_patch(const std::filesystem::path &old_file,
     auto prepared = delta_detail::prepare_output(patch_file);
     if (!prepared)
         return prepared.error();
-    const std::filesystem::path temp = patch_file.string() + ".tmp";
+    const std::filesystem::path temp = path_with_suffix(patch_file, ".tmp");
     std::ofstream output(temp, std::ios::binary | std::ios::trunc);
     if (!output)
         return make_error(ErrorCode::PermissionDenied, "无法创建补丁临时文件", "delta");

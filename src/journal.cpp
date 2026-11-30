@@ -281,7 +281,7 @@ Result<void> write_journal(const Journal &journal, const std::filesystem::path &
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建 journal 目录失败：" + ec.message(),
                           "journal", false, ec.value());
-    const std::filesystem::path temp = path.string() + ".tmp";
+    const std::filesystem::path temp = path_with_suffix(path, ".tmp");
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
         if (!output)

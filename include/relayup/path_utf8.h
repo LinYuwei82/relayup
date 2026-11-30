@@ -29,4 +29,14 @@ inline std::filesystem::path path_from_utf8(std::string_view text)
 #endif
 }
 
+// 追加 ASCII 后缀（".tmp" / ".public" 等）。不要用 path.string() + 后缀再构造 path：
+// Windows 上会先转成 CP936，路径含超出该代码页的字符时会被替换成 '?'。
+inline std::filesystem::path path_with_suffix(const std::filesystem::path &path,
+                                              std::string_view suffix)
+{
+    std::filesystem::path out = path;
+    out += path_from_utf8(suffix);
+    return out;
+}
+
 } // namespace relayup

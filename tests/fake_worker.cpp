@@ -1,4 +1,5 @@
 #include "relayup/health.h"
+#include "relayup/path_utf8.h"
 #include "relayup/journal.h"
 
 #include <chrono>
@@ -38,7 +39,7 @@ int main(int argc, char **argv)
     if (updater) {
         const std::string args_file = env("RELAYUP_TEST_ARGS_FILE");
         if (!args_file.empty()) {
-            std::ofstream output(args_file, std::ios::binary | std::ios::trunc);
+            std::ofstream output(relayup::path_from_utf8(args_file), std::ios::binary | std::ios::trunc);
             for (int i = 0; i < argc; ++i)
                 output << argv[i] << '\n';
         }

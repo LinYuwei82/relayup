@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/binary_delta.h"
 
 #include "binary_delta_internal.h"
@@ -108,7 +109,7 @@ Result<void> prepare_output(const std::filesystem::path &path)
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建输出目录失败：" + ec.message(),
                           "delta", false, ec.value());
-    std::filesystem::remove(path.string() + ".tmp", ec);
+    std::filesystem::remove(path_with_suffix(path, ".tmp"), ec);
     ec.clear();
     return {};
 }
@@ -230,7 +231,7 @@ Result<void> apply_binary_patch(const std::filesystem::path &old_file,
     auto prepared = prepare_output(new_file);
     if (!prepared)
         return prepared.error();
-    const std::filesystem::path temp = new_file.string() + ".tmp";
+    const std::filesystem::path temp = path_with_suffix(new_file, ".tmp");
     auto fail = [&temp](Error error) -> Result<void> {
         std::error_code ignored;
         std::filesystem::remove(temp, ignored);

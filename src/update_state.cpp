@@ -1,5 +1,6 @@
 #include "update_state.h"
 
+#include "relayup/path_utf8.h"
 #include "relayup/mini_json.h"
 
 #include <fstream>
@@ -73,7 +74,7 @@ Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
         root.set("skipped_version", json::Value::make_string(std::string(skipped_version)));
     }
 
-    const std::filesystem::path temp = path.string() + ".tmp";
+    const std::filesystem::path temp = path_with_suffix(path, ".tmp");
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
         if (!output)
