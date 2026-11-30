@@ -14,7 +14,8 @@
 > （默认 `C:\Program Files` 路径，服务账户 SID 白名单）。经命名管道执行一次真实替换尚未验证。
 > macOS 已在本机验证 LaunchDaemon 安装/运行/卸载，以及经 Mach service 完成真实更新
 > （成功提交、健康失败回滚、提前退出回滚，客户端与重启进程均以 `501:20` 运行）；
-> 本次为开发模式 `--allow-unsigned-client`，签名客户端校验与签名 helper 安装未验证。
+> 并验证 Developer ID 签名 + 公证装订的 dmg、Team ID 客户端签名校验、平台签名
+> `strict/verified`。`--require-notarization` 对裸可执行文件的限制见 6.2。
 > Linux 已在 Debian 13 验证 systemd + Unix socket 安装、伪签名拒绝与有效更新提交。
 
 ## 6.1 先用 --check 自检配置
@@ -103,10 +104,28 @@ sudo platform/macos/uninstall-helper.sh
 导致“装过—卸载—再安装”返回 `Bootstrap failed: 5: Input/output error`。现已改为
 `bootstrap` 前先 `launchctl enable`。
 
-仍未验证：
+Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCUC4B6XX)`）：
 
-- `--client-identifier`/Team ID 签名客户端校验（本次用 `--allow-unsigned-client`）；
-- Developer ID 签名 + 公证后的 helper 安装。
+- 发布 dmg 由发布脚本签名、公证并装订：notarytool submission `29a166a8-643d-46c1-90a2-9b29d0eb0814`
+  状态 `Accepted`，`xcrun stapler validate` 通过，`spctl --type open` 为
+  `accepted / source=Notarized Developer ID`。
+- 从该 dmg 取出已签名 helper 安装后，`codesign` 显示
+  `Authority=Developer ID Application: ... (BMCUC4B6XX)`、`TeamIdentifier=BMCUC4B6XX`、
+  带安全时间戳；helper 与客户端均以 hardened runtime 签名。
+- 签名客户端：helper 配置 `--client-identifier relayup_app --client-team-id BMCUC4B6XX` 时，
+  来自该 dmg 的签名客户端通过校验并完成提交；把 team 改成错误值后客户端被拒
+  （`客户端签名不满足要求（OSStatus -67050）`），安装根未改动。
+- 平台签名：同一份签名 helper 以 `--require-platform-signature` 安装，Developer ID 签名的
+  worker 载荷使 journal 记录 `platform_signature_mode=strict`、`platform_signature_status=verified`，
+  `state=committed`、客户端 exit 0。
+
+已知限制：`--require-notarization` 对裸可执行文件不可通过。其实现调用
+`spctl --assess --type execute <可执行文件>`；即使该二进制已签名且 notarytool 状态为
+`Accepted`，spctl 仍返回 `rejected (Unnotarized Developer ID)`，Apple 自带的 `/bin/echo`
+也返回 `does not seem to be an app`。因此该开关对裸文件载荷必然失败（journal
+`status=invalid`、`state=rolled_back`），只有 dmg 级别的 `spctl --type open` 能接受。
+要支持裸文件需要改为按 CDHash 查询公证记录或校验 app bundle。公证凭据保存在 Keychain
+profile `relayup-notary`，App 专用密码未写入仓库或日志。
 
 查进程时注意：`ps -axo user,pid,comm | grep -F '[com.relayup.helper]'` 查不到属预期，
 `-F` 把方括号当作字面量，实际在找带方括号的字符串；应使用
