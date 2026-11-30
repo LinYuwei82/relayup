@@ -73,16 +73,48 @@ FILES=(
   .github/workflows/ci.yml
 )
 
+# 只替换已知的版本声明位置，避免误改正文中恰好相同的版本字符串。
+apply_bump() {
+  local kind="$1" file="$2"
+  case "$kind" in
+    Cargo.toml)
+      perl -pi -e "s/^version = \"\Q$CURRENT\E\"\$/version = \"$NEW_VERSION\"/" "$file" ;;
+    Cargo.lock)
+      perl -0777 -pi -e "s/(\[\[package\]\]\nname = \"relayup\"\nversion = \")\Q$CURRENT\E(\")/\${1}$NEW_VERSION\${2}/" "$file" ;;
+    README.md)
+      perl -pi -e "s/v\Q$CURRENT\E/v$NEW_VERSION/g;
+        s/(Rust crate 为 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+        s/(crate )\Q$CURRENT\E( 的 MSRV)/\${1}$NEW_VERSION\${2}/g;
+        s/(relayup-)\Q$CURRENT\E(\.crate)/\${1}$NEW_VERSION\${2}/g;
+        s/(本次 )\Q$CURRENT\E( 采用)/\${1}$NEW_VERSION\${2}/g" "$file" ;;
+    docs/v2-protocol.md)
+      perl -pi -e "s/(Rust crate )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+        s/(Rust )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+        s/(crate 版本为 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
+    .github/workflows/ci.yml)
+      perl -pi -e "s/(relayup-)\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
+    *)
+      echo "未知文件类型: $kind" >&2
+      return 1 ;;
+  esac
+}
+
 missing=()
 for f in "${FILES[@]}"; do
   if [ ! -f "$f" ]; then
     missing+=("${f}（文件不存在）")
-  elif ! grep -Fq "$CURRENT" "$f"; then
+    continue
+  fi
+  tmp="$(mktemp)"
+  cp "$f" "$tmp"
+  apply_bump "$f" "$tmp"
+  if cmp -s "$f" "$tmp"; then
     missing+=("$f")
   fi
+  rm -f "$tmp"
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-  echo "以下文件缺少当前版本 $CURRENT 的引用，可能结构已变化，请先人工确认：" >&2
+  echo "以下文件没有可替换的版本声明（当前版本 $CURRENT），可能结构已变化，请先人工确认：" >&2
   printf '  - %s\n' "${missing[@]}" >&2
   exit 1
 fi
@@ -92,7 +124,8 @@ if [ "$DRY_RUN" = 1 ]; then
   trap 'rm -f "$tmp"' EXIT
   echo "版本 $CURRENT -> ${NEW_VERSION}（dry-run，不写文件）"
   for f in "${FILES[@]}"; do
-    perl -pe "s/\Q$CURRENT\E/$NEW_VERSION/g" "$f" > "$tmp"
+    cp "$f" "$tmp"
+    apply_bump "$f" "$tmp"
     if ! cmp -s "$f" "$tmp"; then
       echo
       echo "--- $f"
@@ -107,7 +140,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 for f in "${FILES[@]}"; do
-  perl -pi -e "s/\Q$CURRENT\E/$NEW_VERSION/g" "$f"
+  apply_bump "$f" "$f"
 done
 
 echo "已更新版本号: $CURRENT -> $NEW_VERSION"
