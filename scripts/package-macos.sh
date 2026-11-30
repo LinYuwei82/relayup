@@ -90,7 +90,13 @@ if [ "$UNSIGNED" = 0 ]; then
   command -v xcrun >/dev/null || die "缺少 xcrun"
   command -v hdiutil >/dev/null || die "缺少 hdiutil"
   xcrun --find stapler >/dev/null 2>&1 || die "缺少 xcrun stapler"
-  command -v spctl >/dev/null 2>&1 || [ -x /usr/sbin/spctl ] || die "缺少 spctl"
+  if command -v spctl >/dev/null 2>&1; then
+    SPCTL="$(command -v spctl)"
+  elif [ -x /usr/sbin/spctl ]; then
+    SPCTL=/usr/sbin/spctl
+  else
+    die "缺少 spctl"
+  fi
 
   if [ -z "$IDENTITY" ]; then
     IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
@@ -198,7 +204,7 @@ fi
 echo "==> 装订并校验"
 xcrun stapler staple "$OUT_DIR/$STAGE_NAME.dmg"
 xcrun stapler validate "$OUT_DIR/$STAGE_NAME.dmg"
-spctl --assess --type open --context context:primary-signature -v \
+"$SPCTL" --assess --type open --context context:primary-signature -v \
   "$OUT_DIR/$STAGE_NAME.dmg" || die "spctl 评估未通过，产物不可发布"
 
 echo "==> 生成校验和"
