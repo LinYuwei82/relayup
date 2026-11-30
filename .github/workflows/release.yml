@@ -36,7 +36,6 @@ jobs:
           (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS-source.txt)
           tar -xzf "$archive" -C "$extracted"
           source="$extracted/$name"
-          test -f "$source/Cargo.lock"
           test -f "$source/THIRD_PARTY_NOTICES.md"
           test -f "$source/third_party/libarchive/COPYING"
           test -f "$source/third_party/zlib/LICENSE"

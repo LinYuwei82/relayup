@@ -13,7 +13,7 @@ usage() {
 用法: scripts/release-local.sh [选项]
 
 选项:
-  --tag vX.Y.Z       要发布的 tag（默认取 Cargo.toml 版本加 v 前缀）
+  --tag vX.Y.Z       要发布的 tag（默认取 CMakeLists project VERSION 加 v 前缀）
   --notes FILE       指定发行说明文件（默认 docs/release-notes/<tag>.md，缺失时由 git log 生成）
   --dist DIR         产物目录（默认 dist/<tag>）
   --dry-run          只打印将执行的远程命令与发布请求，不构建、不写产物、不调用 API

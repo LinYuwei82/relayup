@@ -23,7 +23,7 @@ usage() {
   --output DIR       产物目录（默认 dist；--unsigned 时必须显式指定且不能是 dist）
   --profile NAME     notarytool Keychain profile（默认 $RELAYUP_NOTARY_PROFILE 或 notary-shared）
   --identity NAME    codesign 标识（默认自动选择 Developer ID Application）
-  --version NAME     产物文件名使用的版本（默认 v<Cargo.toml 版本>，与 tag 一致）
+  --version NAME     产物文件名使用的版本（默认 v<CMakeLists project VERSION>，与 tag 一致）
   --keep-stage       保留临时打包目录，便于排查
   -h, --help         显示帮助
 
