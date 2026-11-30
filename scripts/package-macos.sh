@@ -75,8 +75,17 @@ case "$OUTPUT" in
 esac
 
 if [ "$UNSIGNED" = 1 ]; then
-  case "$OUTPUT" in
-    dist|./dist|"$ROOT/dist")
+  out_check="$OUT_DIR"
+  while [ -n "$out_check" ] && [ "${out_check%/}" != "$out_check" ]; do
+    out_check="${out_check%/}"
+  done
+  out_check="$(perl -MFile::Spec -e 'print File::Spec->canonpath($ARGV[0])' "$out_check")"
+  if out_parent="$(cd "$(dirname "$out_check")" 2>/dev/null && pwd -P)"; then
+    out_check="$out_parent/$(basename "$out_check")"
+  fi
+  DIST_ABS="$(cd "$ROOT" && pwd -P)/dist"
+  case "$out_check" in
+    "$DIST_ABS"|"$DIST_ABS"/*)
       die "--unsigned 仅用于本机自测，不能写入发布目录 dist；请显式指定 --output（如 /tmp/relayup-selftest）" ;;
   esac
 fi
