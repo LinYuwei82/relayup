@@ -9,6 +9,8 @@
 #include "transaction.h"
 
 #include <chrono>
+#include <fstream>
+#include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -101,21 +103,57 @@ Result<void> rollback_with_error(detail::InstallTransaction &transaction, Error 
     return cause;
 }
 
+void append_platform_log(const ApplyPolicy &policy, const std::string &line)
+{
+    std::clog << line << '\n';
+    if (policy.work_root.empty())
+        return;
+    std::error_code ec;
+    std::filesystem::create_directories(policy.work_root, ec);
+    std::ofstream output(policy.work_root / "relayup.log", std::ios::app);
+    if (output)
+        output << line << '\n';
+}
+
 Result<void> verify_platform(detail::InstallTransaction &transaction)
 {
+    const ApplyPolicy &policy = transaction.policy;
     PlatformSignatureOptions options;
-    options.enabled = transaction.policy.require_platform_signature ||
-                      transaction.policy.require_signing_identity;
-    options.require_notarization = transaction.policy.require_notarization;
-    options.require_identity_match = transaction.policy.require_signing_identity;
+    options.enabled = policy.require_platform_signature ||
+                      policy.require_signing_identity;
+    options.require_notarization = policy.require_notarization;
+    options.require_identity_match = policy.require_signing_identity;
+    options.allow_untrusted = policy.allow_untrusted_platform_signature;
     if (options.require_identity_match) {
         options.reference = detail::transaction_backup_executable(transaction);
         if (!std::filesystem::is_regular_file(options.reference))
             return make_error(ErrorCode::SignatureInvalid, "旧版本签名参考不存在", "platform-signature");
     }
-    if (!options.enabled)
-        return {};
-    return verify_platform_signature(detail::transaction_executable(transaction), options);
+
+    const std::string mode = !options.enabled
+                                 ? "disabled"
+                                 : (options.allow_untrusted ? "log_only" : "strict");
+    PlatformSignatureReport report;
+    Result<void> verified{};
+    if (options.enabled)
+        verified = verify_platform_signature(detail::transaction_executable(transaction),
+                                             options, &report);
+
+    Journal &journal = transaction.journal;
+    journal.platform_signature_mode = mode;
+    journal.platform_signature_status = report.status;
+    journal.platform_signature_code = report.reason_code;
+    journal.platform_signature_reason = report.message;
+
+    if (options.enabled && report.status != "verified") {
+        std::string line = "platform-signature mode=" + mode + " status=" + report.status;
+        if (!report.reason_code.empty())
+            line += " code=" + report.reason_code;
+        if (!report.message.empty())
+            line += " reason=" + report.message;
+        append_platform_log(policy, line);
+    }
+    return verified;
 }
 
 Result<void> wait_health(detail::InstallTransaction &transaction)

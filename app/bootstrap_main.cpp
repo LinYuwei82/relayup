@@ -49,6 +49,8 @@ Args parse_args(int argc, char **argv)
         else if (flag == "--require-platform-signature") options.require_platform_signature = true;
         else if (flag == "--require-notarization") options.require_notarization = true;
         else if (flag == "--require-signing-identity") options.require_signing_identity = true;
+        else if (flag == "--allow-untrusted-platform-signature")
+            options.allow_untrusted_platform_signature = true;
         else if (flag == "--xpc-helper") options.enforce_helper_boundary = true;
         else if (flag == "--recover") options.recover_only = true;
         else if (flag == "--recover-pending") options.recover_pending = true;

@@ -126,13 +126,17 @@ typedef struct relayup_options {
     int32_t require_signing_identity;   // 0/1，要求新包签名身份与当前安装一致
 
     // 可空：稳定 bootstrapper 路径。非空时由它监督 updater_exe。
-    // ABI 4 要求 struct_size 覆盖完整结构体；调用方必须零初始化后逐字段填写。
+    // ABI 4 允许尾部追加字段；struct_size 必须覆盖调用方已知的全部字段，调用方应零初始化后逐字段填写。
     const char *bootstrap_exe;
 
     int32_t health_timeout_ms;       // <=0 用默认 30000
     int32_t keep_backups;            // <0 全部保留，0 清理，>0 保留数量
     uint64_t max_payload_bytes;      // 0 用默认 8 GiB
     uint64_t max_payload_files;      // 0 用默认 100000
+
+    // 0.3.1 追加：平台签名降级开关。0=严格（默认），1=未签名/不受信只记录不拒绝。
+    // 旧调用方 struct_size 截止到 max_payload_files 仍然兼容；库只读取 struct_size 覆盖的字段。
+    int32_t allow_untrusted_platform_signature;
 } relayup_options;
 
 typedef struct relayup_manager relayup_manager;

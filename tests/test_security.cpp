@@ -447,6 +447,16 @@ void test_ffi()
     CHECK(legacy == nullptr);
     CHECK(legacy_error.code == RELAYUP_ERROR_UNSUPPORTED);
     relayup_error_free(&legacy_error);
+
+    // 0.3.1 尾部追加降级开关后，旧 0.3.0 的 struct_size 仍必须可用。
+    options.bootstrap_exe = nullptr;
+    options.struct_size = offsetof(relayup_options, allow_untrusted_platform_signature);
+    relayup_error compat_error{};
+    relayup_manager *compat =
+        relayup_manager_create(&options, &provider, public_key.c_str(), &compat_error);
+    CHECK(compat != nullptr);
+    relayup_manager_destroy(compat);
+    relayup_error_free(&compat_error);
     options.struct_size = sizeof(options);
     options.bootstrap_exe = nullptr;
 

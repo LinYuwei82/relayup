@@ -45,6 +45,10 @@ void test_journal()
     journal.artifact_size = 42;
     journal.install_mode = "file";
     journal.payload_file = "MyApp.bin";
+    journal.platform_signature_mode = "log_only";
+    journal.platform_signature_status = "unsigned";
+    journal.platform_signature_code = "0x800B0100";
+    journal.platform_signature_reason = "WinVerifyTrust 返回 unsigned（0x800B0100）";
     auto parsed = relayup::parse_journal(relayup::serialize_journal(journal));
     CHECK(parsed.ok());
     if (parsed.ok()) {
@@ -54,6 +58,10 @@ void test_journal()
         CHECK(parsed.value().install_mode == "file");
         CHECK(parsed.value().payload_file == "MyApp.bin");
         CHECK(!parsed.value().health_nonce.empty());
+        CHECK(parsed.value().platform_signature_mode == "log_only");
+        CHECK(parsed.value().platform_signature_status == "unsigned");
+        CHECK(parsed.value().platform_signature_code == "0x800B0100");
+        CHECK(parsed.value().platform_signature_reason == journal.platform_signature_reason);
     }
     CHECK(!relayup::parse_journal(R"({"schema":1,"install_root":"/tmp/x"})").ok());
     auto with_path = relayup::json::parse(relayup::serialize_journal(journal));

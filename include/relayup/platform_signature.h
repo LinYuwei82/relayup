@@ -2,7 +2,9 @@
 
 #include "relayup/result.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <string>
 
 namespace relayup {
 
@@ -16,14 +18,31 @@ struct PlatformSignatureOptions {
     // - macOS: Identifier + TeamIdentifier；旧包为 ad-hoc 时要求同为 ad-hoc 且 Identifier 相同
     // - Windows: 签名证书 SHA-1 指纹一致
     bool require_identity_match = false;
+    // 降级模式：平台签名校验失败（未签名、根证书不受信、系统不支持等）只记录不拒绝。
+    // 默认 false = 严格模式；清单 Ed25519 校验始终是硬门槛，签名身份不一致也始终拒绝。
+    bool allow_untrusted = false;
     std::filesystem::path reference;
 };
+
+// 平台签名校验结果，用于 journal 审计。status 取值：
+// verified / unsigned / untrusted / expired / revoked / invalid / unsupported / not_checked
+struct PlatformSignatureReport {
+    std::string status = "not_checked";
+    std::string reason_code; // Windows WinVerifyTrust 码，如 0x800B0100
+    std::string message;
+};
+
+// 将 WinVerifyTrust 返回码映射为稳定状态名与十六进制码（跨平台可测试）。
+std::string classify_windows_trust_status(std::uint32_t status);
+std::string format_windows_trust_code(std::uint32_t status);
 
 // 校验安装目录中的可执行文件是否带有平台签名：
 // - macOS: codesign --verify --deep --strict [--spctl 公证] [身份一致性]
 // - Windows: WinVerifyTrust（Embedded Authenticode）[签名证书指纹一致性]
+// allow_untrusted=true 时，签名本身失败会写入 report 并返回成功；身份不一致仍失败。
 Result<void> verify_platform_signature(const std::filesystem::path &target,
-                                       const PlatformSignatureOptions &options);
+                                       const PlatformSignatureOptions &options,
+                                       PlatformSignatureReport *report = nullptr);
 
 // 读取 Authenticode 签名证书的 SHA-1 指纹（大写十六进制，无分隔符）。
 // 仅 Windows 实现；其他平台返回 Unsupported。用于把受信任客户端固定到签名证书。

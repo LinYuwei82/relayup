@@ -41,6 +41,7 @@ struct BootstrapOptions {
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
+    bool allow_untrusted_platform_signature = false;
     bool enforce_helper_boundary = false;
     bool recover_only = false;
     bool recover_pending = false;

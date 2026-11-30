@@ -4,9 +4,9 @@
 
 | 项目 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| 0.3.0 发布产物 | arm64 | x64 | x86_64 |
+| 0.3.1 发布产物 | arm64 | x64 | x86_64 |
 | 本次命令行示例 | 已验证 | 未验证 | 未验证 |
-| 0.3.0 发布构建 | 已完成 | 已完成 | 已完成 |
+| 0.3.1 发布构建 | 已完成 | 已完成 | 已完成 |
 | 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
 | 系统级安装 | XPC + LaunchDaemon | UAC helper | systemd + Unix socket |
 | 平台签名 | codesign / notarization / spctl | Authenticode / WinVerifyTrust | 无统一系统签名 |
@@ -19,6 +19,9 @@
   未签名或损坏会回滚。
 - Linux：没有统一的系统级可执行文件签名校验；开启 `require_platform_signature` 会按失败处理。
   安全边界由清单 Ed25519 签名与产物 SHA-256 保证。
+- 降级模式（0.3.1）：显式开启 `allow_untrusted_platform_signature` 后，未签名或不受信的平台签名只记录不拒绝；
+  journal 写入 `platform_signature_mode/status/code/reason`，日志写入 `work_root/relayup.log`。
+  默认严格；清单 Ed25519 与签名身份一致性要求不受该开关影响。
 
 ## 9.2 安装根与权限
 
@@ -110,7 +113,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册对应 0.3.0；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
+- 手册对应 0.3.1；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
   RLDP2。
 - v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

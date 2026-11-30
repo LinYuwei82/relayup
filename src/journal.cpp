@@ -158,6 +158,20 @@ Result<void> validate_journal_identity(const Journal &journal)
          journal.state == "rollback_pending" || journal.state == "committed") &&
         journal.health_nonce.empty())
         return make_error(ErrorCode::InvalidJournal, "健康事务缺少 nonce", "journal");
+    if (!journal.platform_signature_mode.empty()) {
+        static const std::set<std::string> modes = {"disabled", "strict", "log_only"};
+        if (!modes.contains(journal.platform_signature_mode))
+            return make_error(ErrorCode::InvalidJournal,
+                              "未知平台签名模式：" + journal.platform_signature_mode, "journal");
+    }
+    if (!journal.platform_signature_status.empty()) {
+        static const std::set<std::string> statuses = {
+            "verified", "unsigned", "untrusted", "expired", "revoked",
+            "invalid", "unsupported", "not_checked"};
+        if (!statuses.contains(journal.platform_signature_status))
+            return make_error(ErrorCode::InvalidJournal,
+                              "未知平台签名状态：" + journal.platform_signature_status, "journal");
+    }
     return {};
 }
 
@@ -196,6 +210,10 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.state = string_member(root, "state").empty() ? "prepared" : string_member(root, "state");
     journal.health_nonce = string_member(root, "health_nonce");
     journal.child_start_id = string_member(root, "child_start_id");
+    journal.platform_signature_mode = string_member(root, "platform_signature_mode");
+    journal.platform_signature_status = string_member(root, "platform_signature_status");
+    journal.platform_signature_code = string_member(root, "platform_signature_code");
+    journal.platform_signature_reason = string_member(root, "platform_signature_reason");
     if (const auto *v = root.find("from_build")) journal.from_build = static_cast<int>(v->as_u64(0));
     if (const auto *v = root.find("to_build")) journal.to_build = static_cast<int>(v->as_u64(0));
     if (const auto *v = root.find("artifact_size")) journal.artifact_size = v->as_u64(0);
@@ -242,6 +260,12 @@ std::string serialize_journal(const Journal &journal)
     root.set("child_start_id", json::Value::make_string(journal.child_start_id));
     root.set("health_passed", json::Value::make_bool(journal.health_passed));
     root.set("recovery_count", json::Value::make_number(journal.recovery_count));
+    root.set("platform_signature_mode", json::Value::make_string(journal.platform_signature_mode));
+    root.set("platform_signature_status",
+             json::Value::make_string(journal.platform_signature_status));
+    root.set("platform_signature_code", json::Value::make_string(journal.platform_signature_code));
+    root.set("platform_signature_reason",
+             json::Value::make_string(journal.platform_signature_reason));
     return json::dump(root);
 }
 

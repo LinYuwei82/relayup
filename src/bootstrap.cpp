@@ -60,6 +60,7 @@ ApplyPolicy make_policy(const BootstrapOptions &options)
     policy.require_platform_signature = options.require_platform_signature;
     policy.require_notarization = options.require_notarization;
     policy.require_signing_identity = options.require_signing_identity;
+    policy.allow_untrusted_platform_signature = options.allow_untrusted_platform_signature;
     policy.enforce_helper_boundary = options.enforce_helper_boundary;
     policy.health_timeout = options.health_timeout;
     policy.keep_backups = options.keep_backups;
@@ -87,6 +88,8 @@ std::vector<std::string> worker_args(const BootstrapOptions &options)
     if (options.require_platform_signature) args.push_back("--require-platform-signature");
     if (options.require_notarization) args.push_back("--require-notarization");
     if (options.require_signing_identity) args.push_back("--require-signing-identity");
+    if (options.allow_untrusted_platform_signature)
+        args.push_back("--allow-untrusted-platform-signature");
     if (options.enforce_helper_boundary) args.push_back("--xpc-helper");
     return args;
 }

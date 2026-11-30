@@ -59,6 +59,8 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         args.push_back("--require-notarization");
     if (options.require_signing_identity)
         args.push_back("--require-signing-identity");
+    if (options.allow_untrusted_platform_signature)
+        args.push_back("--allow-untrusted-platform-signature");
     return args;
 }
 

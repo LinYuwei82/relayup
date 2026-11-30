@@ -43,6 +43,7 @@ struct Args {
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
+    bool allow_untrusted_platform_signature = false;
     bool xpc_helper = false;
 };
 
@@ -92,6 +93,8 @@ Args parse_args(int argc, char **argv, bool &ok)
         else if (flag == "--require-platform-signature") args.require_platform_signature = true;
         else if (flag == "--require-notarization") args.require_notarization = true;
         else if (flag == "--require-signing-identity") args.require_signing_identity = true;
+        else if (flag == "--allow-untrusted-platform-signature")
+            args.allow_untrusted_platform_signature = true;
         else if (flag == "--xpc-helper") args.xpc_helper = true;
         else { ok = false; return args; }
     }
@@ -116,6 +119,7 @@ ApplyPolicy make_policy(const Args &args)
     policy.require_platform_signature = args.require_platform_signature;
     policy.require_notarization = args.require_notarization;
     policy.require_signing_identity = args.require_signing_identity;
+    policy.allow_untrusted_platform_signature = args.allow_untrusted_platform_signature;
     policy.enforce_helper_boundary = args.xpc_helper;
     policy.keep_backups = args.keep_backups;
     policy.health_timeout = args.health_timeout;
@@ -143,6 +147,8 @@ std::vector<std::string> policy_forward_args(const Args &args)
     if (args.require_platform_signature) out.push_back("--require-platform-signature");
     if (args.require_notarization) out.push_back("--require-notarization");
     if (args.require_signing_identity) out.push_back("--require-signing-identity");
+    if (args.allow_untrusted_platform_signature)
+        out.push_back("--allow-untrusted-platform-signature");
     if (args.xpc_helper) out.push_back("--xpc-helper");
     return out;
 }

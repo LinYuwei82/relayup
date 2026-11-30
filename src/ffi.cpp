@@ -154,8 +154,10 @@ relayup_manager *create_manager(const relayup_options *options,
         fail(error, relayup::ErrorCode::Internal, "options/provider 不能为空", "ffi");
         return nullptr;
     }
+    // ABI 4 允许尾部追加字段：只要求 struct_size 覆盖新增字段之前的全部内容。
     if (options->abi_version != RELAYUP_ABI_VERSION ||
-        options->struct_size < sizeof(relayup_options)) {
+        options->struct_size <
+            offsetof(relayup_options, allow_untrusted_platform_signature)) {
         fail(error, relayup::ErrorCode::Unsupported, "relayup_options ABI 版本不匹配", "ffi");
         return nullptr;
     }
@@ -207,6 +209,10 @@ relayup_manager *create_manager(const relayup_options *options,
         cpp.require_platform_signature = options->require_platform_signature != 0;
         cpp.require_notarization = options->require_notarization != 0;
         cpp.require_signing_identity = options->require_signing_identity != 0;
+        if (options->struct_size >= offsetof(relayup_options, allow_untrusted_platform_signature) +
+                                       sizeof(options->allow_untrusted_platform_signature))
+            cpp.allow_untrusted_platform_signature =
+                options->allow_untrusted_platform_signature != 0;
         // FFI 始终开启 journal 绑定：公钥同时用于清单验签与更新器复核。
         cpp.manifest_public_keys = public_keys;
 

@@ -46,6 +46,8 @@ struct UpdateOptions {
     bool require_notarization = false;
     // 要求新包签名身份与当前安装一致（macOS Identifier/Team，Windows 证书指纹）。
     bool require_signing_identity = false;
+    // 降级模式：平台签名未签名/不受信时只记录不拒绝；默认 false 保持严格。
+    bool allow_untrusted_platform_signature = false;
 
     // 用于更新器复核 journal 绑定的清单公钥（base64，32 字节）。
     // 必须与创建 verifier 的公钥一致；非空时把 check() 验过的签名清单写进 journal，

@@ -33,6 +33,7 @@ struct HelperConfig {
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
+    bool allow_untrusted_platform_signature = false;
     int keep_backups = 1;
     std::chrono::milliseconds health_timeout{30000};
     std::uint64_t max_payload_bytes = 8ULL * 1024 * 1024 * 1024;

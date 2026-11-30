@@ -21,6 +21,31 @@ C ABI 是 relayup 面向 C++ 之外语言的稳定边界：调用方只依赖本
   因此调用方不能依赖“结构体大小相等”来判定兼容性。
 - 字符串统一 UTF-8、以 NUL 结尾；长度另以 `*_len` 给出的数组与字符串指针仅在调用期间借用。
 
+## 2.1 平台签名降级开关（0.3.1）
+
+`relayup_options.allow_untrusted_platform_signature`（`int32_t`，追加在结构体末尾）控制平台签名校验模式：
+
+| 取值 | 模式 | 行为 |
+|---|---|---|
+| 0（默认） | `strict` | 平台签名校验失败即回滚，不启动新版本 |
+| 1 | `log_only` | 平台签名校验失败只写入日志与 journal，继续启动新版本 |
+
+- 仅在 `require_platform_signature != 0` 或 `require_signing_identity != 0` 时生效；两者都为 0 时记录为 `disabled`。
+- 降级只覆盖“签名本身不可用/不受信”：Windows `0x800B0100`（未签名）、`0x800B0109`（根证书不受信）、
+  `0x800B0101`（过期）、`0x800B010C`（吊销）及其他 WinVerifyTrust 失败；macOS `codesign`/公证失败；
+  Linux 的“不支持平台签名”。
+- **清单 Ed25519 校验始终是硬门槛**；`require_signing_identity` 要求的证书/Identifier/Team 不一致
+  仍然直接失败，不因该开关降级。
+- journal 新增四个字段供批次审计：
+  `platform_signature_mode`（`disabled`/`strict`/`log_only`）、
+  `platform_signature_status`（`verified`/`unsigned`/`untrusted`/`expired`/`revoked`/
+  `invalid`/`unsupported`/`not_checked`）、
+  `platform_signature_code`（Windows 十六进制码，如 `0x800B0100`）、
+  `platform_signature_reason`（可读原因）。同样的内容会写入 `work_root/relayup.log`。
+- 风险：开启后，未签名或被篡改的可执行文件仍会被启动，安全性完全依赖清单 Ed25519 公钥与产物 SHA-256。
+  仅在供应商没有 Windows 代码签名证书时显式开启；默认必须保持 `strict`。
+- 旧调用方的 `struct_size` 截止到 `max_payload_files` 时仍兼容；库只读取 `struct_size` 覆盖的字段。
+
 ## 3. 错误码
 
 `relayup_error.code` 取值：

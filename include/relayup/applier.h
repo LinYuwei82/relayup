@@ -31,6 +31,8 @@ struct ApplyPolicy {
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;
+    // 降级模式：平台签名未签名/不受信时只记录不拒绝；默认 false 保持严格。
+    bool allow_untrusted_platform_signature = false;
     bool enforce_helper_boundary = false;
 
     int keep_backups = 1;

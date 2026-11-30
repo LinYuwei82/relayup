@@ -44,6 +44,12 @@ struct Journal {
     std::string child_start_id;
     bool health_passed = false;
     std::uint32_t recovery_count = 0;
+
+    // 平台签名审计：模式 + 结果 + Windows WinVerifyTrust 码，便于按批次区分。
+    std::string platform_signature_mode;   // disabled / strict / log_only
+    std::string platform_signature_status; // verified / unsigned / untrusted / expired / revoked / invalid / unsupported / not_checked
+    std::string platform_signature_code;   // 如 0x800B0100
+    std::string platform_signature_reason;
 };
 
 // update_id = SHA256(domain || len(product) || product || len(manifest) ||

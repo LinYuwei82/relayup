@@ -29,6 +29,27 @@
 
 namespace relayup {
 
+std::string format_windows_trust_code(std::uint32_t status)
+{
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string text = "0x";
+    for (int shift = 28; shift >= 0; shift -= 4)
+        text.push_back(digits[(status >> shift) & 0x0F]);
+    return text;
+}
+
+std::string classify_windows_trust_status(std::uint32_t status)
+{
+    switch (status) {
+    case 0u: return "verified";
+    case 0x800B0100u: return "unsigned";      // TRUST_E_NOSIGNATURE
+    case 0x800B0109u: return "untrusted";     // CERT_E_UNTRUSTEDROOT
+    case 0x800B0101u: return "expired";       // CERT_E_EXPIRED
+    case 0x800B010Cu: return "revoked";       // CERT_E_REVOKED
+    default: return "invalid";
+    }
+}
+
 namespace {
 
 std::string display_path(const std::filesystem::path &path)
@@ -132,8 +153,11 @@ Result<std::string> signer_thumbprint(const std::filesystem::path &path)
 } // namespace
 
 Result<void> verify_platform_signature(const std::filesystem::path &target,
-                                       const PlatformSignatureOptions &options)
+                                       const PlatformSignatureOptions &options,
+                                       PlatformSignatureReport *report)
 {
+    if (report)
+        *report = {};
     if (!options.enabled)
         return {};
     if (!std::filesystem::is_regular_file(target))
@@ -161,33 +185,51 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     (void)::WinVerifyTrust(nullptr, &policy, &data);
 
-    if (status != ERROR_SUCCESS)
-        return make_error(ErrorCode::SignatureInvalid,
-                          "平台签名校验失败（WinVerifyTrust 0x" +
-                              std::to_string(static_cast<unsigned long>(status)) + "）",
+    if (status != ERROR_SUCCESS) {
+        const auto code = static_cast<std::uint32_t>(status);
+        const std::string status_name = classify_windows_trust_status(code);
+        const std::string code_text = format_windows_trust_code(code);
+        const std::string message =
+            "WinVerifyTrust 返回 " + status_name + "（" + code_text + "）";
+        if (report) {
+            report->status = status_name;
+            report->reason_code = code_text;
+            report->message = message;
+        }
+        if (options.allow_untrusted)
+            return {};
+        return make_error(ErrorCode::SignatureInvalid, "平台签名校验失败：" + message,
                           "platform-signature");
+    }
+    if (report)
+        report->status = "verified";
 
     if (!options.require_identity_match)
         return {};
+    auto identity_failure = [&](ErrorCode code, const std::string &message) -> Result<void> {
+        if (report) {
+            report->status = "invalid";
+            report->message = message;
+        }
+        return make_error(code, message, "platform-signature");
+    };
     if (options.reference.empty())
-        return make_error(ErrorCode::Unsupported, "缺少签名身份参照文件",
-                          "platform-signature");
+        return identity_failure(ErrorCode::Unsupported, "缺少签名身份参照文件");
     if (!std::filesystem::is_regular_file(options.reference))
-        return make_error(ErrorCode::NotFound,
-                          "签名身份参照文件不存在：" + display_path(options.reference),
-                          "platform-signature");
+        return identity_failure(ErrorCode::NotFound,
+                                "签名身份参照文件不存在：" + display_path(options.reference));
 
     auto target_thumbprint = signer_thumbprint(target);
     if (!target_thumbprint)
-        return target_thumbprint.error();
+        return identity_failure(target_thumbprint.error().code,
+                                target_thumbprint.error().message);
     auto reference_thumbprint = signer_thumbprint(options.reference);
     if (!reference_thumbprint)
-        return make_error(ErrorCode::SignatureInvalid,
-                          "无法读取旧版本签名证书：" + reference_thumbprint.error().message,
-                          "platform-signature");
+        return identity_failure(ErrorCode::SignatureInvalid,
+                                "无法读取旧版本签名证书：" + reference_thumbprint.error().message);
     if (target_thumbprint.value() != reference_thumbprint.value())
-        return make_error(ErrorCode::SignatureInvalid,
-                          "新版本签名证书与当前安装不一致", "platform-signature");
+        return identity_failure(ErrorCode::SignatureInvalid,
+                                "新版本签名证书与当前安装不一致");
     return {};
 }
 
@@ -344,8 +386,11 @@ Result<void> run_tool(const std::string &exe, const std::vector<std::string> &ar
 } // namespace
 
 Result<void> verify_platform_signature(const std::filesystem::path &target,
-                                       const PlatformSignatureOptions &options)
+                                       const PlatformSignatureOptions &options,
+                                       PlatformSignatureReport *report)
 {
+    if (report)
+        *report = {};
     if (!options.enabled)
         return {};
     if (!std::filesystem::is_regular_file(target))
@@ -356,52 +401,70 @@ Result<void> verify_platform_signature(const std::filesystem::path &target,
     auto codesign = run_tool("/usr/bin/codesign",
                              {"--verify", "--deep", "--strict", target.string()},
                              "platform-signature");
-    if (!codesign)
+    if (!codesign) {
+        if (report) {
+            report->status = "unsigned";
+            report->message = codesign.error().message;
+        }
+        if (options.allow_untrusted)
+            return {};
         return codesign;
+    }
+    if (report)
+        report->status = "verified";
 
     if (options.require_notarization) {
         auto notarized = run_tool("/usr/sbin/spctl",
                                   {"--assess", "--type", "execute", target.string()},
                                   "platform-notarization");
-        if (!notarized)
+        if (!notarized) {
+            if (report) {
+                report->status = "invalid";
+                report->message = "平台公证校验失败：" + notarized.error().message;
+            }
+            if (options.allow_untrusted)
+                return {};
             return notarized;
+        }
     }
 
+    auto identity_failure = [&](ErrorCode code, const std::string &message) -> Result<void> {
+        if (report) {
+            report->status = "invalid";
+            report->message = message;
+        }
+        return make_error(code, message, "platform-signature");
+    };
     if (!options.require_identity_match)
         return {};
     if (options.reference.empty())
-        return make_error(ErrorCode::Unsupported, "缺少签名身份参照文件",
-                          "platform-signature");
+        return identity_failure(ErrorCode::Unsupported, "缺少签名身份参照文件");
     if (!std::filesystem::is_regular_file(options.reference))
-        return make_error(ErrorCode::NotFound,
-                          "签名身份参照文件不存在：" + options.reference.string(),
-                          "platform-signature");
+        return identity_failure(ErrorCode::NotFound,
+                                "签名身份参照文件不存在：" + options.reference.string());
 
     auto target_identity = read_identity(target);
     if (!target_identity)
-        return target_identity.error();
+        return identity_failure(target_identity.error().code,
+                                target_identity.error().message);
     auto reference_identity = read_identity(options.reference);
     if (!reference_identity)
-        return make_error(ErrorCode::SignatureInvalid,
-                          "无法读取旧版本签名身份：" + reference_identity.error().message,
-                          "platform-signature");
+        return identity_failure(ErrorCode::SignatureInvalid,
+                                "无法读取旧版本签名身份：" + reference_identity.error().message);
 
     if (target_identity.value().adhoc != reference_identity.value().adhoc)
-        return make_error(ErrorCode::SignatureInvalid,
-                          "新版本签名类型与当前安装不一致（ad-hoc/正式签名）",
-                          "platform-signature");
+        return identity_failure(ErrorCode::SignatureInvalid,
+                                "新版本签名类型与当前安装不一致（ad-hoc/正式签名）");
     if (target_identity.value().identifier != reference_identity.value().identifier)
-        return make_error(ErrorCode::SignatureInvalid,
-                          "新版本签名 Identifier 与当前安装不一致",
-                          "platform-signature");
+        return identity_failure(ErrorCode::SignatureInvalid,
+                                "新版本签名 Identifier 与当前安装不一致");
     // 正式签名还要求 TeamIdentifier 一致；ad-hoc 没有 Team，只比较 Identifier。
     if (!reference_identity.value().adhoc) {
         if (reference_identity.value().team.empty() ||
             target_identity.value().team.empty() ||
             target_identity.value().team != reference_identity.value().team)
-            return make_error(ErrorCode::SignatureInvalid,
-                              "新版本签名 TeamIdentifier 与当前安装不一致",
-                              "platform-signature");
+            return identity_failure(ErrorCode::SignatureInvalid,
+                                    "新版本签名 TeamIdentifier 与当前安装不一致");
     }
     return {};
 }
@@ -418,17 +481,25 @@ Result<std::string> read_signer_thumbprint(const std::filesystem::path &)
 // Linux 没有统一的系统级可执行文件签名校验机制。
 // 安全性由清单 Ed25519 签名与产物 SHA-256 保证；开启平台签名时按失败处理。
 Result<void> verify_platform_signature(const std::filesystem::path &target,
-                                       const PlatformSignatureOptions &options)
+                                       const PlatformSignatureOptions &options,
+                                       PlatformSignatureReport *report)
 {
+    if (report)
+        *report = {};
     if (!options.enabled)
         return {};
     if (!std::filesystem::is_regular_file(target))
         return make_error(ErrorCode::NotFound,
                           "平台签名校验目标不存在：" + target.string(),
                           "platform-signature");
-    return make_error(ErrorCode::SignatureInvalid,
-                      "Linux 不支持平台签名校验；请使用清单 Ed25519 签名",
-                      "platform-signature");
+    const std::string message = "Linux 不支持平台签名校验；请使用清单 Ed25519 签名";
+    if (report) {
+        report->status = "unsupported";
+        report->message = message;
+    }
+    if (options.allow_untrusted)
+        return {};
+    return make_error(ErrorCode::SignatureInvalid, message, "platform-signature");
 }
 
 Result<std::string> read_signer_thumbprint(const std::filesystem::path &)

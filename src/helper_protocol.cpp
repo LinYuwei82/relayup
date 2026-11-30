@@ -66,6 +66,8 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
     if (const auto *v = root.find("require_platform_signature")) config.require_platform_signature = v->as_bool(false);
     if (const auto *v = root.find("require_notarization")) config.require_notarization = v->as_bool(false);
     if (const auto *v = root.find("require_signing_identity")) config.require_signing_identity = v->as_bool(false);
+    if (const auto *v = root.find("allow_untrusted_platform_signature"))
+        config.allow_untrusted_platform_signature = v->as_bool(false);
     if (const auto *v = root.find("keep_backups"))
         config.keep_backups = static_cast<int>(v->as_number(1));
     if (const auto *v = root.find("health_timeout_ms")) config.health_timeout = std::chrono::milliseconds(v->as_u64(30000));
@@ -104,6 +106,8 @@ std::string helper_config_json(const HelperConfig &config)
     root.set("require_platform_signature", json::Value::make_bool(config.require_platform_signature));
     root.set("require_notarization", json::Value::make_bool(config.require_notarization));
     root.set("require_signing_identity", json::Value::make_bool(config.require_signing_identity));
+    root.set("allow_untrusted_platform_signature",
+             json::Value::make_bool(config.allow_untrusted_platform_signature));
     root.set("keep_backups", json::Value::make_number(config.keep_backups));
     root.set("health_timeout_ms", json::Value::make_number(static_cast<double>(config.health_timeout.count())));
     root.set("max_payload_bytes", json::Value::make_number(static_cast<double>(config.max_payload_bytes)));
@@ -132,6 +136,7 @@ ApplyPolicy helper_policy(const HelperConfig &config)
     policy.require_platform_signature = config.require_platform_signature;
     policy.require_notarization = config.require_notarization;
     policy.require_signing_identity = config.require_signing_identity;
+    policy.allow_untrusted_platform_signature = config.allow_untrusted_platform_signature;
     policy.enforce_helper_boundary = true;
     policy.keep_backups = config.keep_backups;
     policy.health_timeout = config.health_timeout;

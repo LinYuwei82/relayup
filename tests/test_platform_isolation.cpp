@@ -86,7 +86,24 @@ void test_platform_signature()
     write_text(plain, "not signed");
     CHECK(relayup::verify_platform_signature(plain, {}).ok());
     relayup::PlatformSignatureOptions enabled; enabled.enabled = true;
-    CHECK(!relayup::verify_platform_signature(plain, enabled).ok());
+    relayup::PlatformSignatureReport report;
+    CHECK(!relayup::verify_platform_signature(plain, enabled, &report).ok());
+    CHECK(report.status != "verified");
+    CHECK(report.status != "not_checked");
+
+    relayup::PlatformSignatureOptions degraded = enabled;
+    degraded.allow_untrusted = true;
+    relayup::PlatformSignatureReport degraded_report;
+    CHECK(relayup::verify_platform_signature(plain, degraded, &degraded_report).ok());
+    CHECK(degraded_report.status != "verified");
+    CHECK(degraded_report.status != "not_checked");
+
+    CHECK(relayup::classify_windows_trust_status(0x800B0100u) == "unsigned");
+    CHECK(relayup::classify_windows_trust_status(0x800B0109u) == "untrusted");
+    CHECK(relayup::classify_windows_trust_status(0x800B0101u) == "expired");
+    CHECK(relayup::classify_windows_trust_status(0x800B010Cu) == "revoked");
+    CHECK(relayup::classify_windows_trust_status(0u) == "verified");
+    CHECK(relayup::format_windows_trust_code(0x800B0100u) == "0x800B0100");
 #ifdef __APPLE__
     const std::filesystem::path system = std::filesystem::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
     if (std::filesystem::is_regular_file(system) && std::filesystem::is_regular_file("/usr/bin/codesign")) {
@@ -141,6 +158,15 @@ void test_apply_platform_signature_rollback()
     CHECK(!std::filesystem::exists(fixture.install / "new.txt"));
     auto journal = relayup::read_journal(fixture.journal_path);
     CHECK(journal.ok() && journal.value().state == "rolled_back");
+    if (journal.ok()) {
+        CHECK(journal.value().platform_signature_mode == "strict");
+        CHECK(journal.value().platform_signature_status != "verified");
+        CHECK(journal.value().platform_signature_status != "not_checked");
+#ifdef _WIN32
+        CHECK(!journal.value().platform_signature_code.empty());
+#endif
+    }
+    CHECK(std::filesystem::exists(fixture.policy.work_root / "relayup.log"));
     remove_tree(fixture.root);
 }
 
