@@ -1,5 +1,6 @@
 #include "relayup/health.h"
 #include "relayup/provider.h"
+#include "relayup/http.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
@@ -28,7 +29,7 @@ struct Args {
 
 void usage()
 {
-    std::cout << "usage: relayup_demo --source <dir> --install <dir> --work <dir> "
+    std::cout << "usage: relayup_demo --source <dir|https-url> --install <dir> --work <dir> "
                  "--updater <exe> [--current-version 1.0.33] [--current-build 30] "
                  "[--relaunch MyApp] [--updater-manifest <file>] "
                  "[--updater-version 1.0.1] [--updater-build 2] "
@@ -158,12 +159,23 @@ int stage_and_apply(relayup::UpdateManager &manager, const relayup::CheckResult 
     return 0;
 }
 
+std::unique_ptr<relayup::UpdateProvider> make_provider(const Args &args)
+{
+    const std::string source = args.source.string();
+    if (source.rfind("https://", 0) == 0 || source.rfind("http://", 0) == 0) {
+        relayup::HttpProviderOptions http;
+        http.manifest_url = source;
+        http.cache_root = args.work / "http-cache";
+        return std::make_unique<relayup::HttpProvider>(std::move(http));
+    }
+    return std::make_unique<relayup::FileSystemProvider>(args.source);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
-    Args args;
-    if (!parse(argc, argv, args)) {
+    Args args;    if (!parse(argc, argv, args)) {
         usage();
         return 2;
     }
@@ -180,9 +192,7 @@ int main(int argc, char **argv)
     if (!verifier)
         return 2;
 
-    relayup::UpdateManager manager(make_options(args),
-                                   std::make_unique<relayup::FileSystemProvider>(args.source),
-                                   verifier);
+    relayup::UpdateManager manager(make_options(args), make_provider(args), verifier);
 
     auto checked = manager.check(args.current_version, args.current_build);
     if (!checked) {

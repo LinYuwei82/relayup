@@ -365,6 +365,17 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
                           "增量基线不匹配，且清单没有提供完整产物", "download");
     }
     if (!staged) {
+        // 增量下载/校验失败时回退完整产物：清掉增量留下的半成品，整树重新落到 staging。
+        if (delta && !info.artifact.url.empty() &&
+            staged.error().code != ErrorCode::Cancelled) {
+            std::error_code cleanup_ec;
+            std::filesystem::remove_all(staging_root, cleanup_ec);
+            std::filesystem::create_directories(staging_root, cleanup_ec);
+            if (!cleanup_ec)
+                staged = provider_->stage_artifact(info.artifact, staging_root, progress, token);
+        }
+    }
+    if (!staged) {
         finish(staged.error().code == ErrorCode::Cancelled ? UpdateState::Cancelled
                                                            : UpdateState::Failed);
         return staged.error();
@@ -449,8 +460,10 @@ Result<std::filesystem::path> UpdateManager::stage_delta(
     if (!deleted)
         return deleted.error();
 
-    // 4. 结果目录树必须与清单声明的目标哈希一致。
-    auto verified = verify_delta_payload(payload, info.artifact.sha256);
+    // 4. 结果目录树必须与清单声明的目标哈希一致。归档增量用 tree_sha256，普通增量用 sha256。
+    const std::string &target_tree =
+        info.artifact.tree_sha256.empty() ? info.artifact.sha256 : info.artifact.tree_sha256;
+    auto verified = verify_delta_payload(payload, target_tree);
     if (!verified)
         return verified.error();
     return payload;

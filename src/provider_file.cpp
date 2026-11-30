@@ -115,6 +115,8 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
     Artifact artifact;
     artifact.url = value.find("url") ? value.find("url")->as_string() : "";
     artifact.sha256 = value.find("sha256") ? value.find("sha256")->as_string() : "";
+    artifact.tree_sha256 =
+        value.find("tree_sha256") ? value.find("tree_sha256")->as_string() : "";
     artifact.signature = value.find("signature") ? value.find("signature")->as_string() : "";
     artifact.size = value.find("size") ? value.find("size")->as_u64(0) : 0;
     artifact.archive =
@@ -177,6 +179,12 @@ Result<Artifact> parse_artifact(const json::Value &value, std::string_view stage
         !is_sha256_hex(artifact.sha256))
         return make_error(ErrorCode::InvalidManifest, "artifact 缺少 url 或 SHA-256 非法",
                           std::string(stage));
+    if (!artifact.tree_sha256.empty() && !is_sha256_hex(artifact.tree_sha256))
+        return make_error(ErrorCode::InvalidManifest, "artifact.tree_sha256 非法",
+                          std::string(stage));
+    if (artifact.archive && !artifact.deltas.empty() && artifact.tree_sha256.empty())
+        return make_error(ErrorCode::InvalidManifest,
+                          "归档增量必须声明 artifact.tree_sha256", std::string(stage));
     return artifact;
 }
 
