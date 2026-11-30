@@ -17,6 +17,7 @@ usage() {
   --notes FILE       指定发行说明文件（默认 docs/release-notes/<tag>.md，缺失时由 git log 生成）
   --dist DIR         产物目录（默认 dist/<tag>）
   --dry-run          只打印将执行的远程命令与发布请求，不构建、不写产物、不调用 API
+  --build-only       只做预检、三平台构建、校验和与发行说明，不发布（用于先构建后打 tag）
   --resume           断点续跑：跳过已完成的阶段，按名称覆盖已上传资产
   --skip-build       跳过构建与回拉，直接使用 --dist 中已有产物
   --win-host HOST    Windows 构建机（默认 $RELAYUP_WIN_HOST 或 pc@192.168.2.200）
@@ -43,6 +44,7 @@ EOF
 DRY_RUN=0
 RESUME=0
 SKIP_BUILD=0
+BUILD_ONLY=0
 TAG=""
 NOTES_SRC=""
 DIST_OVERRIDE=""
@@ -57,6 +59,7 @@ while [ $# -gt 0 ]; do
     --win-host) WIN_HOST="${2:?--win-host 缺少参数}"; shift ;;
     --linux-host) LINUX_HOST="${2:?--linux-host 缺少参数}"; shift ;;
     --dry-run) DRY_RUN=1 ;;
+    --build-only) BUILD_ONLY=1 ;;
     --resume) RESUME=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -97,9 +100,12 @@ ASSETS=("$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
 
 REF="$TAG"
 if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
-  [ "$DRY_RUN" = 1 ] || die "本地没有 tag ${TAG}；先创建 annotated tag 并推送"
-  echo "警告: 本地没有 tag ${TAG}，dry-run 改用 HEAD" >&2
-  REF="HEAD"
+  if [ "$DRY_RUN" = 1 ] || [ "$BUILD_ONLY" = 1 ]; then
+    echo "警告: 本地没有 tag ${TAG}，本次改用 HEAD" >&2
+    REF="HEAD"
+  else
+    die "本地没有 tag ${TAG}；先创建 annotated tag 并推送"
+  fi
 fi
 COMMIT="$(git rev-list -n1 "$REF")"
 SHORT_COMMIT="${COMMIT:0:7}"
@@ -115,10 +121,12 @@ else
   scripts/preflight-release.sh
 fi
 
-if [ "$DRY_RUN" = 0 ]; then
+if [ "$DRY_RUN" = 0 ] && [ "$BUILD_ONLY" = 0 ]; then
   : "${GH_TOKEN:?发布需要 GH_TOKEN 环境变量}"
   : "${GITEE_TOKEN:?发布需要 GITEE_TOKEN 环境变量}"
   export GH_TOKEN
+fi
+if [ "$DRY_RUN" = 0 ]; then
   mkdir -p "$DIST" "$LOGS"
   if [ "$RESUME" = 0 ] && [ -n "$(ls -A "$DIST" 2>/dev/null | grep -v '^\.state$' | grep -v '^logs$' || true)" ]; then
     die "$DIST 已有产物；用 --resume 续跑，或先清理该目录"
@@ -568,6 +576,13 @@ stage_source
 stage_build
 stage_checksums
 stage_notes
+
+if [ "$BUILD_ONLY" = 1 ]; then
+  log "构建完成（--build-only），未打 tag、未发布"
+  ls -lh "$DIST" | sed -n '1,20p'
+  exit 0
+fi
+
 stage_github
 stage_gitee
 stage_verify
