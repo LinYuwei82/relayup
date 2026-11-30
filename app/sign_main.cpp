@@ -8,6 +8,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 std::string read_text(const std::filesystem::path &path)
@@ -46,6 +56,52 @@ bool write_text(const std::filesystem::path &path, const std::string &text)
     return static_cast<bool>(output);
 }
 
+// 私钥在创建时就限制为 0600，避免先生成再 chmod 的窗口。
+// Windows 没有 POSIX 权限位，文件继承父目录 ACL，发布机应限制密钥目录的访问。
+bool write_secret_text(const std::filesystem::path &path, const std::string &text)
+{
+    if (!path.parent_path().empty())
+        std::filesystem::create_directories(path.parent_path());
+#ifdef _WIN32
+    const int fd = _wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
+                          _S_IREAD | _S_IWRITE);
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+#endif
+    if (fd < 0)
+        return false;
+#ifndef _WIN32
+    // 覆盖已有文件时同样收紧权限。
+    if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+        ::close(fd);
+        return false;
+    }
+#endif
+    std::size_t offset = 0;
+    while (offset < text.size()) {
+#ifdef _WIN32
+        const int written = _write(fd, text.data() + offset,
+                                   static_cast<unsigned>(text.size() - offset));
+#else
+        const ssize_t written = ::write(fd, text.data() + offset, text.size() - offset);
+#endif
+        if (written <= 0) {
+#ifdef _WIN32
+            _close(fd);
+#else
+            ::close(fd);
+#endif
+            return false;
+        }
+        offset += static_cast<std::size_t>(written);
+    }
+#ifdef _WIN32
+    return _close(fd) == 0;
+#else
+    return ::close(fd) == 0;
+#endif
+}
+
 int keygen_command(int argc, char **argv)
 {
     std::filesystem::path prefix = "relayup-signing-key";
@@ -66,7 +122,7 @@ int keygen_command(int argc, char **argv)
     const std::filesystem::path public_path = prefix.string() + ".public";
     const std::filesystem::path secret_path = prefix.string() + ".secret";
     if (!write_text(public_path, key.value().public_key_base64() + "\n") ||
-        !write_text(secret_path, key.value().secret_key_base64() + "\n")) {
+        !write_secret_text(secret_path, key.value().secret_key_base64() + "\n")) {
         std::cerr << "failed to write key files\n";
         return 1;
     }
