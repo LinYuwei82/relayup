@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/helper_protocol.h"
 
 #include <windows.h>
@@ -228,12 +229,12 @@ Result<HelperReply> submit_update_to_helper(std::string_view helper_exe,
                           "Windows 需要 relayup_helper.exe 的绝对路径", "helper-client");
     if (!std::filesystem::is_regular_file(helper))
         return make_error(ErrorCode::NotFound,
-                          "特权安装器不存在：" + helper.string(), "helper-client");
+                          "特权安装器不存在：" + path_to_utf8(helper), "helper-client");
 
     const auto config = helper.parent_path() / "relayup-helper.json";
     if (!std::filesystem::is_regular_file(config))
         return make_error(ErrorCode::NotFound,
-                          "缺少助手配置：" + config.string(), "helper-client");
+                          "缺少助手配置：" + path_to_utf8(config), "helper-client");
 
     const auto request_path = std::filesystem::temp_directory_path() /
                               ("relayup-request-" + update.update_id + "-" +

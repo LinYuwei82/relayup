@@ -1,6 +1,7 @@
 #include "relayup/self_update.h"
 
 #include "relayup/mini_json.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
 
@@ -59,7 +60,7 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
     std::ifstream input(manifest_path, std::ios::binary);
     if (!input)
         return make_error(ErrorCode::NotFound,
-                          "找不到更新器清单：" + manifest_path.string(),
+                          "找不到更新器清单：" + path_to_utf8(manifest_path),
                           "self-update-check");
     std::ostringstream buffer;
     buffer << input.rdbuf();
@@ -90,7 +91,7 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
         std::ifstream signature_input(signature_path, std::ios::binary);
         if (!signature_input)
             return make_error(ErrorCode::NotFound,
-                              "找不到更新器清单签名：" + signature_path.string(),
+                              "找不到更新器清单签名：" + path_to_utf8(signature_path),
                               "self-update-check");
         std::ostringstream signature_buffer;
         signature_buffer << signature_input.rdbuf();
@@ -146,7 +147,7 @@ Result<std::filesystem::path> SelfUpdater::stage(const UpdaterRelease &release,
 
     const std::filesystem::path source = release.source_dir / release.artifact.url;
     if (!std::filesystem::is_regular_file(source))
-        return make_error(ErrorCode::NotFound, "更新器产物不存在：" + source.string(),
+        return make_error(ErrorCode::NotFound, "更新器产物不存在：" + path_to_utf8(source),
                           "self-update-stage");
 
     const std::filesystem::path directory = work_root_ / ("relayup-" + release.version);
@@ -211,18 +212,18 @@ Result<bool> SelfUpdater::handoff(const std::filesystem::path &staged_exe,
     std::filesystem::remove(abort, ec);
 
     std::vector<std::string> args = {
-        "--apply", journal_path.string(),
+        "--apply", path_to_utf8(journal_path),
         "--wait-pid", std::to_string(parent_pid),
-        "--work", work_root_.string(),
-        "--lock", lock_dir.string(),
-        "--ack", ack.string(),
-        "--abort", abort.string(),
+        "--work", path_to_utf8(work_root_),
+        "--lock", path_to_utf8(lock_dir),
+        "--ack", path_to_utf8(ack),
+        "--abort", path_to_utf8(abort),
         "--no-self-update",
     };
     // 新更新器同样必须带受信安装目录，防止旧 journal 被替换后写到别处。
     if (!install_root.empty()) {
         args.push_back("--install-root");
-        args.push_back(install_root.string());
+        args.push_back(path_to_utf8(install_root));
     }
     // journal 绑定校验用的公钥必须继续传给新更新器，否则交接后会拒绝执行。
     for (const auto &key : manifest_public_keys) {

@@ -3,6 +3,7 @@
 #include "relayup/applier.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/self_update.h"
 #include "relayup/verifier.h"
@@ -71,10 +72,10 @@ ApplyPolicy make_policy(const BootstrapOptions &options)
 std::vector<std::string> worker_args(const BootstrapOptions &options)
 {
     std::vector<std::string> args = {
-        "--apply", options.journal_path.string(), "--work", options.work_root.string(),
-        "--lock", resolve_lock(options).string(), "--no-self-update",
-        "--product", options.product, "--install-root", options.install_root.string(),
-        "--payload", options.payload_path.string(), "--relaunch-exe", options.relaunch_exe,
+        "--apply", path_to_utf8(options.journal_path), "--work", path_to_utf8(options.work_root),
+        "--lock", path_to_utf8(resolve_lock(options)), "--no-self-update",
+        "--product", options.product, "--install-root", path_to_utf8(options.install_root),
+        "--payload", path_to_utf8(options.payload_path), "--relaunch-exe", options.relaunch_exe,
         "--health-timeout-ms", std::to_string(options.health_timeout.count()),
         "--keep-backups", std::to_string(options.keep_backups),
         "--max-payload-bytes", std::to_string(options.max_payload_bytes),

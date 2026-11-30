@@ -1,3 +1,4 @@
+#include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
 
 #include <algorithm>
@@ -155,7 +156,7 @@ Result<std::string> sha256_file(const std::filesystem::path &path)
 {
     std::ifstream input(path, std::ios::binary);
     if (!input)
-        return make_error(ErrorCode::NotFound, "无法读取文件：" + path.string(), "hash");
+        return make_error(ErrorCode::NotFound, "无法读取文件：" + path_to_utf8(path), "hash");
 
     Sha256 hasher;
     std::array<char, 64 * 1024> buffer{};
@@ -167,7 +168,7 @@ Result<std::string> sha256_file(const std::filesystem::path &path)
                           static_cast<std::size_t>(got));
     }
     if (input.bad())
-        return make_error(ErrorCode::Internal, "读取文件失败：" + path.string(), "hash");
+        return make_error(ErrorCode::Internal, "读取文件失败：" + path_to_utf8(path), "hash");
     return hasher.finish_hex();
 }
 
@@ -175,19 +176,19 @@ Result<std::string> sha256_tree(const std::filesystem::path &root)
 {
     std::error_code ec;
     if (!std::filesystem::is_directory(root, ec))
-        return make_error(ErrorCode::NotFound, "目录不存在：" + root.string(), "hash");
+        return make_error(ErrorCode::NotFound, "目录不存在：" + path_to_utf8(root), "hash");
 
     std::vector<std::filesystem::path> files;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
          it.increment(ec)) {
         if (it->is_symlink(ec))
             return make_error(ErrorCode::InvalidManifest,
-                              "更新包内不允许符号链接：" + it->path().string(), "hash");
+                              "更新包内不允许符号链接：" + path_to_utf8(it->path()), "hash");
         if (it->is_regular_file(ec))
             files.push_back(it->path());
     }
     if (ec)
-        return make_error(ErrorCode::Internal, "遍历目录失败：" + root.string(), "hash");
+        return make_error(ErrorCode::Internal, "遍历目录失败：" + path_to_utf8(root), "hash");
 
     std::sort(files.begin(), files.end());
     Sha256 hasher;

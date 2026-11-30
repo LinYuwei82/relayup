@@ -3,6 +3,7 @@
 #include "relayup/health.h"
 #include "relayup/http.h"
 #include "relayup/provider.h"
+#include "relayup/path_utf8.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
@@ -65,25 +66,13 @@ std::string copy_string(const char *text)
 
 std::filesystem::path path_from_utf8(const char *text)
 {
-    if (!text)
-        return {};
-#ifdef _WIN32
-    // 命令行与 FFI 约定使用 UTF-8；Windows 上窄字符串默认按本地代码页解释。
-    return std::filesystem::path(
-        std::u8string(reinterpret_cast<const char8_t *>(text)));
-#else
-    return std::filesystem::path(text);
-#endif
+    // 命令行与 FFI 约定使用 UTF-8；实现见 relayup/path_utf8.h（Windows 走 u8string）。
+    return text ? relayup::path_from_utf8(std::string_view(text)) : std::filesystem::path{};
 }
 
 std::string utf8_from_path(const std::filesystem::path &path)
 {
-#ifdef _WIN32
-    const std::u8string text = path.u8string();
-    return std::string(reinterpret_cast<const char *>(text.data()), text.size());
-#else
-    return path.string();
-#endif
+    return relayup::path_to_utf8(path);
 }
 
 char *dup_cstr(std::string_view text)

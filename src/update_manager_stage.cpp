@@ -1,6 +1,7 @@
 #include "relayup/update_manager.h"
 
 #include "relayup/binary_delta.h"
+#include "relayup/path_utf8.h"
 #include "relayup/random.h"
 #include "relayup/sha256.h"
 
@@ -25,7 +26,7 @@ Result<void> copy_tree_no_links(const std::filesystem::path &source,
          it.increment(ec)) {
         if (it->is_symlink(ec))
             return make_error(ErrorCode::InvalidManifest,
-                              "旧安装目录中不允许符号链接：" + it->path().string(), "delta");
+                              "旧安装目录中不允许符号链接：" + path_to_utf8(it->path()), "delta");
         const auto relative = std::filesystem::relative(it->path(), source, ec);
         if (ec)
             return make_error(ErrorCode::Internal, "计算增量相对路径失败", "delta");
@@ -166,7 +167,7 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
     journal.artifact_sha256 = payload_info.sha256;
     journal.artifact_size = payload_info.size;
     journal.install_mode = payload_info.is_file ? "file" : "tree";
-    journal.payload_file = payload_info.is_file ? payload.filename().string() : "";
+    journal.payload_file = payload_info.is_file ? path_to_utf8(payload.filename()) : "";
     journal.archive_sha256 = info.artifact.archive ? info.artifact.sha256 : "";
     journal.archive_size = info.artifact.archive ? info.artifact.size : 0;
     journal.archive_expanded_size = info.artifact.expanded_size;

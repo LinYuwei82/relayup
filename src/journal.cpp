@@ -2,6 +2,7 @@
 
 #include "fault.h"
 #include "relayup/mini_json.h"
+#include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
 
 #include <array>
@@ -144,7 +145,7 @@ Result<void> validate_journal_identity(const Journal &journal)
     if (journal.install_mode != "tree" && journal.install_mode != "file")
         return make_error(ErrorCode::InvalidJournal, "install_mode 必须是 tree 或 file", "journal");
     if (journal.install_mode == "file") {
-        const std::filesystem::path payload(journal.payload_file);
+        const std::filesystem::path payload = path_from_utf8(journal.payload_file);
         if (journal.payload_file.empty() || payload.is_absolute() ||
             payload.lexically_normal() != payload || journal.payload_file.find("..") != std::string::npos)
             return make_error(ErrorCode::InvalidJournal, "单文件 payload_file 非法", "journal");
@@ -284,7 +285,7 @@ Result<void> write_journal(const Journal &journal, const std::filesystem::path &
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
         if (!output)
-            return make_error(ErrorCode::PermissionDenied, "无法写入 journal：" + temp.string(),
+            return make_error(ErrorCode::PermissionDenied, "无法写入 journal：" + path_to_utf8(temp),
                               "journal");
         const std::string text = serialize_journal(journal);
         output.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -310,7 +311,7 @@ Result<Journal> read_journal(const std::filesystem::path &path)
 {
     std::ifstream input(path, std::ios::binary);
     if (!input)
-        return make_error(ErrorCode::NotFound, "无法读取 journal：" + path.string(), "journal");
+        return make_error(ErrorCode::NotFound, "无法读取 journal：" + path_to_utf8(path), "journal");
     std::ostringstream buffer;
     buffer << input.rdbuf();
     return parse_journal(buffer.str());

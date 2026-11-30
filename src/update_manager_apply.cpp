@@ -1,6 +1,7 @@
 #include "relayup/update_manager.h"
 
 #include "relayup/isolation.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 
 #include <filesystem>
@@ -22,13 +23,13 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
                                       const StagedUpdate &staged)
 {
     std::vector<std::string> args = {
-        "--apply", staged.journal_path.string(),
+        "--apply", path_to_utf8(staged.journal_path),
         "--wait-pid", std::to_string(current_pid()),
-        "--work", options.work_root.string(),
-        "--lock", (options.work_root / "apply.lock").string(),
+        "--work", path_to_utf8(options.work_root),
+        "--lock", path_to_utf8(options.work_root / "apply.lock"),
         "--product", options.product,
-        "--install-root", options.install_root.string(),
-        "--payload", staged.payload.string(),
+        "--install-root", path_to_utf8(options.install_root),
+        "--payload", path_to_utf8(staged.payload),
         "--relaunch-exe", options.relaunch_exe,
         "--health-timeout-ms", std::to_string(options.health_timeout.count()),
         "--keep-backups", std::to_string(options.keep_backups),
@@ -41,7 +42,7 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
     }
     if (!options.updater_manifest.empty()) {
         args.push_back("--updater-manifest");
-        args.push_back(options.updater_manifest.string());
+        args.push_back(path_to_utf8(options.updater_manifest));
         args.push_back("--current-updater-version");
         args.push_back(options.updater_version);
         args.push_back("--current-updater-build");
@@ -69,7 +70,7 @@ std::vector<std::string> bootstrap_args(const UpdateOptions &options,
 {
     auto args = updater_args(options, staged);
     args.push_back("--worker");
-    args.push_back(options.updater_exe.string());
+    args.push_back(path_to_utf8(options.updater_exe));
     return args;
 }
 
@@ -93,13 +94,13 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
         }
         return make_error(ErrorCode::PermissionDenied,
                           "安装根父目录不可写，请提权或使用特权助手：" +
-                              install_parent.string(),
+                              path_to_utf8(install_parent),
                           "apply");
     }
     if (!std::filesystem::is_regular_file(options_.updater_exe)) {
         finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound,
-                          "更新器不存在：" + options_.updater_exe.string(), "apply");
+                          "更新器不存在：" + path_to_utf8(options_.updater_exe), "apply");
     }
     const bool use_bootstrapper = !options_.bootstrap_exe.empty();
     const std::filesystem::path &spawn_exe =
@@ -107,7 +108,7 @@ Result<ApplyReceipt> UpdateManager::apply_and_relaunch(const StagedUpdate &stage
     if (!std::filesystem::is_regular_file(spawn_exe)) {
         finish(UpdateState::Failed);
         return make_error(ErrorCode::NotFound,
-                          "更新器/bootstrapper 不存在：" + spawn_exe.string(), "apply");
+                          "更新器/bootstrapper 不存在：" + path_to_utf8(spawn_exe), "apply");
     }
     if (!std::filesystem::is_regular_file(staged.journal_path) ||
         !std::filesystem::exists(staged.payload)) {

@@ -1,6 +1,7 @@
 #include "transaction.h"
 
 #include "fault.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
 
@@ -29,7 +30,7 @@ Result<void> rename_same_volume(const std::filesystem::path &from,
     if (!MoveFileExW(from.wstring().c_str(), to.wstring().c_str(), MOVEFILE_WRITE_THROUGH)) {
         const DWORD error = GetLastError();
         return make_error(ErrorCode::FileLocked,
-                          "同卷 rename 失败：" + from.string() + " -> " + to.string(), "rename",
+                          "同卷 rename 失败：" + path_to_utf8(from) + " -> " + path_to_utf8(to), "rename",
                           true, static_cast<int>(error));
     }
 #else
@@ -58,7 +59,7 @@ Result<void> rename_same_volume(const std::filesystem::path &from,
     ::close(to_parent);
     if (result != 0)
         return make_error(ErrorCode::FileLocked,
-                          "同卷 rename 失败：" + from.string() + " -> " + to.string(), "rename",
+                          "同卷 rename 失败：" + path_to_utf8(from) + " -> " + path_to_utf8(to), "rename",
                           true, error);
 #endif
     return {};
@@ -71,7 +72,7 @@ Result<void> flush_file(const std::filesystem::path &path)
                               FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
-        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path.string(), "materialize");
+        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path_to_utf8(path), "materialize");
     const BOOL ok = FlushFileBuffers(file);
     const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
     CloseHandle(file);
@@ -81,7 +82,7 @@ Result<void> flush_file(const std::filesystem::path &path)
 #else
     const int fd = ::open(path.c_str(), O_RDONLY);
     if (fd < 0)
-        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path.string(), "materialize",
+        return make_error(ErrorCode::Internal, "打开物化文件失败：" + path_to_utf8(path), "materialize",
                           false, errno);
     const int result = ::fsync(fd);
     const int error = result == 0 ? 0 : errno;
@@ -132,7 +133,7 @@ Result<std::filesystem::path> source_payload(const detail::InstallTransaction &t
     if (transaction.policy.staging_root.empty())
         return make_error(ErrorCode::NotFound, "可信策略缺少 payload 路径", "materialize");
     if (transaction.journal.install_mode == "file")
-        return transaction.policy.staging_root / transaction.journal.payload_file;
+        return transaction.policy.staging_root / path_from_utf8(transaction.journal.payload_file);
     return transaction.policy.staging_root / "payload";
 }
 
@@ -176,7 +177,7 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
     for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
          it.increment(ec)) {
         if (it->is_symlink(ec))
-            return make_error(ErrorCode::PermissionDenied, "payload 含符号链接：" + it->path().string(),
+            return make_error(ErrorCode::PermissionDenied, "payload 含符号链接：" + path_to_utf8(it->path()),
                               "materialize");
         const auto relative = std::filesystem::relative(it->path(), source, ec);
         if (ec)
@@ -215,7 +216,7 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
              (source_status.st_mode & 0111) != 0) ? 0755 : 0644;
         if (::chmod(target.c_str(), target_mode) != 0)
             return make_error(ErrorCode::PermissionDenied,
-                              "设置安装文件权限失败：" + target.string(), "materialize", false,
+                              "设置安装文件权限失败：" + path_to_utf8(target), "materialize", false,
                               errno);
 #endif
         auto flushed = flush_file(target);

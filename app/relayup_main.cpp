@@ -2,6 +2,7 @@
 #include "relayup/helper_protocol.h"
 #include "relayup/journal.h"
 #include "relayup/lock.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/self_update.h"
 #include "relayup/verifier.h"
@@ -131,7 +132,7 @@ ApplyPolicy make_policy(const Args &args)
 std::vector<std::string> policy_forward_args(const Args &args)
 {
     std::vector<std::string> out = {
-        "--product", args.product, "--payload", args.payload.string(),
+        "--product", args.product, "--payload", path_to_utf8(args.payload),
         "--relaunch-exe", args.relaunch_exe,
         "--health-timeout-ms", std::to_string(args.health_timeout.count()),
         "--keep-backups", std::to_string(args.keep_backups),

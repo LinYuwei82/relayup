@@ -132,3 +132,16 @@ RLDP2 包含 magic、old/new size、结果 SHA-256 和 copy/insert/EOF 操作流
 项目继续采用 **AGPL-3.0-only**。release 的完整对应源码包与二进制使用同一 tag/commit，包含全部
 vendored 源码、构建脚本、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit
 与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。
+
+## 8. 路径编码约定（Windows 非 ASCII 安装根）
+
+仓库内部以 `std::filesystem::path` 作为路径的权威表示，`std::string` 一律承载 **UTF-8**。
+Windows 上 `path::string()` 返回的是 CP936 等系统 ANSI 字节，不能当 UTF-8 使用。
+
+- 跨字符串边界必须走 `relayup/path_utf8.h` 的 `path_to_utf8` / `path_from_utf8`：
+  子进程 argv、helper 配置与请求 JSON、journal 的 `payload_file`、C ABI、下载/缓存路径。
+- 启动子进程（`spawn_detached_ex`）的 exe 与 cwd 直接使用宽字符 `path.wstring()`，
+  不能再经过 `to_wide(path.string())`；`CreateProcess` 失败时错误信息带 `GetLastError` 数值。
+- 其余诊断信息仍可能用 `path::string()` 拼日志，在非 ASCII 路径下只影响可读性（不影响功能）；
+  新增或修改跨边界代码时按上述约定处理。
+

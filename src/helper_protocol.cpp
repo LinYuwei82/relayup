@@ -1,6 +1,7 @@
 #include "relayup/helper_protocol.h"
 
 #include "relayup/mini_json.h"
+#include "relayup/path_utf8.h"
 #include "relayup/verifier.h"
 
 namespace relayup {
@@ -65,8 +66,8 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
     const auto &root = parsed.value();
     HelperConfig config;
     config.product = member_string(root, "product");
-    config.install_root = member_string(root, "install_root");
-    config.work_root = member_string(root, "work_root");
+    config.install_root = path_from_utf8(member_string(root, "install_root"));
+    config.work_root = path_from_utf8(member_string(root, "work_root"));
     config.relaunch_exe = member_string(root, "relaunch_exe");
     config.service_name = member_string(root, "service_name").empty()
                               ? "com.relayup.helper" : member_string(root, "service_name");
@@ -109,8 +110,8 @@ std::string helper_config_json(const HelperConfig &config)
 {
     json::Value root = json::Value::make_object();
     root.set("product", json::Value::make_string(config.product));
-    root.set("install_root", json::Value::make_string(config.install_root.string()));
-    root.set("work_root", json::Value::make_string(config.work_root.string()));
+    root.set("install_root", json::Value::make_string(path_to_utf8(config.install_root)));
+    root.set("work_root", json::Value::make_string(path_to_utf8(config.work_root)));
     root.set("relaunch_exe", json::Value::make_string(config.relaunch_exe));
     root.set("service_name", json::Value::make_string(config.service_name));
     root.set("client_identifier", json::Value::make_string(config.client_identifier));
@@ -182,7 +183,7 @@ Result<HelperRequest> parse_helper_request(std::string_view json_text)
         return make_error(ErrorCode::InvalidJournal, "助手请求缺少 update 对象", "helper");
     auto journal = parse_journal(json::dump(*update));
     if (!journal) return journal.error();
-    const std::filesystem::path payload(member_string(root, "payload"));
+    const std::filesystem::path payload = path_from_utf8(member_string(root, "payload"));
     if (payload.empty() || !payload.is_absolute())
         return make_error(ErrorCode::InvalidState, "payload 引用必须是绝对路径", "helper");
     HelperRequest request{journal.take(), payload.lexically_normal()};
@@ -196,7 +197,7 @@ std::string helper_request_json(const Journal &update, const std::filesystem::pa
     root.set("action", json::Value::make_string("apply"));
     auto journal = json::parse(serialize_journal(update));
     root.set("update", journal.value());
-    root.set("payload", json::Value::make_string(payload_path.string()));
+    root.set("payload", json::Value::make_string(path_to_utf8(payload_path)));
     return json::dump(root, 0);
 }
 

@@ -66,6 +66,21 @@ void test_helper_protocol()
         CHECK(actual.product == windows.product);
         CHECK(actual.install_root == windows.install_root);
         CHECK(actual.work_root == windows.work_root);
+        // 中文安装根：配置 JSON 必须按 UTF-8 写入/读回；Windows 上 path::string() 的 CP936
+        // 字节若被当 UTF-8 解析，这里会读回乱码路径。
+        {
+            const auto base = std::filesystem::temp_directory_path() / L"\u4E2D\u6587\u5B89\u88C5";
+            auto non_ascii = windows;
+            non_ascii.install_root = base / "MyApp.app";
+            non_ascii.work_root = base / "work";
+            CHECK(relayup::validate_helper_config(non_ascii).ok());
+            auto round = relayup::parse_helper_config(relayup::helper_config_json(non_ascii));
+            CHECK(round.ok());
+            if (round.ok()) {
+                CHECK(round.value().install_root == non_ascii.install_root);
+                CHECK(round.value().work_root == non_ascii.work_root);
+            }
+        }
         CHECK(actual.relaunch_exe == windows.relaunch_exe);
         CHECK(actual.relaunch_args == windows.relaunch_args);
         CHECK(actual.manifest_public_keys == windows.manifest_public_keys);

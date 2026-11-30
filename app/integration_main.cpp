@@ -22,6 +22,8 @@
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
 
+#include "relayup/path_utf8.h"
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
@@ -323,7 +325,7 @@ void UpdateService::run()
 
     UpdateEvent staged_event;
     staged_event.kind = EventKind::Staged;
-    staged_event.journal = staged.value().journal_path.string();
+    staged_event.journal = relayup::path_to_utf8(staged.value().journal_path);
     send(std::move(staged_event));
     if (!config_.auto_apply) {
         events_.close();
