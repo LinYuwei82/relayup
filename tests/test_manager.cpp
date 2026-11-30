@@ -139,9 +139,7 @@ void test_manager_handoff_policy()
     options.work_root = root / "work";
     options.install_root = install;
     options.updater_exe = noop_executable();
-#ifdef RELAYUP_FAKE_WORKER
-    options.bootstrap_exe = RELAYUP_FAKE_WORKER;
-#endif
+    options.bootstrap_exe = fake_worker_source();
     options.relaunch_exe = "app";
     options.relaunch_args = {"--updated", "two words"};
     options.health_timeout = std::chrono::milliseconds{12345};

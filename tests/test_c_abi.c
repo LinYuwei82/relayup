@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #ifndef RELAYUP_EXPECTED_VERSION
 #error "RELAYUP_EXPECTED_VERSION 未定义"
 #endif
@@ -66,7 +70,7 @@ static void on_progress(uint64_t done, uint64_t total, void *user_data)
     ++*calls;
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
     if (argc != 3) {
         fprintf(stderr, "usage: %s <fixture-root> <updater-exe>\n", argv[0]);
@@ -176,3 +180,35 @@ done:
     printf("C_ABI_SMOKE_OK (ABI %d)\n", RELAYUP_ABI_VERSION);
     return 0;
 }
+
+/* Windows 的 main(char**) 拿到的是系统 ANSI（CP936）参数，而 C ABI 约定字符串为 UTF-8；
+   这里用 wmain 转成 UTF-8，避免中文路径在冒烟工具里变成乱码。 */
+#ifdef _WIN32
+static char *utf8_from_wide(const wchar_t *text)
+{
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    char *out = (char *)malloc((size_t)size);
+    if (out)
+        WideCharToMultiByte(CP_UTF8, 0, text, -1, out, size, NULL, NULL);
+    return out;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    char **args = (char **)calloc((size_t)argc + 1, sizeof(char *));
+    if (!args)
+        return 1;
+    for (int i = 0; i < argc; ++i)
+        args[i] = utf8_from_wide(argv[i]);
+    const int rc = run(argc, args);
+    for (int i = 0; i < argc; ++i)
+        free(args[i]);
+    free(args);
+    return rc;
+}
+#else
+int main(int argc, char **argv)
+{
+    return run(argc, argv);
+}
+#endif

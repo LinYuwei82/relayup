@@ -477,21 +477,60 @@ inline std::string fake_relaunch_name()
 #endif
 }
 
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#else
+#include <unistd.h>
+#endif
+
+inline std::filesystem::path test_executable_dir()
+{
+#ifdef _WIN32
+    wchar_t buffer[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer))
+        return {};
+    return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+        return {};
+    return std::filesystem::path(buffer.c_str()).parent_path();
+#else
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path();
+#endif
+}
+
+inline std::string fake_worker_name()
+{
+#ifdef _WIN32
+    return "relayup_fake_worker.exe";
+#else
+    return "relayup_fake_worker";
+#endif
+}
+
+// 假 worker 与测试可执行文件同目录；不在编译期把路径写进命令行宏，
+// 否则中文构建目录会被按 ANSI 编码固化，运行期找不到文件。
+inline std::filesystem::path fake_worker_source()
+{
+    return test_executable_dir() / fake_worker_name();
+}
+
 inline void copy_fake_worker(const std::filesystem::path &target)
 {
-#ifdef RELAYUP_FAKE_WORKER
     std::filesystem::create_directories(target.parent_path());
     std::error_code ec;
-    std::filesystem::copy_file(RELAYUP_FAKE_WORKER, target,
+    std::filesystem::copy_file(fake_worker_source(), target,
                                std::filesystem::copy_options::overwrite_existing, ec);
     CHECK(!ec);
 #ifndef _WIN32
     std::filesystem::permissions(target, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::add, ec);
-#endif
-#else
-    (void)target;
-    CHECK(false);
 #endif
 }
 

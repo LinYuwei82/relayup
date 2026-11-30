@@ -142,6 +142,8 @@ Windows 上 `path::string()` 返回的是 CP936 等系统 ANSI 字节，不能�
   子进程 argv、helper 配置与请求 JSON、journal 的 `payload_file`、C ABI、下载/缓存路径。
 - 启动子进程（`spawn_detached_ex`）的 exe 与 cwd 直接使用宽字符 `path.wstring()`，
   不能再经过 `to_wide(path.string())`；`CreateProcess` 失败时错误信息带 `GetLastError` 数值。
+- C ABI 的字符串参数一律按 UTF-8 解释；Windows 宿主用 `main(char**)` 拿到的是 CP936，
+  需自行转成 UTF-8（仓库内的 `relayup_c_abi_smoke` 用 `wmain` 做了转换）。
 - 其余诊断信息仍可能用 `path::string()` 拼日志，在非 ASCII 路径下只影响可读性（不影响功能）；
   新增或修改跨边界代码时按上述约定处理。
 

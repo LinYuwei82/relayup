@@ -12,9 +12,7 @@ relayup::BootstrapOptions bootstrap_options(const ApplyFixture &fixture,
     options.journal_path = fixture.journal_path;
     options.payload_path = fixture.payload;
     options.install_root = fixture.install;
-#ifdef RELAYUP_FAKE_WORKER
-    options.worker_exe = RELAYUP_FAKE_WORKER;
-#endif
+    options.worker_exe = fake_worker_source();
     options.relaunch_exe = fixture.policy.relaunch_exe;
     options.manifest_public_key = fixture.policy.manifest_public_key;
     options.apply_timeout = timeout;
