@@ -30,6 +30,7 @@ usage() {
   RELAYUP_GITEE_REPO        默认 lin-yuwei168/relayup
   RELAYUP_NOTARY_PROFILE    默认 notary-shared
   RELAYUP_SIGN_IDENTITY     Developer ID Application 标识（默认自动选择）
+  RELAYUP_LINUX_ARCH        Linux 产物架构（默认从构建机 uname -m 读取）
   RELAYUP_WIN_HOST / RELAYUP_LINUX_HOST  构建机地址
 
 前置条件:
@@ -89,10 +90,30 @@ GH_REPO="${RELAYUP_GH_REPO:-LinYuwei82/relayup}"
 GITEE_REPO="${RELAYUP_GITEE_REPO:-lin-yuwei168/relayup}"
 MAC_ARCH="$(uname -m)"
 
+LINUX_ARCH="${RELAYUP_LINUX_ARCH:-}"
+if [ -z "$LINUX_ARCH" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    LINUX_ARCH=x86_64
+  elif [ "$SKIP_BUILD" = 1 ]; then
+    existing_linux=""
+    if [ -d "$DIST" ]; then
+      existing_linux="$(find "$DIST" -maxdepth 1 -name "relayup-${TAG}-linux-*.tar.gz" -print -quit)"
+    fi
+    [ -n "$existing_linux" ] || die "--skip-build 时无法确定 Linux 架构；用 RELAYUP_LINUX_ARCH 指定"
+    LINUX_ARCH="$(basename "$existing_linux")"
+    LINUX_ARCH="${LINUX_ARCH#relayup-${TAG}-linux-}"
+    LINUX_ARCH="${LINUX_ARCH%.tar.gz}"
+  else
+    LINUX_ARCH="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$LINUX_HOST" uname -m)" \
+      || die "无法读取 Linux 构建机架构；用 RELAYUP_LINUX_ARCH 指定"
+  fi
+fi
+[ -n "$LINUX_ARCH" ] || die "Linux 架构为空；用 RELAYUP_LINUX_ARCH 指定"
+
 MAC_TAR="relayup-${TAG}-macos-${MAC_ARCH}.tar.gz"
 MAC_DMG="relayup-${TAG}-macos-${MAC_ARCH}.dmg"
 WIN_ZIP="relayup-${TAG}-windows-x64.zip"
-LINUX_TAR="relayup-${TAG}-linux-x86_64.tar.gz"
+LINUX_TAR="relayup-${TAG}-linux-${LINUX_ARCH}.tar.gz"
 SOURCE_TAR="relayup-${TAG}-source.tar.gz"
 ASSETS=("$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
         "SHA256SUMS-macos.txt" "SHA256SUMS-windows.txt" "SHA256SUMS-linux.txt" \
