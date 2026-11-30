@@ -15,6 +15,26 @@
 
 _Static_assert(RELAYUP_ABI_VERSION == 4, "relayup C ABI 版本变化时需同步更新此测试");
 
+/* C ABI 传入的是 UTF-8 路径；Windows 的 fopen 按 ANSI 解释，这里改用宽字符打开。 */
+#ifdef _WIN32
+static FILE *open_utf8_read(const char *path)
+{
+    const int size = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    wchar_t *wide = (wchar_t *)malloc((size_t)size * sizeof(wchar_t));
+    if (!wide)
+        return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, size);
+    FILE *file = _wfopen(wide, L"rb");
+    free(wide);
+    return file;
+}
+#else
+static FILE *open_utf8_read(const char *path)
+{
+    return fopen(path, "rb");
+}
+#endif
+
 static int fail(const char *what)
 {
     fprintf(stderr, "C_ABI_SMOKE_FAIL: %s\n", what);
@@ -23,7 +43,7 @@ static int fail(const char *what)
 
 static char *read_text(const char *path)
 {
-    FILE *file = fopen(path, "rb");
+    FILE *file = open_utf8_read(path);
     if (!file)
         return NULL;
     if (fseek(file, 0, SEEK_END) != 0) {
