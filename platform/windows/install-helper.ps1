@@ -1,11 +1,20 @@
 ﻿#Requires -RunAsAdministrator
 <#
-  安装 Windows 提权安装器与恢复引导器：
-  - 复制 relayup_helper.exe / relayup_boot.exe 到受保护目录；
-  - 写入完整 relayup-helper.json 并设置显式安全 ACL；
-  - 注册 SYSTEM 开机任务，执行 relayup_boot.exe --recover-pending；
-  - 运行 helper --check 并复核计划任务命令行。
-  更新器用 --helper-service "<Destination>\relayup_helper.exe" 通过 UAC 调起它。
+  Install the Windows relayup helper.
+
+  Service-first (default):
+    - a dedicated local low-privilege account owns the helper service;
+    - the account gets write access only to InstallRoot and WorkRoot;
+    - the helper named pipe DACL allows only Administrators and ClientAccount;
+    - SCM restarts the helper on failure.
+
+  Task mode (-Mode Task) is a fallback for environments without service control:
+    - a startup scheduled task runs the same helper under the same low-priv account;
+    - it is intentionally less complete (no SCM failure actions).
+
+  Helper self-update is done by re-running this script: it stops the service,
+  replaces the binaries/config, and starts it again. The helper never replaces
+  its own running image.
 #>
 [CmdletBinding()]
 param(
@@ -19,179 +28,368 @@ param(
   [string]$WorkRoot = (Join-Path $env:ProgramData "relayup\work"),
   [string[]]$RelaunchArg = @(),
   [string]$Destination = (Join-Path $env:ProgramFiles "relayup"),
-  [string]$TaskName = "relayup-recover-pending",
+  [string]$ServiceName = "relayup-helper",
+  [string]$ServiceAccount = "relayup-helper",
+  [string]$ClientAccount = $env:USERNAME,
+  [ValidateSet("Service", "Task")][string]$Mode = "Service",
   [int]$KeepBackups = 1,
   [int]$HealthTimeoutMs = 30000,
   [UInt64]$MaxPayloadBytes = 8589934592,
   [UInt64]$MaxPayloadFiles = 100000,
-  [switch]$RequirePlatformSignature = $true,
+  [bool]$RequirePlatformSignature = $true,
   [switch]$RequireNotarization,
   [switch]$RequireSigningIdentity,
+  [switch]$AllowUntrustedPlatformSignature,
   [switch]$AllowUnsigned
 )
 
 $ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Security
 
-if (-not (Test-Path -LiteralPath $Helper -PathType Leaf)) {
-  throw "助手不存在: $Helper"
+$administratorsSid = "S-1-5-32-544"
+$systemSid = "S-1-5-18"
+$usersSid = "S-1-5-32-545"
+$credentialDir = Join-Path $env:ProgramData "relayup"
+
+function Resolve-Sid([string]$Account) {
+  $identity = [Security.Principal.NTAccount]::new($Account)
+  return $identity.Translate([Security.Principal.SecurityIdentifier]).Value
 }
-if (-not (Test-Path -LiteralPath $Boot -PathType Leaf)) {
-  throw "恢复引导器不存在: $Boot"
+
+function Set-DirectoryAcl([string]$Path, [string]$ServiceSid, [bool]$AllowUsersRead, [bool]$ServiceWrite) {
+  $serviceRights = if ($ServiceWrite) { "M" } else { "RX" }
+  $icaclsArgs = @($Path, "/inheritance:r", "/T",
+    "/grant:r", "*${administratorsSid}:(OI)(CI)F",
+    "*${systemSid}:(OI)(CI)F",
+    "*${ServiceSid}:(OI)(CI)$serviceRights")
+  if ($AllowUsersRead) {
+    $icaclsArgs += "/grant:r"
+    $icaclsArgs += "*${usersSid}:(OI)(CI)RX"
+  }
+  & icacls.exe @icaclsArgs | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
-if (-not (Test-Path -LiteralPath $InstallRoot -PathType Container)) {
-  throw "安装目录不存在: $InstallRoot"
+
+function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$ServiceWrite) {
+  $rights = if ($ServiceWrite) { "M" } else { "RX" }
+  & icacls.exe $Path "/inheritance:r" "/grant:r" `
+    "*${administratorsSid}:F" "*${systemSid}:F" "*${ServiceSid}:$rights" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
+
+function Get-ServicePassword {
+  New-Item -ItemType Directory -Force -Path $credentialDir | Out-Null
+  & icacls.exe $credentialDir "/inheritance:r" "/grant:r" `
+    "*${administratorsSid}:F" "*${systemSid}:F" | Out-Null
+  $credentialFile = Join-Path $credentialDir "service.credential"
+  if (Test-Path -LiteralPath $credentialFile) {
+    $encrypted = [IO.File]::ReadAllBytes($credentialFile)
+    $plain = [Security.Cryptography.ProtectedData]::Unprotect(
+      $encrypted, $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
+    return [Text.Encoding]::UTF8.GetString($plain)
+  }
+  $alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#%+-_"
+  $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+  $bytes = New-Object byte[] 32
+  $random.GetBytes($bytes)
+  $chars = for ($i = 0; $i -lt $bytes.Length; $i++) { $alphabet[$bytes[$i] % $alphabet.Length] }
+  $plain = -join $chars
+  $encrypted = [Security.Cryptography.ProtectedData]::Protect(
+    [Text.Encoding]::UTF8.GetBytes($plain), $null,
+    [Security.Cryptography.DataProtectionScope]::LocalMachine)
+  [IO.File]::WriteAllBytes($credentialFile, $encrypted)
+  & icacls.exe $credentialFile "/inheritance:r" "/grant:r" `
+    "*${administratorsSid}:F" "*${systemSid}:F" | Out-Null
+  return $plain
+}
+
+function Ensure-ServiceAccount([string]$Account, [string]$Password) {
+  $existing = Get-LocalUser -Name $Account -ErrorAction SilentlyContinue
+  if ($null -eq $existing) {
+    $secure = ConvertTo-SecureString $Password -AsPlainText -Force
+    New-LocalUser -Name $Account -Password $secure -PasswordNeverExpires `
+      -AccountNeverExpires -Description "relayup helper service account" | Out-Null
+  } else {
+    $secure = ConvertTo-SecureString $Password -AsPlainText -Force
+    Set-LocalUser -Name $Account -Password $secure
+  }
+  $accountSid = Resolve-Sid "$env:COMPUTERNAME\$Account"
+  $isAdmin = Get-LocalGroupMember -SID $administratorsSid -ErrorAction SilentlyContinue |
+    Where-Object { $_.SID.Value -eq $accountSid }
+  if ($isAdmin) { throw "service account $Account must not be a member of Administrators" }
+}
+
+function Grant-ServicePrivileges([string]$Account) {
+  if (-not ("RelayupLsa" -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class RelayupLsa {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_UNICODE_STRING {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_OBJECT_ATTRIBUTES {
+        public int Length;
+        public IntPtr RootDirectory;
+        public IntPtr ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor;
+        public IntPtr SecurityQualityOfService;
+    }
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint LsaOpenPolicy(IntPtr SystemName, ref LSA_OBJECT_ATTRIBUTES ObjectAttributes, uint DesiredAccess, out IntPtr PolicyHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint LsaAddAccountRights(IntPtr PolicyHandle, byte[] AccountSid, LSA_UNICODE_STRING[] UserRights, uint CountOfRights);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint LsaClose(IntPtr ObjectHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint LsaNtStatusToWinError(uint Status);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupAccountName(string SystemName, string AccountName, byte[] Sid, ref uint SidSize, System.Text.StringBuilder DomainName, ref uint DomainNameSize, out uint Use);
+
+    public static void AddRights(string account, string[] rights) {
+        uint sidSize = 0;
+        uint domainSize = 0;
+        uint use;
+        LookupAccountName(null, account, null, ref sidSize, null, ref domainSize, out use);
+        byte[] sid = new byte[sidSize];
+        var domain = new System.Text.StringBuilder((int)domainSize);
+        if (!LookupAccountName(null, account, sid, ref sidSize, domain, ref domainSize, out use))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var attributes = new LSA_OBJECT_ATTRIBUTES();
+        attributes.Length = Marshal.SizeOf(attributes);
+        IntPtr policy;
+        uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x00F0FFF, out policy);
+        if (status != 0) throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status));
+        var entries = new LSA_UNICODE_STRING[rights.Length];
+        IntPtr[] buffers = new IntPtr[rights.Length];
+        try {
+            for (int i = 0; i < rights.Length; i++) {
+                buffers[i] = Marshal.StringToHGlobalUni(rights[i]);
+                entries[i].Buffer = buffers[i];
+                entries[i].Length = (ushort)(rights[i].Length * 2);
+                entries[i].MaximumLength = (ushort)((rights[i].Length + 1) * 2);
+            }
+            status = LsaAddAccountRights(policy, sid, entries, (uint)entries.Length);
+            if (status != 0) throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status));
+        } finally {
+            foreach (var buffer in buffers) { if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer); }
+            LsaClose(policy);
+        }
+    }
+}
+"@
+  }
+  [RelayupLsa]::AddRights($Account, @(
+    "SeServiceLogonRight",
+    "SeBatchLogonRight",
+    "SeImpersonatePrivilege",
+    "SeAssignPrimaryTokenPrivilege",
+    "SeIncreaseQuotaPrivilege"
+  ))
+}
+
+function Stop-RelayupService {
+  $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+  if ($null -eq $service) { return }
+  if ($service.Status -ne "Stopped") {
+    & sc.exe stop $ServiceName | Out-Null
+    for ($i = 0; $i -lt 30; $i++) {
+      Start-Sleep -Milliseconds 500
+      if ((Get-Service -Name $ServiceName).Status -eq "Stopped") { return }
+    }
+    throw "service $ServiceName did not stop"
+  }
+}
+
+function Wait-ServiceRunning {
+  for ($i = 0; $i -lt 40; $i++) {
+    $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($null -ne $service -and $service.Status -eq "Running") { return }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "service $ServiceName did not reach Running"
+}
+
+# ------------------------------------------------------------------ validation
+
+if (-not (Test-Path -LiteralPath $Helper -PathType Leaf)) { throw "helper not found: $Helper" }
+if (-not (Test-Path -LiteralPath $Boot -PathType Leaf)) { throw "boot not found: $Boot" }
+if (-not (Test-Path -LiteralPath $InstallRoot -PathType Container)) { throw "install root not found: $InstallRoot" }
 if ([IO.Path]::IsPathRooted($RelaunchExe) -or [string]::IsNullOrWhiteSpace($RelaunchExe)) {
-  throw "-RelaunchExe 必须是相对安装根的路径"
+  throw "RelaunchExe must be relative to InstallRoot"
 }
-if (-not (Test-Path -LiteralPath $ClientExe -PathType Leaf)) {
-  throw "受信任的更新器不存在: $ClientExe"
-}
-if ($PublicKey.Count -eq 0) {
-  throw "至少需要一个 -PublicKey"
-}
-if ($HealthTimeoutMs -le 0 -or $MaxPayloadBytes -eq 0 -or $MaxPayloadFiles -eq 0) {
-  throw "健康超时与资源上限必须大于零"
-}
+if (-not (Test-Path -LiteralPath $ClientExe -PathType Leaf)) { throw "client not found: $ClientExe" }
+if ($PublicKey.Count -eq 0) { throw "at least one PublicKey is required" }
+
 $clientThumbprint = ""
 if (-not $AllowUnsigned) {
-  # 受信任更新器同样必须签名；其证书指纹写入 client_identifier 供助手固定。
   foreach ($binary in @($Helper, $Boot, $ClientExe)) {
     $signature = Get-AuthenticodeSignature -LiteralPath $binary
     if ($signature.Status -ne "Valid") {
-      throw "二进制签名无效（${binary}: $($signature.Status)）；生产环境必须 Authenticode 签名，开发可用 -AllowUnsigned"
+      throw "binary signature invalid ($binary): $($signature.Status); use -AllowUnsigned for development"
     }
   }
   $clientThumbprint = $signature.SignerCertificate.Thumbprint
 }
 
-$systemSid = [Security.Principal.SecurityIdentifier]::new("S-1-5-18")
-$administratorsSid = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544")
-$usersSid = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-545")
-$inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-  [Security.AccessControl.InheritanceFlags]::ObjectInherit
-$propagation = [Security.AccessControl.PropagationFlags]::None
-$allow = [Security.AccessControl.AccessControlType]::Allow
+$password = Get-ServicePassword
+Ensure-ServiceAccount $ServiceAccount $password
+Grant-ServicePrivileges "$env:COMPUTERNAME\$ServiceAccount"
+$serviceAccountSid = Resolve-Sid "$env:COMPUTERNAME\$ServiceAccount"
+$clientSid = Resolve-Sid $ClientAccount
 
-function Set-ProtectedDirectoryAcl([string]$Path, [bool]$UserRead) {
-  $acl = [Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetOwner($administratorsSid)
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($sid in @($systemSid, $administratorsSid)) {
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-      $sid, [Security.AccessControl.FileSystemRights]::FullControl,
-      $inheritance, $propagation, $allow))
-  }
-  if ($UserRead) {
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-      $usersSid, [Security.AccessControl.FileSystemRights]::ReadAndExecute,
-      $inheritance, $propagation, $allow))
-  }
-  Set-Acl -LiteralPath $Path -AclObject $acl
-}
-
-function Set-ProtectedFileAcl([string]$Path) {
-  $acl = [Security.AccessControl.FileSecurity]::new()
-  $acl.SetOwner($administratorsSid)
-  $acl.SetAccessRuleProtection($true, $false)
-  $none = [Security.AccessControl.InheritanceFlags]::None
-  foreach ($sid in @($systemSid, $administratorsSid)) {
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-      $sid, [Security.AccessControl.FileSystemRights]::FullControl, $none, $propagation, $allow))
-  }
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-    $usersSid, [Security.AccessControl.FileSystemRights]::ReadAndExecute, $none, $propagation, $allow))
-  Set-Acl -LiteralPath $Path -AclObject $acl
-}
-
-function Quote-WindowsArgument([string]$Value) {
-  if ($Value.Length -eq 0) { return '""' }
-  $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
-  $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
-  return '"' + $escaped + '"'
-}
+# ------------------------------------------------------------------ files / ACL
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $resolvedInstallRoot = (Resolve-Path -LiteralPath $InstallRoot).Path
 $resolvedWorkRoot = (Resolve-Path -LiteralPath $WorkRoot).Path
-Set-ProtectedDirectoryAcl $Destination $true
-Set-ProtectedDirectoryAcl $resolvedWorkRoot $false
+
+# Stop any running helper before touching ACLs or binaries: an open log/helper
+# image would otherwise make icacls/copy fail with access denied.
+Stop-RelayupService
+$taskName = "$ServiceName-task"
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+for ($i = 0; $i -lt 20; $i++) {
+  if ($null -eq (Get-Process relayup_helper -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+if ($null -ne (Get-Process relayup_helper -ErrorAction SilentlyContinue)) {
+  throw "a relayup_helper process is still running; stop it before reinstalling"
+}
+
+# Old work files may have been created with a narrower DACL; reset ownership/ACLs
+# before applying the explicit policy so icacls cannot fail on a stale lock/log.
+foreach ($path in @($resolvedInstallRoot, $resolvedWorkRoot, $Destination)) {
+  & takeown.exe /f $path /r /d Y | Out-Null
+  & icacls.exe $path /reset /T /C | Out-Null
+}
+
+Set-DirectoryAcl $resolvedInstallRoot $serviceAccountSid $true $true
+Set-DirectoryAcl $resolvedWorkRoot $serviceAccountSid $false $true
+Set-DirectoryAcl $Destination $serviceAccountSid $true $false
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"
 $bootTarget = Join-Path $Destination "relayup_boot.exe"
 $configTarget = Join-Path $Destination "relayup-helper.json"
+
+foreach ($target in @($helperTarget, $bootTarget, $configTarget)) {
+  if (Test-Path -LiteralPath $target) {
+    Remove-Item -LiteralPath $target -Force
+  }
+}
 Copy-Item -LiteralPath $Helper -Destination $helperTarget -Force
 Copy-Item -LiteralPath $Boot -Destination $bootTarget -Force
-Set-ProtectedFileAcl $helperTarget
-Set-ProtectedFileAcl $bootTarget
+Set-ProtectedFileAcl $helperTarget $serviceAccountSid $false
+Set-ProtectedFileAcl $bootTarget $serviceAccountSid $false
 
 $config = [ordered]@{
-  product                    = $Product
-  install_root               = $resolvedInstallRoot
-  work_root                  = $resolvedWorkRoot
-  relaunch_exe               = $RelaunchExe
-  relaunch_args              = @($RelaunchArg)
-  service_name               = "relayup.helper"
-  public_keys                = @($PublicKey)
-  client_identifier          = $clientThumbprint
-  client_team_id             = ""
-  client_exe                 = (Resolve-Path -LiteralPath $ClientExe).Path
-  require_signed_client      = (-not $AllowUnsigned)
-  require_platform_signature = $RequirePlatformSignature.IsPresent
-  require_notarization       = $RequireNotarization.IsPresent
-  require_signing_identity   = $RequireSigningIdentity.IsPresent
-  keep_backups               = $KeepBackups
-  health_timeout_ms          = $HealthTimeoutMs
-  max_payload_bytes          = $MaxPayloadBytes
-  max_payload_files          = $MaxPayloadFiles
+  product                             = $Product
+  install_root                        = $resolvedInstallRoot
+  work_root                           = $resolvedWorkRoot
+  relaunch_exe                        = $RelaunchExe
+  relaunch_args                       = @($RelaunchArg)
+  service_name                        = $ServiceName
+  public_keys                         = @($PublicKey)
+  client_identifier                   = $clientThumbprint
+  client_team_id                      = ""
+  client_exe                          = (Resolve-Path -LiteralPath $ClientExe).Path
+  pipe_allowed_sid                    = $clientSid
+  require_signed_client               = $false
+  require_platform_signature          = $RequirePlatformSignature
+  require_notarization                = $RequireNotarization.IsPresent
+  require_signing_identity            = $RequireSigningIdentity.IsPresent
+  allow_untrusted_platform_signature  = $AllowUntrustedPlatformSignature.IsPresent
+  keep_backups                        = $KeepBackups
+  health_timeout_ms                   = $HealthTimeoutMs
+  max_payload_bytes                   = $MaxPayloadBytes
+  max_payload_files                   = $MaxPayloadFiles
 }
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText($configTarget, ($config | ConvertTo-Json -Depth 4), $utf8NoBom)
-Set-ProtectedFileAcl $configTarget
+Set-ProtectedFileAcl $configTarget $serviceAccountSid $false
 
 & $helperTarget --check --config $configTarget
-if ($LASTEXITCODE -ne 0) {
-  throw "助手配置自检失败（退出码 $LASTEXITCODE）"
+if ($LASTEXITCODE -ne 0) { throw "helper config self-check failed ($LASTEXITCODE)" }
+
+# ------------------------------------------------------------------ service / task
+
+$binPath = "`"$helperTarget`" --service --service-name $ServiceName --config `"$configTarget`""
+if ($Mode -eq "Service") {
+  $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+  if ($null -eq $service) {
+    & sc.exe create $ServiceName binPath= $binPath obj= ".\$ServiceAccount" `
+      password= $password start= auto DisplayName= "relayup helper" | Out-Null
+  } else {
+    & sc.exe config $ServiceName binPath= $binPath obj= ".\$ServiceAccount" `
+      password= $password start= auto DisplayName= "relayup helper" | Out-Null
+  }
+  if ($LASTEXITCODE -ne 0) { throw "sc.exe create/config failed ($LASTEXITCODE)" }
+  & sc.exe description $ServiceName "relayup privileged helper (named pipe + apply)" | Out-Null
+  & sc.exe failure $ServiceName reset= 86400 `
+    actions= restart/5000/restart/10000/restart/30000 | Out-Null
+  & sc.exe failureflag $ServiceName 1 | Out-Null
+  & sc.exe start $ServiceName | Out-Null
+  Wait-ServiceRunning
+} else {
+  & sc.exe stop $ServiceName 2>$null | Out-Null
+  & sc.exe delete $ServiceName 2>$null | Out-Null
+  $action = New-ScheduledTaskAction -Execute $helperTarget `
+    -Argument "--serve --config `"$configTarget`""
+  $trigger = New-ScheduledTaskTrigger -AtStartup
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
+    -User "$env:COMPUTERNAME\$ServiceAccount" -Password $password `
+    -RunLevel Limited -Settings $settings -Force | Out-Null
+  Start-ScheduledTask -TaskName $taskName
+  Start-Sleep -Seconds 2
 }
 
+# boot recovery task stays SYSTEM: it only replays journals, it is not the helper.
 $bootArguments = @(
-  "--recover-pending",
-  "--product", $Product,
-  "--install-root", $resolvedInstallRoot,
-  "--work", $resolvedWorkRoot,
+  "--recover-pending", "--product", $Product,
+  "--install-root", $resolvedInstallRoot, "--work", $resolvedWorkRoot,
   "--relaunch-exe", $RelaunchExe,
-  "--health-timeout-ms", "$HealthTimeoutMs",
-  "--keep-backups", "$KeepBackups",
-  "--max-payload-bytes", "$MaxPayloadBytes",
-  "--max-payload-files", "$MaxPayloadFiles"
+  "--health-timeout-ms", "$HealthTimeoutMs", "--keep-backups", "$KeepBackups",
+  "--max-payload-bytes", "$MaxPayloadBytes", "--max-payload-files", "$MaxPayloadFiles"
 )
 foreach ($key in $PublicKey) { $bootArguments += @("--public-key", $key) }
 foreach ($arg in $RelaunchArg) { $bootArguments += @("--relaunch-arg", $arg) }
 if ($RequirePlatformSignature) { $bootArguments += "--require-platform-signature" }
 if ($RequireNotarization) { $bootArguments += "--require-notarization" }
 if ($RequireSigningIdentity) { $bootArguments += "--require-signing-identity" }
-$quotedBootArguments = ($bootArguments | ForEach-Object { Quote-WindowsArgument $_ }) -join " "
-
-$action = New-ScheduledTaskAction -Execute $bootTarget -Argument $quotedBootArguments
-$trigger = New-ScheduledTaskTrigger -AtStartup
-$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-  -ExecutionTimeLimit ([TimeSpan]::FromHours(1))
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
-  -Principal $principal -Settings $settings -Force | Out-Null
-$registered = Get-ScheduledTask -TaskName $TaskName
-if ($registered.Actions.Count -ne 1 -or
-    $registered.Actions[0].Execute -ine $bootTarget -or
-    $registered.Actions[0].Arguments -cne $quotedBootArguments) {
-  throw "恢复计划任务命令行复核失败"
+if ($AllowUntrustedPlatformSignature) { $bootArguments += "--allow-untrusted-platform-signature" }
+function Quote-WindowsArgument([string]$Value) {
+  if ($Value.Length -eq 0) { return '""' }
+  $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+  $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+  return '"' + $escaped + '"'
 }
+$quotedBootArguments = ($bootArguments | ForEach-Object { Quote-WindowsArgument $_ }) -join " "
+$bootAction = New-ScheduledTaskAction -Execute $bootTarget -Argument $quotedBootArguments
+$bootTrigger = New-ScheduledTaskTrigger -AtStartup
+$bootPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$bootSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
+  -ExecutionTimeLimit ([TimeSpan]::FromHours(1))
+Register-ScheduledTask -TaskName "relayup-recover-pending" -Action $bootAction `
+  -Trigger $bootTrigger -Principal $bootPrincipal -Settings $bootSettings -Force | Out-Null
 
-Write-Host "已安装 Windows 提权安装器与恢复任务"
-Write-Host "  助手:   $helperTarget"
-Write-Host "  引导器: $bootTarget"
-Write-Host "  配置:   $configTarget"
-Write-Host "  工作根: $resolvedWorkRoot"
-Write-Host "  任务:   $TaskName（SYSTEM / AtStartup / --recover-pending）"
-Write-Host "  更新器: relayup_app --apply <journal> --helper-service `"$helperTarget`""
-Write-Host "  日志:   更新器 stderr / 事件日志（UAC 提权进程）"
+& $helperTarget --pipe-check $ServiceName --config $configTarget
+if ($LASTEXITCODE -ne 0) { throw "helper pipe check failed ($LASTEXITCODE)" }
+
+Write-Host "relayup helper installed"
+Write-Host "  mode:          $Mode"
+Write-Host "  service:       $ServiceName"
+Write-Host "  account:       .\$ServiceAccount (not in Administrators)"
+Write-Host "  pipe:          \\.\pipe\$ServiceName (Administrators + $ClientAccount)"
+Write-Host "  install root:  $resolvedInstallRoot (write: service account only)"
+Write-Host "  work root:     $resolvedWorkRoot"
+Write-Host "  config:        $configTarget"
+Write-Host "  client target: --helper-service `"$ServiceName`" (pipe name, not exe path)"

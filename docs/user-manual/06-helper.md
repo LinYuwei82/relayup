@@ -6,11 +6,12 @@
 | 平台 | 传输与权限边界 | 安装脚本 |
 | --- | --- | --- |
 | macOS | XPC Mach service + LaunchDaemon，校验客户端 identifier / Team ID | `platform/macos/install-helper.sh` |
-| Windows | 一次性 UAC 提权 helper，校验客户端镜像路径与 Authenticode | `platform/windows/install-helper.ps1` |
+| Windows | SCM 服务 + 命名管道（管理员组 + 客户端账户 ACL），专用低权账户 | `platform/windows/install-helper.ps1` |
 | Linux | systemd 服务 + Unix socket，`SO_PEERCRED` 校验 uid | `platform/linux/install-helper.sh` |
 
-> 本章只验证了 macOS 上的 `relayup_helper --check` 配置自检。三平台的服务安装、客户端身份校验、
-> 实际提权替换均未在本次执行。
+> Windows 侧已在 12600K 上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
+> helper 自更新停服替换，以及计划任务降级模式。经命名管道执行一次真实替换尚未验证；
+> macOS/Linux 的服务安装与客户端身份校验本次未重新执行。
 
 ## 6.1 先用 --check 自检配置
 
@@ -85,8 +86,8 @@ sudo platform/macos/uninstall-helper.sh
 
 ```powershell
 .\platform\windows\install-helper.ps1 `
-  -Helper .\build\Release\relayup_helper.exe `
-  -Boot .\build\Release\relayup_boot.exe `
+  -Helper .\build-release\relayup_helper.exe `
+  -Boot .\build-release\relayup_boot.exe `
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `
@@ -94,17 +95,30 @@ sudo platform/macos/uninstall-helper.sh
   -PublicKey $env:RELAYUP_PUBLIC_KEY
 ```
 
-脚本校验 helper/boot 的 Authenticode 签名，复制到 `%ProgramFiles%\relayup\`，写入受保护配置，
-并注册 `relayup_boot --recover-pending` 启动任务。生产必须使用 Authenticode 签名；
+脚本校验 helper/boot 的 Authenticode 签名，创建专用低权账户，复制二进制到
+`%ProgramFiles%\relayup\`，写入受保护配置，注册并启动 `relayup-helper` 服务；同时保留
+`relayup_boot --recover-pending` 启动任务。命名管道只允许 Administrators 与 `-ClientAccount`
+连接。服务失败会按 SCM 恢复动作自动重启；helper 自身更新通过重跑脚本完成（停服 → 替换 → 启动）。
+
+无服务权限时用 `-Mode Task` 注册启动计划任务作为降级方案。生产必须使用 Authenticode 签名；
 `-AllowUnsigned` 只用于开发。
+
+服务安装后的验证要点（12600K 实测）：
+
+```powershell
+Get-Service relayup-helper                      # Running / Automatic
+Get-Process relayup_helper | Select SessionId   # 0，断开 SSH 后仍在
+& "$env:ProgramFiles\relayup\relayup_helper.exe" --pipe-check relayup-helper
+# 非管理员账户应连接失败；管理员应成功
+```
+
+helper 自更新：重跑安装脚本即可，脚本会停服、替换、重启，无需手工 kill。
 
 卸载：
 
 ```powershell
 .\platform\windows\uninstall-helper.ps1
 ```
-
-本次未验证。
 
 ## 6.4 Linux 安装
 

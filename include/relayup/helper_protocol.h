@@ -30,6 +30,9 @@ struct HelperConfig {
     std::string client_identifier;
     std::string client_team_id;
     std::string client_exe;
+    // Windows 服务模式：命名管道 DACL 允许的客户端 SID（管理员组始终允许）。
+    // 为空表示只允许管理员组连接。
+    std::string pipe_allowed_sid;
     bool require_platform_signature = false;
     bool require_notarization = false;
     bool require_signing_identity = false;

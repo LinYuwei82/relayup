@@ -150,11 +150,11 @@ if(APPLE)
   add_executable(relayup_helper app/helper_main.cpp)
   target_link_libraries(relayup_helper PRIVATE relayup_core ${SECURITY_FRAMEWORK})
 elseif(WIN32)
-  # 一次性提权安装器：UAC 由链接器生成的 manifest 声明 requireAdministrator。
+  # 服务优先：同一二进制可由 SCM 以专用低权账户启动；一次性 UAC 模式由客户端显式 runas。
   add_executable(relayup_helper app/helper_main_win.cpp)
-  target_link_libraries(relayup_helper PRIVATE relayup_core)
+  target_link_libraries(relayup_helper PRIVATE relayup_core advapi32)
   target_link_options(relayup_helper PRIVATE
-    "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+    "/MANIFESTUAC:level='asInvoker' uiAccess='false'")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # systemd 服务：root 运行，监听 Unix domain socket。
   add_executable(relayup_helper app/helper_main_linux.cpp)

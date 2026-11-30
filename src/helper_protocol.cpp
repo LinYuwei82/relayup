@@ -40,6 +40,12 @@ Result<void> validate_helper_config(const HelperConfig &config)
         return make_error(ErrorCode::InvalidState, "助手未配置客户端身份", "helper");
     if (!config.client_exe.empty() && !std::filesystem::path(config.client_exe).is_absolute())
         return make_error(ErrorCode::InvalidState, "client_exe 必须是绝对路径", "helper");
+    if (!config.pipe_allowed_sid.empty()) {
+        if (config.pipe_allowed_sid.rfind("S-1-", 0) != 0 ||
+            config.pipe_allowed_sid.size() > 184 ||
+            config.pipe_allowed_sid.find_first_not_of("S-0123456789-") != std::string::npos)
+            return make_error(ErrorCode::InvalidState, "pipe_allowed_sid 不是合法 SID", "helper");
+    }
     if (config.health_timeout.count() <= 0 || config.max_payload_bytes == 0 ||
         config.max_payload_files == 0)
         return make_error(ErrorCode::InvalidState, "助手超时或资源上限非法", "helper");
@@ -62,6 +68,7 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
     config.client_identifier = member_string(root, "client_identifier");
     config.client_team_id = member_string(root, "client_team_id");
     config.client_exe = member_string(root, "client_exe");
+    config.pipe_allowed_sid = member_string(root, "pipe_allowed_sid");
     if (const auto *v = root.find("require_signed_client")) config.require_signed_client = v->as_bool(true);
     if (const auto *v = root.find("require_platform_signature")) config.require_platform_signature = v->as_bool(false);
     if (const auto *v = root.find("require_notarization")) config.require_notarization = v->as_bool(false);
@@ -102,6 +109,7 @@ std::string helper_config_json(const HelperConfig &config)
     root.set("client_identifier", json::Value::make_string(config.client_identifier));
     root.set("client_team_id", json::Value::make_string(config.client_team_id));
     root.set("client_exe", json::Value::make_string(config.client_exe));
+    root.set("pipe_allowed_sid", json::Value::make_string(config.pipe_allowed_sid));
     root.set("require_signed_client", json::Value::make_bool(config.require_signed_client));
     root.set("require_platform_signature", json::Value::make_bool(config.require_platform_signature));
     root.set("require_notarization", json::Value::make_bool(config.require_notarization));

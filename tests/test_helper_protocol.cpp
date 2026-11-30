@@ -52,6 +52,7 @@ void test_helper_protocol()
     windows.require_notarization = true;
     windows.require_signing_identity = true;
     windows.allow_untrusted_platform_signature = true;
+    windows.pipe_allowed_sid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
     windows.keep_backups = -1;
     windows.health_timeout = std::chrono::milliseconds{12345};
     windows.max_payload_bytes = 1234567;
@@ -77,6 +78,7 @@ void test_helper_protocol()
         CHECK(actual.require_signing_identity == windows.require_signing_identity);
         CHECK(actual.allow_untrusted_platform_signature ==
               windows.allow_untrusted_platform_signature);
+        CHECK(actual.pipe_allowed_sid == windows.pipe_allowed_sid);
         CHECK(actual.keep_backups == -1);
         CHECK(actual.health_timeout == windows.health_timeout);
         CHECK(actual.max_payload_bytes == windows.max_payload_bytes);

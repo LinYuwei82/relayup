@@ -984,15 +984,15 @@ feed/
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
 UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢复矩阵仍需在发布目标环境验证。
 
-**Windows 提权安装器（UAC）**
+**Windows 特权助手（服务优先 + 命名管道）**
 
-`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，由更新器通过 UAC 一次性拉起：
+`relayup_helper.exe --service` 注册为 SCM 服务，常驻托管命名管道 `\\.\pipe\relayup-helper`：
 
 ```powershell
 # 管理员 PowerShell
 .\platform\windows\install-helper.ps1 `
-  -Helper .\build\Release\relayup_helper.exe `
-  -Boot .\build\Release\relayup_boot.exe `
+  -Helper .\build-release\relayup_helper.exe `
+  -Boot .\build-release\relayup_boot.exe `
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `
@@ -1000,14 +1000,19 @@ UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢�
   -PublicKey $env:RELAYUP_PUBLIC_KEY
 ```
 
-- 脚本校验 helper/boot 的 Authenticode 签名，复制两者到 `%ProgramFiles%\relayup\`，写入包含
-  product、安装根、相对启动路径、公钥和客户端的 `relayup-helper.json`，并注册 SYSTEM 启动时
-  `relayup_boot --recover-pending` 任务。
-- 更新器在完整可信参数之外指定 `--helper-service "C:\Program Files\relayup\relayup_helper.exe"`；
-  客户端用 `ShellExecuteEx(runas)` 触发 UAC。helper 请求只包含更新实体与 payload 引用。
-- helper 校验 `--client-pid` 镜像路径等于配置的 `client_exe`（UAC 下父进程是 AppInfo，不能依赖 PPID），
-  从受保护配置取得安装/启动策略，复核 update_id 和签名清单；完成后通过桌面用户令牌
-  `CreateProcessWithTokenW` 重启应用，避免 GUI 继承高完整性级别。
+- 安装脚本创建专用本地低权账户（默认 `relayup-helper`，不在 Administrators），授予
+  `SeServiceLogonRight`、`SeImpersonatePrivilege`、`SeAssignPrimaryTokenPrivilege`、
+  `SeIncreaseQuotaPrivilege`；只对安装根与工作根授予写权限，helper 目录只读。
+- 服务启动类型 `auto`，失败动作 5s/10s/30s 自动重启；命名管道 DACL 只允许
+  `Administrators` 与 `-ClientAccount`（默认当前用户），普通用户连接会被拒绝。
+- 服务收到请求后模拟管道客户端令牌，以该桌面用户身份完成替换并重启新版本；journal 边界与
+  Ed25519 校验仍由 helper 协议层完成。
+- 更新器侧把 `--helper-service` 设为管道名 `relayup-helper`（不再传 exe 路径）；
+  传绝对 exe 路径时保留原有 UAC 一次性模式作为兼容后备。
+- helper 自身更新：重新运行安装脚本即可，脚本会停服 → 替换二进制/配置 → 启动；
+  helper 不尝试替换自己正在运行的镜像。
+- `-Mode Task` 为无服务控制权限环境的降级方案：同一低权账户的启动计划任务，功能等同但没有
+  SCM 失败重启动作。
 - 生产必须用 Authenticode 签名（EV 或 Azure Trusted Signing 均可）；开发可用 `-AllowUnsigned`。
 - 卸载：`.\platform\windows\uninstall-helper.ps1`。
 
