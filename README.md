@@ -2,11 +2,11 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.3.3。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.3.4。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
 > Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
-> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.3 真实发布）。
+> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.4 真实发布）。
 > 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
@@ -683,48 +683,46 @@ C ABI 4 与纯 C 冒烟测试。
 发布时把 `patch_sha256`/`patch_size` 填到 `sha256`/`size`，`result_sha256`/`result_size` 照抄，
 `base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时整个增量更新失败，不会产生半成品。
 
-### 发布：本地脚本（唯一入口）
+### 发布：tag 构建 + 手动 dispatch 发布
 
-对外发布只由本机 `scripts/release-local.sh` 完成。CI 的 Release 工作流已改为仅手动触发，
-推送 `v*` tag 不会再自动构建或发布。
+CI 的 [release.yml](.github/workflows/release.yml) 明确分成两段：
 
-产物：
+- **推送 `v*` tag**：三平台构建 + `ctest` + 打包（含 SDK）并上传 Actions artifacts；**不创建 GitHub/Gitee Release**。
+- **手动 `workflow_dispatch`，输入已构建成功的 tag**：下载该 tag 构建 run 的 artifacts，不重复编译；
+  校验源码包与三平台 SDK 后创建 GitHub Release，并同步 Gitee。手动发布要求配置 `GITEE_TOKEN`，
+  缺 token 直接失败，避免只发一半。
 
-- 源码：`relayup-<tag>-source.tar.gz` 与 `SHA256SUMS-source.txt`，由本地 `git archive` 生成；
-  手动运行 CI 时，工作流还会从解包后的源码独立 configure 并构建 `relayup_core`。
+本机 `scripts/release-local.sh` 仍是可选的本机发布路径，适合离线或需要人工检查的场景；它不是 CI 的前置条件。
+本机脚本不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
+`--dry-run` 只打印将执行的远程命令与发布请求；`--resume` 按阶段标记和已有产物跳过已完成步骤。
+SSH 只走密钥（BatchMode），凭据只读 `GH_TOKEN` / `GITEE_TOKEN`。
+
+产物（CI 与本机脚本同一命名）：
+
+- 源码：`relayup-<tag>-source.tar.gz` 与 `SHA256SUMS-source.txt`，由 `git archive` 生成。
 - macOS：`relayup-<tag>-macos-<arch>.tar.gz` 与同名 `.dmg`（当前构建机为 arm64）。
-- Windows：`relayup-<tag>-windows-x64.zip`（本地构建，未做 Authenticode 签名）。
-- Linux：`relayup-<tag>-linux-x86_64.tar.gz`（本地构建，不产出 deb/AppImage）。
+- Windows：`relayup-<tag>-windows-x64.zip`（未做 Authenticode 签名时如实标注）。
+- Linux：`relayup-<tag>-linux-x86_64.tar.gz`（不产出 deb/AppImage）。
+- **SDK**：`relayup-<tag>-sdk-<platform>-<arch>.tar.gz`（Windows 为 `.zip`），包含
+  `include/relayup/`、`librelayup_core` 与 vendored 静态库、`relayup_app`/`relayup_helper`、
+  CMake package config、`VENDORED.json` 与全部授权文件。SDK 以 `ffi.h` 的 C ABI 为主要接入面，
+  可用 `relayup_abi_version()` / `relayup_build_info()` 校验 ABI 与编译器标识。
 - 三平台二进制包均含 `relayup_app`、`relayup_boot`、`relayup_demo`、`relayup_sign`、`relayup_delta`、
   `relayup_integration`、`relayup_helper`，以及 README、LICENSE、THIRD_PARTY_NOTICES 和 `SOURCE.txt`；
-  `SOURCE.txt` 记录对应 commit、源码包文件名；各平台另有独立 SHA256SUMS。
+  各平台另有独立 SHA256SUMS。
 
-用法：
+发布顺序：
 
 ```bash
-export GH_TOKEN=... GITEE_TOKEN=...   # 只从环境变量读取，不接受写进脚本
-
-# 方式 A：tag 已创建并推送到两个远端后，一次跑完构建、发布与校验
-scripts/release-local.sh --tag v0.3.3
-
-# 方式 B：先构建，再打 tag，最后续跑发布（本次 0.3.3 采用的方式）
-scripts/release-local.sh --tag v0.3.3 --build-only
-git tag -a v0.3.3 -m "relayup v0.3.3"
-git push origin v0.3.3 && git push github v0.3.3
-scripts/release-local.sh --tag v0.3.3 --resume
+git tag -a v0.3.4 -m "relayup v0.3.4"
+git push origin v0.3.4 && git push github v0.3.4
+# 等待 release.yml 的 tag 构建 + 三平台 ctest 全绿
+# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.4
 ```
-
-脚本本身不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
-`--dry-run` 只打印将执行的远程命令与发布请求，不构建、不写产物、不调用发布 API；`--resume` 按阶段标记和已有产物
-跳过已完成步骤（不校验已有产物与 commit 的绑定）。SSH 只走密钥（BatchMode），凭据只读
-`GH_TOKEN` / `GITEE_TOKEN`。流程为：预检 → Windows（`D:/build/relayup-<tag>`）与 Debian 13
-（`~/build/relayup-<tag>`）全新目录并行构建 + 本机 macOS 签名公证打包 → 回拉产物到
-`dist/<tag>/` → 统一命名与 SHA256 → 发行说明 → GitHub draft 上传校验后 publish →
-Gitee 删同名附件后上传（校验 HTTP 201）→ 两端下载比对 SHA256。
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
 缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，`scripts/preflight-release.sh`
-与手动 CI 的 macOS 打包 job 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
+与 CI 的 macOS 打包 job 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
 本机自测只能用 `scripts/package-macos.sh --unsigned`：产物名带 `-UNSIGNED`，不生成 dmg 与发布校验和，
 且禁止写入 `dist` 或上传为发行资产。
 
@@ -733,8 +731,6 @@ Gitee 删同名附件后上传（校验 HTTP 201）→ 两端下载比对 SHA256
 - 本地 Windows Authenticode 签名与 Inno 安装包未接入，发布物只有未签名 zip。
 - Linux 的 deb / AppImage 未接入，发布物只有 tar.gz。
 - macOS 只构建当前机器架构（arm64），Intel 或 universal 未支持。
-- CI 中 `publish` / `publish-gitee` job 仍保留：手动运行工作流并显式选择 tag ref 时仍会走 CI 发布；
-  计划移除或加禁用开关。手动在分支上运行只构建并上传 Actions artifacts，不发布。
 
 #### macOS：签名与公证
 
@@ -905,7 +901,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.3.3 --output dist/v0.3.3
+scripts/package-macos.sh --version v0.3.4 --output dist/v0.3.4
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，

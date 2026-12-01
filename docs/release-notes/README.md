@@ -9,14 +9,19 @@
 
 GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，否则两端内容会不一致。
 
-发布有两个入口：
+发布分两段，CI 行为固定为：
 
-1. 推 `v*` tag 自动触发 `.github/workflows/release.yml`：构建源码包 + Linux/macOS/Windows 预编译产物，
-   生成各平台校验和，创建或更新 GitHub Release 并同步 Gitee。**预编译产物属于发版必需附件**，
-   下游（例如 xiaotu 通过 `RELAYUP_REF` 取用）直接下载使用，不再自行整包编译。
-2. 本机 `scripts/release-local.sh`：需要本机签名/公证、补发或 `--dry-run` 预演时使用。两个入口都不创建
-   也不推送 tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。也可以先用
-   `--build-only` 在当前 HEAD 构建，打 tag 后再用 `--resume` 续跑发布。
+1. 推 `v*` tag 触发 `.github/workflows/release.yml` 的构建段：三平台构建 + `ctest` +
+   源码包 / 预编译产物 / SDK 打包，生成各平台校验和并上传 Actions artifacts。
+   **不创建或更新 GitHub/Gitee Release。**
+2. 手动 `workflow_dispatch` 运行同一工作流并输入已构建成功的 tag：发布 job 通过 GitHub API
+   找到该 tag 的构建 run，下载其 artifacts（不重复编译），校验源码包与三平台 SDK 后创建
+   GitHub Release，并把同一批资产同步到 Gitee。**源码包、预编译产物与 SDK 属于发版必需附件，
+   必须同批上传**；AGPL 对应源码与 SDK 分开缺失时发布失败。手动发布要求配置 `GITEE_TOKEN`。
+
+本机 `scripts/release-local.sh` 是可选的本机发布路径，用于本机签名/公证、补发或 `--dry-run` 预演。
+两个入口都不创建也不推送 tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。
+也可以先用 `--build-only` 在当前 HEAD 构建，打 tag 后再用 `--resume` 续跑发布。
 
 ## 发布门禁
 
@@ -76,7 +81,11 @@ YYYY-MM-DD
 - macOS arm64：`relayup-vX.Y.Z-macos-arm64.tar.gz`、`.dmg`
 - Windows x64：`relayup-vX.Y.Z-windows-x64.zip`
 - Linux x86_64：`relayup-vX.Y.Z-linux-x86_64.tar.gz`
+- SDK：`relayup-vX.Y.Z-sdk-macos-arm64.tar.gz`、`...-sdk-linux-x86_64.tar.gz`、`...-sdk-windows-x64.zip`
 - 源码：`relayup-vX.Y.Z-source.tar.gz`
 
 校验：随发布附 `SHA256SUMS-*.txt`。
+
+SDK 包含 `include/relayup/`、静态库、`relayup_app`/`relayup_helper`、CMake package config、
+`VENDORED.json` 与授权文件；以 `ffi.h` 的 C ABI 为主要接入面。源码包与 SDK 必须在同一发布批次上传。
 ```

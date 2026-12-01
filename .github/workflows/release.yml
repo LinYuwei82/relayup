@@ -1,12 +1,18 @@
 name: Release
 
 on:
-  # 推 v* 标签即发布：源码包 + 三平台预编译产物一并挂到 Release（xiaotu 的 RELAYUP_REF 可直接取用）。
-  # 仍保留手动入口，用于补发或重跑。
+  # 推 v* 标签只做构建 + 三平台测试 + 上传 Actions artifacts，不创建任何 Release。
+  # 对外发布必须手动 workflow_dispatch 并输入已构建成功的 tag；发布 job 下载该 tag
+  # 构建 run 的 artifacts，不重复编译。
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '已由 tag 构建成功的版本 tag（例如 v0.3.4）'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +20,7 @@ permissions:
 jobs:
   source:
     name: corresponding source
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +62,7 @@ jobs:
 
   package-macos:
     name: package (macos)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: [source]
     runs-on: macos-latest
     env:
@@ -92,6 +100,9 @@ jobs:
 
       - name: Build
         run: cmake --build build-release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build-release --output-on-failure
 
       - name: Import signing certificate (optional)
         if: env.HAS_SIGNING_CERT == 'true'
@@ -154,6 +165,11 @@ jobs:
             -ov -format UDZO \
             "dist/relayup-${VERSION}-macos-${ARCH}.dmg"
 
+      - name: Package SDK
+        run: |
+          scripts/package-sdk.sh --no-build --build-dir build-release \
+            --output dist --version "$VERSION" --platform macos --arch "$ARCH"
+
       - name: Sign disk image (optional)
         if: env.HAS_SIGNING_CERT == 'true'
         env:
@@ -189,6 +205,7 @@ jobs:
 
   package-windows:
     name: package (windows)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: [source]
     # EV 硬件令牌需要自托管 runner：把仓库变量 WINDOWS_RUNNER 设为该 runner 的自定义标签。
     runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
@@ -219,6 +236,9 @@ jobs:
 
       - name: Build
         run: cmake --build build-release --config Release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build-release -C Release --output-on-failure
 
       - name: Sign with Azure Artifact Signing (optional)
         if: env.HAS_AZURE_SIGNING == 'true'
@@ -325,9 +345,18 @@ jobs:
           "@ | Set-Content -Encoding ascii (Join-Path $stage "SOURCE.txt")
           Compress-Archive -Path (Join-Path $stage "*") `
             -DestinationPath "dist\relayup-$env:VERSION-windows-x64.zip" -Force
-          Get-FileHash "dist\relayup-$env:VERSION-windows-x64.zip" -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content -Encoding ascii "dist\SHA256SUMS-windows.txt"
+
+      - name: Package SDK
+        shell: pwsh
+        run: scripts/package-sdk.ps1 -NoBuild -BuildDir build-release -Output dist -Version $env:VERSION -Arch x64
+
+      - name: Write checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem "dist\*.zip" | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii "dist\SHA256SUMS-windows.txt"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -337,6 +366,7 @@ jobs:
 
   package-linux:
     name: package (linux)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: [source]
     runs-on: ubuntu-latest
     steps:
@@ -364,6 +394,9 @@ jobs:
 
       - name: Build
         run: cmake --build build-release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build-release --output-on-failure
 
       - name: Package
         run: |
@@ -395,7 +428,14 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf \
             "dist/relayup-${VERSION}-linux-${ARCH}.tar.gz" \
             "relayup-${VERSION}-linux-${ARCH}"
-          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS-linux.txt)
+
+      - name: Package SDK
+        run: |
+          scripts/package-sdk.sh --no-build --build-dir build-release \
+            --output dist --version "$VERSION" --platform linux --arch "$ARCH"
+
+      - name: Write checksums
+        run: (cd dist && sha256sum ./*.tar.gz > SHA256SUMS-linux.txt)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -404,57 +444,114 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: publish (tag only)
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [source, package-macos, package-windows, package-linux]
+    name: publish (manual)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          path: dist
-          merge-multiple: true
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Download artifacts from tag build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(git rev-list -n 1 "$TAG")"
+          run_id="$(gh api --paginate "repos/${GH_REPO}/actions/runs?event=push&per_page=100" \
+            --jq ".workflow_runs[] | select(.head_branch == \"$TAG\" and .head_sha == \"$tag_sha\" and .conclusion == \"success\") | .id" \
+            | head -1)"
+          if [ -z "$run_id" ]; then
+            echo "::error::找不到 ${TAG} 的成功构建 run；请先推送 tag 并等待 release build 通过"
+            exit 1
+          fi
+          echo "BUILD_RUN_ID=${run_id}" >> "$GITHUB_ENV"
+          mkdir -p dist
+          for artifact in relayup-source relayup-macos relayup-windows relayup-linux; do
+            gh run download "$run_id" --name "$artifact" --dir dist
+          done
+          ls -lh dist
+
+      - name: Verify release assets
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test -f "dist/relayup-${TAG}-source.tar.gz"
+          compgen -G "dist/relayup-${TAG}-sdk-macos-*.tar.gz" >/dev/null
+          compgen -G "dist/relayup-${TAG}-sdk-linux-*.tar.gz" >/dev/null
+          compgen -G "dist/relayup-${TAG}-sdk-windows-*.zip" >/dev/null
+          compgen -G "dist/SHA256SUMS-*" >/dev/null
+
+          for archive in dist/relayup-${TAG}-sdk-*.tar.gz; do
+            tar -tzf "$archive" | grep -q '/include/relayup/ffi.h$'
+            tar -tzf "$archive" | grep -q '/share/relayup/VENDORED.json$'
+            tar -tzf "$archive" | grep -q '/lib/cmake/relayup/relayupConfig.cmake$'
+            tar -tzf "$archive" | grep -q '/bin/relayup_helper$'
+          done
+          for archive in dist/relayup-${TAG}-sdk-windows-*.zip; do
+            unzip -l "$archive" | grep -q 'include/relayup/ffi.h'
+            unzip -l "$archive" | grep -q 'share/relayup/VENDORED.json'
+            unzip -l "$archive" | grep -q 'lib/cmake/relayup/relayupConfig.cmake'
+            unzip -l "$archive" | grep -q 'bin/relayup_helper.exe'
+          done
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          set -euo pipefail
+          notes="docs/release-notes/${TAG}.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          elif [ -f "$notes" ]; then
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file "$notes" --verify-tag
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag
           fi
 
   publish-gitee:
     name: publish (gitee)
-    # Gitee 令牌无法在 job 级 if 中读取，改为在步骤里判断。
-    # 仓库变量 GITEE_REPO 可覆盖默认的 Gitee 仓库（owner/name）。
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'workflow_dispatch'
     needs: [publish]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       HAS_GITEE_TOKEN: ${{ secrets.GITEE_TOKEN != '' }}
 
     steps:
-      - name: Note missing token
+      - name: Require Gitee token
         if: env.HAS_GITEE_TOKEN != 'true'
-        run: echo "未配置 GITEE_TOKEN，跳过 Gitee 发行版同步。"
+        run: |
+          echo "::error::手动发布要求配置 GITEE_TOKEN，否则源码包和 SDK 无法同批发布到 Gitee"
+          exit 1
 
-      - uses: actions/download-artifact@v4
-        if: env.HAS_GITEE_TOKEN == 'true'
-        with:
-          path: dist
-          merge-multiple: true
+      - name: Download published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --dir dist --clobber
+          ls -lh dist
 
       - name: Sync Gitee release
-        if: env.HAS_GITEE_TOKEN == 'true'
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITEE_REPO: ${{ vars.GITEE_REPO || 'lin-yuwei168/relayup' }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -468,7 +565,7 @@ jobs:
             --data-urlencode "access_token=${GITEE_TOKEN}" \
             --data-urlencode "tag_name=${TAG}" \
             --data-urlencode "name=${TAG}" \
-            --data-urlencode "target_commitish=${GITHUB_SHA}" \
+            --data-urlencode "target_commitish=${TAG}" \
             --data-urlencode "prerelease=false" \
             --data-urlencode "body=${body}")
           rid=$(printf '%s' "$created" | python3 -c 'import sys,json;print(json.loads(sys.stdin.read(),strict=False).get("id",""))')
