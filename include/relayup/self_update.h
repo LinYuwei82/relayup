@@ -16,7 +16,7 @@ namespace relayup {
 
 struct UpdaterRelease {
     std::string version;
-    int build = 0;
+    std::int64_t build = 0;
     Artifact artifact;
     std::string manifest_signature;
     // 清单声明的签名密钥 id（可选）。
@@ -38,7 +38,7 @@ public:
                 std::shared_ptr<const SignatureVerifier> verifier);
 
     Result<std::optional<UpdaterRelease>> check(const std::filesystem::path &manifest_path,
-                                                int current_build,
+                                                std::int64_t current_build,
                                                 std::stop_token token = {});
 
     Result<std::filesystem::path> stage(const UpdaterRelease &release,

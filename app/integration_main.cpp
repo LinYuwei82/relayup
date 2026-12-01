@@ -105,7 +105,7 @@ enum class EventKind {
 struct UpdateEvent {
     EventKind kind = EventKind::Checking;
     std::string version;
-    int build = 0;
+    std::int64_t build = 0;
     std::string channel;
     std::string release_notes;
     std::string release_notes_url;

@@ -353,7 +353,7 @@ void relayup_manager_cancel(relayup_manager *manager)
 }
 
 std::int32_t relayup_manager_check(relayup_manager *manager, const char *current_version,
-                                   std::int32_t current_build, relayup_check_result *out,
+                                   std::int64_t current_build, relayup_check_result *out,
                                    relayup_error *error)
 {
     if (error)
@@ -451,7 +451,7 @@ std::int32_t relayup_manager_download_and_stage(relayup_manager *manager,
     }
 }
 
-std::int32_t relayup_manager_skip(relayup_manager *manager, std::int32_t build,
+std::int32_t relayup_manager_skip(relayup_manager *manager, std::int64_t build,
                                   const char *version, relayup_error *error)
 {
     if (error)
@@ -558,7 +558,7 @@ const char *relayup_build_info(void)
     return info.c_str();
 }
 
-std::int32_t relayup_report_update_ready(std::int32_t build, relayup_error *error)
+std::int32_t relayup_report_update_ready(std::int64_t build, relayup_error *error)
 {
     if (error)
         *error = {};
@@ -574,7 +574,7 @@ std::int32_t relayup_report_update_ready(std::int32_t build, relayup_error *erro
     }
 }
 
-std::int32_t relayup_report_update_failure(std::int32_t build, const char *reason,
+std::int32_t relayup_report_update_failure(std::int64_t build, const char *reason,
                                            relayup_error *error)
 {
     if (error)

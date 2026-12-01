@@ -71,7 +71,7 @@ std::uint64_t tree_size_bytes(const std::filesystem::path &root)
     return total;
 }
 
-const DeltaInfo *select_delta(const Artifact &artifact, int current_build)
+const DeltaInfo *select_delta(const Artifact &artifact, std::int64_t current_build)
 {
     for (const auto &delta : artifact.deltas) {
         if (delta.base_build == current_build)
@@ -81,7 +81,7 @@ const DeltaInfo *select_delta(const Artifact &artifact, int current_build)
 }
 
 // 增量：只有当前 build 命中某个基线、且旧安装目录存在时才可用。
-const DeltaInfo *select_delta_for_install(const Artifact &artifact, int current_build,
+const DeltaInfo *select_delta_for_install(const Artifact &artifact, std::int64_t current_build,
                                           const std::filesystem::path &install_root)
 {
     std::error_code ec;

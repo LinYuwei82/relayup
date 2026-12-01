@@ -35,7 +35,7 @@ struct UpdateFlowResult {
 // 完整的最小流程：check -> 询问用户 -> 跳过/稍后/下载并准备。
 // 检查、跳过或下载失败时返回错误，manager 的状态保持真实值。
 Result<UpdateFlowResult> run_update_flow(UpdateManager &manager, std::string_view current_version,
-                                         int current_build, const UpdatePrompt &prompt,
+                                         std::int64_t current_build, const UpdatePrompt &prompt,
                                          std::stop_token token = {},
                                          const ProgressCallback &progress = {});
 

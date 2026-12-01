@@ -44,7 +44,7 @@ struct DeltaFile {
 // 文件级增量：以 base_build 对应的安装目录为基础，替换/新增 files 并删除 deletes，
 // 结果目录树哈希必须等于 Artifact::sha256。base_build 不匹配时回退全量 Artifact。
 struct DeltaInfo {
-    int base_build = 0;
+    std::int64_t base_build = 0;
     std::vector<DeltaFile> files;
     std::vector<std::string> deletes;
 };
@@ -70,13 +70,13 @@ struct Artifact {
 
 struct UpdaterInfo {
     std::string version;
-    int build = 0;
+    std::int64_t build = 0;
     Artifact artifact;
 };
 
 struct UpdateInfo {
     std::string version;
-    int build = 0;
+    std::int64_t build = 0;
     // 更新说明：纯文本/HTML 片段，以及可选的详情页链接。
     std::string release_notes;
     std::string release_notes_url;

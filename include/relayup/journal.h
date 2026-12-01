@@ -20,9 +20,9 @@ struct Journal {
     std::string update_id;
 
     std::string from_version;
-    int from_build = 0;
+    std::int64_t from_build = 0;
     std::string to_version;
-    int to_build = 0;
+    std::int64_t to_build = 0;
 
     std::string artifact_sha256;
     std::uint64_t artifact_size = 0;

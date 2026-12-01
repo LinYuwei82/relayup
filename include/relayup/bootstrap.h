@@ -28,7 +28,7 @@ struct BootstrapOptions {
     std::optional<std::uint64_t> wait_pid;
     std::filesystem::path updater_manifest;
     std::string updater_version;
-    int updater_build = 0;
+    std::int64_t updater_build = 0;
 
     std::chrono::milliseconds wait_timeout{60000};
     std::chrono::milliseconds apply_timeout{300000};

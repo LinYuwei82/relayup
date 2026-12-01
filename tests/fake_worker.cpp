@@ -55,8 +55,9 @@ int main(int argc, char **argv)
 
     // 回滚后重启旧版本时健康环境被清空，旧应用无需报告。
     if (!relayup::health_handoff_active()) return 0;
-    const int build = std::atoi(env("RELAYUP_FAKE_BUILD").empty() ? "2"
-                                                                  : env("RELAYUP_FAKE_BUILD").c_str());
+    const std::string build_text = env("RELAYUP_FAKE_BUILD");
+    const std::int64_t build =
+        build_text.empty() ? 2 : std::strtoll(build_text.c_str(), nullptr, 10);
     if (mode == "early-exit" || mode == "eof") return 0;
     if (mode == "hang") {
         std::this_thread::sleep_for(std::chrono::seconds{60});
@@ -65,7 +66,7 @@ int main(int argc, char **argv)
     if (mode == "wrong-nonce") set_env("RELAYUP_HEALTH_NONCE", "wrong-nonce");
     if (mode == "failure")
         return relayup::report_update_failure(build, "fake failure").ok() ? 0 : 11;
-    const int reported = mode == "wrong-build" ? build + 1 : build;
+    const std::int64_t reported = mode == "wrong-build" ? build + 1 : build;
     auto ready = relayup::report_update_ready(reported, std::chrono::seconds{10});
     if (!ready) return 10;
     if (mode == "ready-hang")

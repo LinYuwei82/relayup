@@ -215,8 +215,8 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.platform_signature_status = string_member(root, "platform_signature_status");
     journal.platform_signature_code = string_member(root, "platform_signature_code");
     journal.platform_signature_reason = string_member(root, "platform_signature_reason");
-    if (const auto *v = root.find("from_build")) journal.from_build = static_cast<int>(v->as_u64(0));
-    if (const auto *v = root.find("to_build")) journal.to_build = static_cast<int>(v->as_u64(0));
+    if (const auto *v = root.find("from_build")) journal.from_build = static_cast<std::int64_t>(v->as_u64(0));
+    if (const auto *v = root.find("to_build")) journal.to_build = static_cast<std::int64_t>(v->as_u64(0));
     if (const auto *v = root.find("artifact_size")) journal.artifact_size = v->as_u64(0);
     if (const auto *v = root.find("archive_size")) journal.archive_size = v->as_u64(0);
     if (const auto *v = root.find("archive_expanded_size"))

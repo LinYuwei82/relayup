@@ -197,7 +197,7 @@ Result<PSECURITY_DESCRIPTOR> pipe_security_descriptor(HANDLE child_token)
     return descriptor;
 }
 
-Result<void> report(std::string_view action, int build, std::string_view reason,
+Result<void> report(std::string_view action, std::int64_t build, std::string_view reason,
                     std::chrono::milliseconds timeout)
 {
     if (!health_handoff_active())
@@ -267,12 +267,12 @@ std::string health_endpoint_for(std::string_view update_id, std::string_view non
     return "\\\\.\\pipe\\relayup-" + sha256_hex(identity);
 }
 
-Result<void> report_update_ready(int build, std::chrono::milliseconds timeout)
+Result<void> report_update_ready(std::int64_t build, std::chrono::milliseconds timeout)
 {
     return report("ready", build, {}, timeout);
 }
 
-Result<void> report_update_failure(int build, std::string_view reason,
+Result<void> report_update_failure(std::int64_t build, std::string_view reason,
                                    std::chrono::milliseconds timeout)
 {
     return report("failure", build, reason, timeout);

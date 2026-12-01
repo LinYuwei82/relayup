@@ -17,7 +17,7 @@ bool health_handoff_active()
 namespace detail {
 
 std::string health_message(std::string_view action, std::string_view update_id,
-                           std::string_view nonce, int build, std::uint64_t pid,
+                           std::string_view nonce, std::int64_t build, std::uint64_t pid,
                            std::string_view reason = {})
 {
     json::Value root = json::Value::make_object();

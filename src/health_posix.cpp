@@ -143,7 +143,7 @@ Result<std::uint64_t> peer_pid(int fd)
 #endif
 }
 
-Result<void> report(std::string_view action, int build, std::string_view reason,
+Result<void> report(std::string_view action, std::int64_t build, std::string_view reason,
                     std::chrono::milliseconds timeout)
 {
     if (!health_handoff_active())
@@ -220,12 +220,12 @@ std::string health_endpoint_for(std::string_view update_id, std::string_view non
         .string();
 }
 
-Result<void> report_update_ready(int build, std::chrono::milliseconds timeout)
+Result<void> report_update_ready(std::int64_t build, std::chrono::milliseconds timeout)
 {
     return report("ready", build, {}, timeout);
 }
 
-Result<void> report_update_failure(int build, std::string_view reason,
+Result<void> report_update_failure(std::int64_t build, std::string_view reason,
                                    std::chrono::milliseconds timeout)
 {
     return report("failure", build, reason, timeout);
@@ -359,7 +359,7 @@ Result<HealthReport> wait_for_health_report(const HealthWaitOptions &options,
     if (!protocol || protocol->as_u64(0) != kHealthProtocolVersion || !update ||
         update->as_string() != options.update_id || !nonce ||
         nonce->as_string() != options.nonce || !build ||
-        static_cast<int>(build->as_u64(0)) != options.build || !pid ||
+        static_cast<std::int64_t>(build->as_u64(0)) != options.build || !pid ||
         pid->as_u64(0) != identity.value())
         return reject(make_error(ErrorCode::SignatureInvalid, "健康消息绑定校验失败", "health"));
     if (!action || (action->as_string() != "ready" && action->as_string() != "failure"))

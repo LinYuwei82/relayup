@@ -540,7 +540,7 @@ struct TestJournalBinding {
 };
 
 inline TestJournalBinding make_test_journal(std::string product, const std::string &artifact_hash,
-                                            int build = 2)
+                                            std::int64_t build = 2)
 {
     TestJournalBinding binding;
     auto key = relayup::generate_ed25519_keypair();

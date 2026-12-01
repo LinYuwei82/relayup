@@ -186,7 +186,7 @@ std::filesystem::path InstallerUi::assets_directory(const std::filesystem::path 
 }
 
 InstallerFlow::InstallerFlow(UpdateManager &manager, std::string_view current_version,
-                             int current_build, InstallerUi &ui)
+                             std::int64_t current_build, InstallerUi &ui)
     : manager_(manager),
       current_version_(current_version),
       current_build_(current_build),

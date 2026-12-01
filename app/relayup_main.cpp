@@ -35,7 +35,7 @@ struct Args {
     std::chrono::milliseconds helper_timeout{120000};
     std::chrono::milliseconds health_timeout{30000};
     std::string current_updater_version;
-    int current_updater_build = 0;
+    std::int64_t current_updater_build = 0;
     int keep_backups = 1;
     std::uint64_t max_payload_bytes = 8ULL * 1024 * 1024 * 1024;
     std::uint64_t max_payload_files = 100000;
@@ -88,7 +88,7 @@ Args parse_args(int argc, char **argv, bool &ok)
         else if (flag == "--max-payload-bytes") { if (!next(value)) return args; args.max_payload_bytes = std::stoull(value); }
         else if (flag == "--max-payload-files") { if (!next(value)) return args; args.max_payload_files = std::stoull(value); }
         else if (flag == "--current-updater-version") { if (!next(args.current_updater_version)) return args; }
-        else if (flag == "--current-updater-build") { if (!next(value)) return args; args.current_updater_build = std::stoi(value); }
+        else if (flag == "--current-updater-build") { if (!next(value)) return args; args.current_updater_build = std::stoll(value); }
         else if (flag == "--wait-pid") { if (!next(value)) return args; args.wait_pid = std::stoull(value); }
         else if (flag == "--no-self-update") args.no_self_update = true;
         else if (flag == "--require-platform-signature") args.require_platform_signature = true;

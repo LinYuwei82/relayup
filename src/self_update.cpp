@@ -50,7 +50,7 @@ SelfUpdater::SelfUpdater(std::filesystem::path work_root,
 }
 
 Result<std::optional<UpdaterRelease>> SelfUpdater::check(
-    const std::filesystem::path &manifest_path, int current_build, std::stop_token token)
+    const std::filesystem::path &manifest_path, std::int64_t current_build, std::stop_token token)
 {
     if (token.stop_requested())
         return make_error(ErrorCode::Cancelled, "已取消", "self-update-check");
@@ -73,7 +73,7 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
 
     UpdaterRelease release;
     release.version = root.find("version") ? root.find("version")->as_string() : "";
-    release.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
+    release.build = root.find("build") ? static_cast<std::int64_t>(root.find("build")->as_u64(0)) : 0;
     release.manifest_signature =
         root.find("signature") ? root.find("signature")->as_string() : "";
     release.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";

@@ -38,7 +38,7 @@ Args parse_args(int argc, char **argv)
         else if (flag == "--public-key") { if (!next(value)) break; options.manifest_public_keys.push_back(value); }
         else if (flag == "--updater-manifest") { if (!next(value)) break; options.updater_manifest = value; }
         else if (flag == "--current-updater-version") { if (!next(options.updater_version)) break; }
-        else if (flag == "--current-updater-build") { if (!next(value)) break; options.updater_build = std::stoi(value); }
+        else if (flag == "--current-updater-build") { if (!next(value)) break; options.updater_build = std::stoll(value); }
         else if (flag == "--wait-pid") { if (!next(value)) break; options.wait_pid = std::stoull(value); }
         else if (flag == "--apply-timeout-ms") { if (!next(value)) break; options.apply_timeout = std::chrono::milliseconds{std::stoll(value)}; }
         else if (flag == "--health-timeout-ms") { if (!next(value)) break; options.health_timeout = std::chrono::milliseconds{std::stoll(value)}; }

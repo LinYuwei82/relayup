@@ -36,9 +36,9 @@ const char *to_string(InstallerPage page);
 struct InstallerViewModel {
     InstallerPage page = InstallerPage::Checking;
     std::string current_version;
-    int current_build = 0;
+    std::int64_t current_build = 0;
     std::string version;
-    int build = 0;
+    std::int64_t build = 0;
     std::string channel;
     std::string release_notes;
     std::string release_notes_url;
@@ -112,7 +112,7 @@ private:
 // 所有 manager 调用都发生在调用 start()/dispatch() 的线程；页面渲染通过 InstallerUi 同步发出。
 class InstallerFlow {
 public:
-    InstallerFlow(UpdateManager &manager, std::string_view current_version, int current_build,
+    InstallerFlow(UpdateManager &manager, std::string_view current_version, std::int64_t current_build,
                   InstallerUi &ui);
 
     // 检查更新并进入 Checking → UpToDate / Available / Failed。
@@ -131,7 +131,7 @@ private:
 
     UpdateManager &manager_;
     std::string current_version_;
-    int current_build_ = 0;
+    std::int64_t current_build_ = 0;
     InstallerUi &ui_;
     InstallerViewModel view_;
     CheckResult check_;

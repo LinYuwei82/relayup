@@ -28,7 +28,7 @@ namespace detail {
 
 // 同一设备访问同一版本必须落进同一桶；用 sha256(device|version|build) 取前 8 位 hex。
 // 放在 detail 并对外声明，测试才能拿 relayup-rs 的共享向量逐条比对。
-int rollout_bucket(std::string_view device_id, std::string_view version, int build)
+int rollout_bucket(std::string_view device_id, std::string_view version, std::int64_t build)
 {
     const std::string key =
         std::string(device_id) + "|" + std::string(version) + "|" + std::to_string(build);
@@ -171,7 +171,7 @@ Result<VerifiedManifest> fetch_verified_manifest(UpdateProvider &provider,
 // 防降级：已见最高 build 取“本地状态”和“当前版本”的较大值。
 // 只拒绝“比当前新、但比已见最高旧”的重放；低于等于当前版本仍按 UpToDate 处理。
 Result<detail::DowngradeState> record_seen_build(const std::filesystem::path &state_path,
-                                                 int current_build,
+                                                 std::int64_t current_build,
                                                  std::string_view current_version,
                                                  const UpdateInfo &info)
 {
@@ -179,7 +179,7 @@ Result<detail::DowngradeState> record_seen_build(const std::filesystem::path &st
     if (!state)
         return state.error();
 
-    const int highest_seen = std::max(state.value().highest_build, current_build);
+    const std::int64_t highest_seen = std::max(state.value().highest_build, current_build);
     if (info.build > current_build && info.build < highest_seen) {
         return make_error(ErrorCode::DowngradeRejected,
                           "拒绝降级：清单 build " + std::to_string(info.build) +
@@ -258,8 +258,8 @@ void apply_platform_gate(CheckResult &result)
 
 } // namespace
 
-bool is_newer_version(std::string_view candidate_version, int candidate_build,
-                      std::string_view current_version, int current_build)
+bool is_newer_version(std::string_view candidate_version, std::int64_t candidate_build,
+                      std::string_view current_version, std::int64_t current_build)
 {
     const int compared = compare_versions(candidate_version, current_version);
     if (compared != 0)
@@ -347,7 +347,7 @@ void UpdateManager::shutdown() noexcept
 }
 
 // 多基线：按当前 build 精确选择增量；清单解析阶段已保证 base_build 不重复。
-Result<CheckResult> UpdateManager::check(std::string_view current_version, int current_build,
+Result<CheckResult> UpdateManager::check(std::string_view current_version, std::int64_t current_build,
                                          std::stop_token token){
     auto begun = begin(UpdateState::Checking,
                        {UpdateState::Idle, UpdateState::UpToDate, UpdateState::Available,
@@ -406,7 +406,7 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, int c
     return result;
 }
 
-Result<void> UpdateManager::skip(int build, std::string_view version)
+Result<void> UpdateManager::skip(std::int64_t build, std::string_view version)
 {
     auto begun = begin(UpdateState::UpToDate,
                        {UpdateState::Idle, UpdateState::UpToDate, UpdateState::Available,

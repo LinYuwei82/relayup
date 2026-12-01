@@ -45,18 +45,18 @@ Result<DowngradeState> read_downgrade_state(const std::filesystem::path &path)
 
     DowngradeState state;
     state.highest_build =
-        root.find("highest_build") ? static_cast<int>(root.find("highest_build")->as_u64(0)) : 0;
+        root.find("highest_build") ? static_cast<std::int64_t>(root.find("highest_build")->as_u64(0)) : 0;
     state.highest_version =
         root.find("highest_version") ? root.find("highest_version")->as_string() : "";
     state.skipped_build =
-        root.find("skipped_build") ? static_cast<int>(root.find("skipped_build")->as_u64(0)) : 0;
+        root.find("skipped_build") ? static_cast<std::int64_t>(root.find("skipped_build")->as_u64(0)) : 0;
     state.skipped_version =
         root.find("skipped_version") ? root.find("skipped_version")->as_string() : "";
     return state;
 }
 
-Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
-                                   std::string_view version, int skipped_build,
+Result<void> write_downgrade_state(const std::filesystem::path &path, std::int64_t build,
+                                   std::string_view version, std::int64_t skipped_build,
                                    std::string_view skipped_version)
 {
     std::error_code ec;
@@ -127,7 +127,7 @@ Result<AppliedBuildState> read_applied_build_state(const std::filesystem::path &
     state.product =
         root.find("product") ? root.find("product")->as_string() : "";
     state.build =
-        root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
+        root.find("build") ? static_cast<std::int64_t>(root.find("build")->as_u64(0)) : 0;
     state.version =
         root.find("version") ? root.find("version")->as_string() : "";
     state.update_id =

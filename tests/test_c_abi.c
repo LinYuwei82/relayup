@@ -13,7 +13,7 @@
 #error "RELAYUP_EXPECTED_VERSION 未定义"
 #endif
 
-_Static_assert(RELAYUP_ABI_VERSION == 4, "relayup C ABI 版本变化时需同步更新此测试");
+_Static_assert(RELAYUP_ABI_VERSION == 5, "relayup C ABI 版本变化时需同步更新此测试");
 
 /* C ABI 传入的是 UTF-8 路径；Windows 的 fopen 按 ANSI 解释，这里改用宽字符打开。 */
 #ifdef _WIN32

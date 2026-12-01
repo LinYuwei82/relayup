@@ -19,16 +19,16 @@ std::string health_endpoint_for(std::string_view update_id, std::string_view non
 
 // 新进程在 UI/主循环真正可用后调用。函数收到 supervisor 的匹配 ack 才返回成功；
 // 失败时宿主必须在提供服务前退出。
-Result<void> report_update_ready(int build,
+Result<void> report_update_ready(std::int64_t build,
                                  std::chrono::milliseconds timeout = std::chrono::seconds{5});
-Result<void> report_update_failure(int build, std::string_view reason,
+Result<void> report_update_failure(std::int64_t build, std::string_view reason,
                                    std::chrono::milliseconds timeout = std::chrono::seconds{5});
 
 namespace detail {
 struct HealthWaitOptions {
     std::string update_id;
     std::string nonce;
-    int build = 0;
+    std::int64_t build = 0;
     std::uint64_t child_pid = 0;
     std::string child_start_id;
     std::optional<std::uint32_t> child_uid;

@@ -38,7 +38,7 @@ UpdatePromptChoice console_update_prompt(const CheckResult &result)
 }
 
 Result<UpdateFlowResult> run_update_flow(UpdateManager &manager, std::string_view current_version,
-                                         int current_build, const UpdatePrompt &prompt,
+                                         std::int64_t current_build, const UpdatePrompt &prompt,
                                          std::stop_token token, const ProgressCallback &progress)
 {
     auto checked = manager.check(current_version, current_build, token);

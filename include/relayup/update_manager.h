@@ -62,7 +62,7 @@ struct UpdateOptions {
     // 可选：更新器自更新清单。主程序只负责传路径，是否更新由更新器决定。
     std::filesystem::path updater_manifest;
     std::string updater_version;
-    int updater_build = 0;
+    std::int64_t updater_build = 0;
 };
 
 // 是否配置了用于 journal 绑定的可信公钥（单 key 或多 key）。
@@ -108,15 +108,15 @@ enum class UpdateState {
 
 const char *to_string(UpdateState state);
 
-bool is_newer_version(std::string_view candidate_version, int candidate_build,
-                      std::string_view current_version, int current_build);
+bool is_newer_version(std::string_view candidate_version, std::int64_t candidate_build,
+                      std::string_view current_version, std::int64_t current_build);
 
 namespace detail {
 
 // 灰度分桶纯函数：sha256("<device_id>|<version>|<build>") 前 8 位 hex 解析成 u32 再 % 100。
 // 生产路径只经由 check() 的灰度门槛调用；单独导出是为了让测试读取 relayup-rs 维护的
 // 共享向量逐条比对，锁死两端分桶算法一致。不承诺 ABI 稳定。
-int rollout_bucket(std::string_view device_id, std::string_view version, int build);
+int rollout_bucket(std::string_view device_id, std::string_view version, std::int64_t build);
 
 } // namespace detail
 
@@ -131,12 +131,12 @@ public:
 
     UpdateState state() const;
 
-    Result<CheckResult> check(std::string_view current_version, int current_build,
+    Result<CheckResult> check(std::string_view current_version, std::int64_t current_build,
                               std::stop_token token = {});
 
     // 跳过指定 build：跨进程持久化，之后 check() 遇到同一 build 返回 UpToDate；
     // 更高 build 仍然可见。防降级基线不受影响。
-    Result<void> skip(int build, std::string_view version = {});
+    Result<void> skip(std::int64_t build, std::string_view version = {});
 
     Result<StagedUpdate> download_and_stage(const UpdateInfo &info,
                                             std::stop_token token = {},
@@ -166,13 +166,13 @@ private:
     mutable std::mutex state_mutex_;
     UpdateState state_ = UpdateState::Idle;
     // check() 传入的当前 build，增量更新用它判断 base_build 是否匹配。
-    int current_build_ = 0;
+    std::int64_t current_build_ = 0;
     // 最近一次验签通过的清单，用于写 journal 签名绑定。
     std::string manifest_raw_;
     std::string manifest_signature_;
     std::string manifest_key_id_;
     std::string checked_version_;
-    int checked_build_ = 0;
+    std::int64_t checked_build_ = 0;
     bool have_manifest_binding_ = false;
 };
 

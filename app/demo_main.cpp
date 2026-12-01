@@ -22,8 +22,8 @@ struct Args {
     std::string relaunch = "MyApp";
     std::string updater_version;
     std::string public_key;
-    int current_build = 1;
-    int updater_build = 0;
+    std::int64_t current_build = 1;
+    std::int64_t updater_build = 0;
     bool apply = false;
 };
 
@@ -73,7 +73,7 @@ bool parse(int argc, char **argv, Args &args)
         } else if (flag == "--current-build") {
             if (!next(value))
                 return false;
-            args.current_build = std::stoi(value);
+            args.current_build = std::stoll(value);
         } else if (flag == "--relaunch") {
             if (!next(args.relaunch))
                 return false;
@@ -83,7 +83,7 @@ bool parse(int argc, char **argv, Args &args)
         } else if (flag == "--updater-build") {
             if (!next(value))
                 return false;
-            args.updater_build = std::stoi(value);
+            args.updater_build = std::stoll(value);
         } else if (flag == "--public-key") {
             if (!next(args.public_key))
                 return false;

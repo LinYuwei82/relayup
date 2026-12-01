@@ -94,6 +94,27 @@ void test_journal()
         CHECK(parsed.value().platform_signature_reason == journal.platform_signature_reason);
     }
     CHECK(!relayup::parse_journal(R"({"schema":1,"install_root":"/tmp/x"})").ok());
+
+    // 64 位 build：日期式大数（yyyymmddHHMM）不得被截断成 int32。
+    constexpr std::int64_t kLargeBuild = 202612011501LL;
+    auto large_binding = make_test_journal("demo", std::string(64, 'a'), kLargeBuild);
+    auto large_journal = large_binding.journal;
+    large_journal.from_version = "1.0.33";
+    large_journal.from_build = kLargeBuild - 1;
+    auto large_parsed = relayup::parse_journal(relayup::serialize_journal(large_journal));
+    CHECK(large_parsed.ok());
+    if (large_parsed.ok()) {
+        CHECK(large_parsed.value().to_build == kLargeBuild);
+        CHECK(large_parsed.value().from_build == kLargeBuild - 1);
+    }
+
+    auto large_manifest = relayup::parse_manifest(
+        std::string(R"({"version":"2.0.0","build":)") + std::to_string(kLargeBuild) +
+        R"(,"signature":"bound","artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})");
+    CHECK(large_manifest.ok());
+    if (large_manifest.ok())
+        CHECK(large_manifest.value().info.build == kLargeBuild);
     auto with_path = relayup::json::parse(relayup::serialize_journal(journal));
     with_path.value().set("install_root", relayup::json::Value::make_string("/tmp/evil"));
     CHECK(!relayup::parse_journal(relayup::json::dump(with_path.value())).ok());

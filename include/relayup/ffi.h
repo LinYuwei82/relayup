@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define RELAYUP_ABI_VERSION 4
+#define RELAYUP_ABI_VERSION 5
 
 // 与 C++ ErrorCode 的值保持一致；新增值只能追加。
 typedef enum relayup_error_code {
@@ -116,7 +116,7 @@ typedef struct relayup_options {
 
     const char *updater_manifest; // 可空
     const char *updater_version;  // 可空
-    int32_t updater_build;
+    int64_t updater_build;
 
     const char *channel;          // 可空
     const char *device_id;        // 可空，库会持久化到 work_root/device-id
@@ -126,7 +126,7 @@ typedef struct relayup_options {
     int32_t require_signing_identity;   // 0/1，要求新包签名身份与当前安装一致
 
     // 可空：稳定 bootstrapper 路径。非空时由它监督 updater_exe。
-    // ABI 4 允许尾部追加字段；struct_size 必须覆盖调用方已知的全部字段，调用方应零初始化后逐字段填写。
+    // ABI 5 起 build 字段为 64 位；struct_size 必须覆盖调用方已知的全部字段，调用方应零初始化后逐字段填写。
     const char *bootstrap_exe;
 
     int32_t health_timeout_ms;       // <=0 用默认 30000
@@ -144,7 +144,7 @@ typedef struct relayup_manager relayup_manager;
 typedef struct relayup_check_result {
     int32_t available;
     char *version;          // 需要 relayup_check_result_free
-    int32_t build;
+    int64_t build;
     char *channel;          // 需要 relayup_check_result_free
     int32_t rollout;
     char *artifact_sha256;  // 需要 relayup_check_result_free
@@ -180,7 +180,7 @@ void relayup_manager_cancel(relayup_manager *manager);
 
 // 返回 relayup_error_code；0 表示成功。out 会被清零并填充新结果。
 int32_t relayup_manager_check(relayup_manager *manager, const char *current_version,
-                              int32_t current_build, relayup_check_result *out,
+                              int64_t current_build, relayup_check_result *out,
                               relayup_error *error);
 
 // 使用最近一次 check 的结果下载并落盘。progress 可为空。
@@ -190,7 +190,7 @@ int32_t relayup_manager_download_and_stage(relayup_manager *manager,
 
 // 跳过指定 build：后续 check 不再提示该版本。version 可为空。
 // 成功后最近一次 check/stage 结果失效，需重新 check 才能再次下载。
-int32_t relayup_manager_skip(relayup_manager *manager, int32_t build, const char *version,
+int32_t relayup_manager_skip(relayup_manager *manager, int64_t build, const char *version,
                              relayup_error *error);
 
 // 使用最近一次 stage 的结果拉起更新器；成功后调用方必须尽快退出。
@@ -213,8 +213,8 @@ int32_t relayup_abi_version(void);
 const char *relayup_build_info(void);
 
 // 更新后的宿主在真正可用后报告 ready；收到匹配 ack 才返回 RELAYUP_ERROR_NONE。
-int32_t relayup_report_update_ready(int32_t build, relayup_error *error);
-int32_t relayup_report_update_failure(int32_t build, const char *reason, relayup_error *error);
+int32_t relayup_report_update_ready(int64_t build, relayup_error *error);
+int32_t relayup_report_update_failure(int64_t build, const char *reason, relayup_error *error);
 
 void relayup_check_result_free(relayup_check_result *result);
 void relayup_error_free(relayup_error *error);

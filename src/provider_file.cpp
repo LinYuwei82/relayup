@@ -50,7 +50,7 @@ Result<DeltaInfo> parse_delta(const json::Value &value, std::string_view stage)
 
     DeltaInfo delta;
     delta.base_build = value.find("base_build")
-                           ? static_cast<int>(value.find("base_build")->as_u64(0))
+                           ? static_cast<std::int64_t>(value.find("base_build")->as_u64(0))
                            : 0;
     if (delta.base_build <= 0)
         return make_error(ErrorCode::InvalidManifest, "delta.base_build 必须为正整数",
@@ -248,7 +248,7 @@ Result<std::optional<UpdaterInfo>> parse_updater(const json::Value &root)
     UpdaterInfo info;
     info.version = updater->find("version") ? updater->find("version")->as_string() : "";
     info.build =
-        updater->find("build") ? static_cast<int>(updater->find("build")->as_u64(0)) : 0;
+        updater->find("build") ? static_cast<std::int64_t>(updater->find("build")->as_u64(0)) : 0;
     if (const json::Value *artifact = updater->find("artifact")) {
         auto parsed = parse_artifact(*artifact, "check");
         if (!parsed)
@@ -328,7 +328,7 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     ManifestBundle bundle;
     bundle.raw = std::string(raw);
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
-    bundle.info.build = root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
+    bundle.info.build = root.find("build") ? static_cast<std::int64_t>(root.find("build")->as_u64(0)) : 0;
     bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
     bundle.info.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";
     bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
