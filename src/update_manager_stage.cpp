@@ -287,10 +287,13 @@ Result<void> install_delta_file(const DeltaFile &file, const std::filesystem::pa
                                 const std::filesystem::path &download_root, std::size_t index)
 {
     std::error_code ec;
-    auto safe_parent = detail::ensure_no_symlink_parent(payload, file.path, "delta");
+    // 清单里的路径是 UTF-8 字节；隐式转换成 filesystem::path 会在 Windows 上
+    // 按 ANSI 代码页解释，含中文的目标路径会写成乱码文件。
+    const std::filesystem::path relative = path_from_utf8(file.path);
+    auto safe_parent = detail::ensure_no_symlink_parent(payload, relative, "delta");
     if (!safe_parent)
         return safe_parent.error();
-    const std::filesystem::path target = payload / file.path;
+    const std::filesystem::path target = payload / relative;
     // 目标本身是链接时先移除，避免 copy_file 顺着链接写到 payload 之外。
     const auto existing = std::filesystem::symlink_status(target, ec);
     if (!ec && std::filesystem::is_symlink(existing)) {
@@ -323,10 +326,11 @@ Result<void> apply_delta_deletes(const std::vector<std::string> &deletes,
         if (!is_safe_artifact_url(path))
             return make_error(ErrorCode::InvalidManifest, "delta 删除路径不安全：" + path,
                               "delta");
-        auto safe_parent = detail::ensure_no_symlink_parent(payload, path, "delta");
+        const std::filesystem::path relative = path_from_utf8(path);
+        auto safe_parent = detail::ensure_no_symlink_parent(payload, relative, "delta");
         if (!safe_parent)
             return safe_parent.error();
-        std::filesystem::remove_all(payload / path, ec);
+        std::filesystem::remove_all(payload / relative, ec);
         ec.clear();
     }
     return {};

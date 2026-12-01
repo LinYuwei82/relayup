@@ -47,6 +47,7 @@ int main()
         test_rollout_bucket_vectors();
         test_tree_hash_vectors();
         test_delta_update();
+        test_delta_unicode_paths();
         test_binary_delta_patch();
         test_delta_streaming();
         test_multi_baseline_delta();

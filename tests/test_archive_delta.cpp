@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include "relayup/path_utf8.h"
+
 namespace relayup_tests {
 
 void test_archive_extraction()
@@ -201,6 +203,63 @@ void test_delta_update()
             CHECK(!staged.ok() &&
                   staged.error().code == relayup::ErrorCode::InvalidManifest);
         }
+    }
+
+    remove_tree(root);
+}
+
+// 增量清单里的 files[].path / deletes 是 UTF-8 字节；在 Windows 上若按 ANSI
+// 解释，会写出乱码文件名并导致最终 HashMismatch。这里的 setup 与断言也都用
+// path_from_utf8 构造路径，避免测试自身被同一问题掩盖。
+void test_delta_unicode_paths()
+{
+    const auto root = make_temp("delta-utf8");
+    const auto feed = root / "feed";
+    const auto install = root / "install";
+
+    const auto unicode_name = relayup::path_from_utf8("中文.txt");
+    const auto deleted_name = relayup::path_from_utf8("旧文件.txt");
+    write_text(install / unicode_name, "old");
+    write_text(install / deleted_name, "gone");
+    write_text(install / "keep.txt", "keep");
+
+    const auto full = feed / "payload";
+    write_text(full / unicode_name, "new");
+    write_text(full / "keep.txt", "keep");
+    auto target_hash = relayup::sha256_tree(full);
+    CHECK(target_hash.ok());
+
+    // 下载 URL 保持 ASCII，专门覆盖 files[].path 与 deletes 的目标路径编码。
+    write_text(feed / "delta" / "blob-1.bin", "new");
+    const std::string hash = relayup::sha256_hex("new");
+    write_text(feed / "manifest.json",
+               R"({"version":"1.5.0","build":5,"signature":"test-signature","artifact":{)"
+               R"("url":"payload","size":0,"sha256":")" + target_hash.value() +
+               R"(","signature":"test-signature","delta":{"base_build":2,"files":[)"
+               R"({"path":"中文.txt","url":"delta/blob-1.bin","size":3,"sha256":")" + hash +
+               R"("}],"deletes":["旧文件.txt"]}}})");
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = root / "work";
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto manager = std::make_unique<relayup::UpdateManager>(
+        options, std::make_unique<relayup::FileSystemProvider>(feed),
+        std::make_shared<TestSignatureVerifier>());
+    auto checked = manager->check("1.2.0", 2);
+    CHECK(checked.ok());
+    if (checked.ok()) {
+        auto staged = manager->download_and_stage(checked.value().info);
+        if (!staged.ok())
+            std::cerr << "delta unicode error: " << staged.error().message << "\n";
+        CHECK(staged.ok());
+        CHECK(staged.ok() && read_text(staged.value().payload / unicode_name) == "new");
+        CHECK(staged.ok() && !std::filesystem::exists(staged.value().payload / deleted_name));
+        CHECK(staged.ok() && read_text(staged.value().payload / "keep.txt") == "keep");
+        CHECK(staged.ok() && staged.value().journal.artifact_sha256 == target_hash.value());
     }
 
     remove_tree(root);

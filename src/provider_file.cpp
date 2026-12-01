@@ -2,6 +2,7 @@
 
 #include "relayup/archive.h"
 #include "relayup/mini_json.h"
+#include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
 
 #include "fs_links.h"
@@ -18,7 +19,9 @@ bool is_safe_artifact_url(std::string_view url)
 {
     if (url.empty())
         return false;
-    const std::filesystem::path path{std::string(url)};
+    // 清单里的路径是 UTF-8 字节；按 ANSI 构造 path 在 Windows 上会抛
+    // "No mapping for the Unicode character" 或产生乱码。
+    const std::filesystem::path path = path_from_utf8(url);
     if (path.is_absolute() || path.has_root_name() || path.has_root_directory())
         return false;
     for (const auto &part : path) {
@@ -433,7 +436,7 @@ Result<std::filesystem::path> FileSystemProvider::stage_artifact(
     if (!is_safe_artifact_url(artifact.url))
         return make_error(ErrorCode::InvalidManifest, "artifact.url 不是安全的相对路径", "stage");
 
-    const std::filesystem::path source = root_ / artifact.url;
+    const std::filesystem::path source = root_ / path_from_utf8(artifact.url);
     std::error_code ec;
     if (!std::filesystem::exists(source, ec))
         return make_error(ErrorCode::NotFound, "产物不存在：" + source.string(), "stage");
