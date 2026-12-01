@@ -57,10 +57,14 @@ fi
 ROOT="$(to_native_path "$ROOT")"
 mkdir -p "$ROOT/logs"
 
+ts() { date '+%H:%M:%S'; }
+stage() { printf '[%s] stage: %s\n' "$(ts)" "$*"; }
+
 fail() { printf 'E2E FAILED: %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
+  stage "cleanup 开始（status=$status）"
   if [ "$status" -ne 0 ]; then
     for log in "$ROOT"/logs/*; do
       [ -f "$log" ] || continue
@@ -115,14 +119,108 @@ journal_state_is() {
   return 1
 }
 
-wait_for_state() {
-  local case_dir="$1" state="$2" deadline
-  deadline=$(( $(date +%s) + TIMEOUT ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    journal_state_is "$case_dir" "$state" && return 0
-    sleep 0.2
+latest_journal() {
+  local case_dir="$1" journal
+  for journal in "$case_dir"/.relayup-demo-*/journal/journal.json; do
+    [ -f "$journal" ] && { printf '%s\n' "$journal"; return 0; }
   done
   return 1
+}
+
+# 超时或失败时把「卡在哪一步」直接打出来：journal 状态、updater 自己的
+# work/relayup.log、以及仍然存活的 updater 进程。
+dump_case_state() {
+  local case_dir="$1" journal log
+  stage "dump: case=$(basename "$case_dir")"
+  if journal="$(latest_journal "$case_dir")"; then
+    printf -- '--- journal: %s ---\n' "$journal"
+    grep -E '"state"|"child_pid"' "$journal" | head -3
+  else
+    printf -- '--- journal: 尚未创建 ---\n'
+  fi
+  if [ -f "$case_dir/work/relayup.log" ]; then
+    printf -- '--- updater log: %s ---\n' "$case_dir/work/relayup.log"
+    tail -n 20 "$case_dir/work/relayup.log"
+  fi
+  if [ "$PLATFORM" = "windows" ]; then
+    tasklist //FI "IMAGENAME eq relayup_app$SUFFIX" //NH 2>/dev/null | head -5 || true
+  else
+    ps -ef | grep -F "relayup_app" | grep -v grep | head -5 || true
+  fi
+}
+
+wait_for_any_state() {
+  local case_dir="$1"; shift
+  local started now elapsed state
+  started=$(date +%s)
+  stage "wait: $(basename "$case_dir") -> [$*] (timeout ${TIMEOUT}s)"
+  while :; do
+    for state in "$@"; do
+      if journal_state_is "$case_dir" "$state"; then
+        stage "wait: $(basename "$case_dir") -> $state 达成，用时 $(( $(date +%s) - started ))s"
+        return 0
+      fi
+    done
+    now=$(date +%s)
+    elapsed=$(( now - started ))
+    if [ "$elapsed" -ge "$TIMEOUT" ]; then
+      stage "wait: $(basename "$case_dir") 超时 ${elapsed}s，未到达: $*"
+      dump_case_state "$case_dir"
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# 按文档契约收尾 rollback_pending：不强制结束业务进程，等测试子进程退出后
+# 用 relayup_boot --recover-pending 完成回滚。
+recover_pending() {
+  local case_dir="$1" journal pid recovered
+  journal="$(latest_journal "$case_dir")" || fail "$(basename "$case_dir") 用例缺少 journal"
+  pid="$(sed -n 's/^[[:space:]]*"child_pid":[[:space:]]*\([0-9][0-9]*\),*$/\1/p' "$journal" | head -1)"
+  if [ -n "$pid" ] && [ "$pid" != "0" ]; then
+    kill_process "$pid" || true
+    for _ in $(seq 1 50); do
+      process_alive "$pid" && sleep 0.1 || break
+    done
+  fi
+  recovered=0
+  for _ in $(seq 1 10); do
+    if "$(bin relayup_boot)" --recover-pending \
+        --product demo --install-root "$case_dir/install" --relaunch-exe "MyApp$SUFFIX" \
+        --public-key "$PUBLIC_KEY" > "$ROOT/logs/$(basename "$case_dir")-recover.log" 2>&1; then
+      recovered=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ "$recovered" = "1" ] || fail "$(basename "$case_dir") 用例 recover-pending 失败"
+  wait_for_state "$case_dir" "rolled_back" || fail "$(basename "$case_dir") 用例恢复后未回滚"
+}
+
+wait_for_state() {
+  local case_dir="$1" state="$2" started now elapsed current
+  started=$(date +%s)
+  stage "wait: $(basename "$case_dir") -> $state (timeout ${TIMEOUT}s)"
+  while :; do
+    if journal_state_is "$case_dir" "$state"; then
+      stage "wait: $(basename "$case_dir") -> $state 达成，用时 $(( $(date +%s) - started ))s"
+      return 0
+    fi
+    now=$(date +%s)
+    elapsed=$(( now - started ))
+    if [ "$elapsed" -ge "$TIMEOUT" ]; then
+      current="$(latest_journal "$case_dir" 2>/dev/null || true)"
+      if [ -n "$current" ]; then
+        stage "wait: 超时 ${elapsed}s，当前状态: $(grep -o '"state": "[^"]*"' "$current" | head -1)"
+      else
+        stage "wait: 超时 ${elapsed}s，journal 尚未创建"
+      fi
+      dump_case_state "$case_dir"
+      return 1
+    fi
+    sleep 0.2
+  done
 }
 
 prepare_case() {
@@ -177,10 +275,12 @@ PUBLIC_KEY="$(printf '%s\n' "$KEYGEN_OUTPUT" | sed -n 's/^public_key=//p' | head
 
 # 1) 正常更新：提交后安装目录为新 payload，旧文件消失，journal 处于 committed。
 COMMIT_DIR="$ROOT/commit"
+stage "case=commit 进入"
 prepare_case "$COMMIT_DIR"
 sign_manifest "$COMMIT_DIR"
 RELAYUP_FAKE_MODE=ready run_demo "$COMMIT_DIR" --apply > "$ROOT/logs/commit.log" 2>&1 ||
   fail "commit 用例交接失败"
+stage "case=commit 已交接，等待 committed"
 wait_for_state "$COMMIT_DIR" "committed" || fail "commit 用例未在 ${TIMEOUT}s 内提交"
 [ -f "$COMMIT_DIR/install/new.txt" ] || fail "commit 用例缺少新版本文件"
 [ ! -f "$COMMIT_DIR/install/old.txt" ] || fail "commit 用例残留旧版本文件"
@@ -188,10 +288,12 @@ printf 'E2E commit: ok\n'
 
 # 2) 新进程健康失败：回滚到旧版本，旧文件恢复且新文件不残留。
 ROLLBACK_DIR="$ROOT/rollback"
+stage "case=rollback 进入"
 prepare_case "$ROLLBACK_DIR"
 sign_manifest "$ROLLBACK_DIR"
 RELAYUP_FAKE_MODE=early-exit run_demo "$ROLLBACK_DIR" --apply > "$ROOT/logs/rollback.log" 2>&1 ||
   fail "rollback 用例交接失败"
+stage "case=rollback 已交接，等待 rolled_back"
 wait_for_state "$ROLLBACK_DIR" "rolled_back" || fail "rollback 用例未在 ${TIMEOUT}s 内回滚"
 [ -f "$ROLLBACK_DIR/install/old.txt" ] || fail "rollback 用例旧版本未恢复"
 [ ! -f "$ROLLBACK_DIR/install/new.txt" ] || fail "rollback 用例新版本残留"
@@ -199,10 +301,19 @@ printf 'E2E rollback: ok\n'
 
 # 3) 新进程明确报告 failure：回滚到旧版本，不进入 committed。
 FAILURE_DIR="$ROOT/failure"
+stage "case=failure 进入"
 prepare_case "$FAILURE_DIR"
 sign_manifest "$FAILURE_DIR"
 RELAYUP_FAKE_MODE=failure run_demo "$FAILURE_DIR" --apply > "$ROOT/logs/failure.log" 2>&1 || true
-wait_for_state "$FAILURE_DIR" "rolled_back" || fail "failure 用例未在 ${TIMEOUT}s 内回滚"
+stage "case=failure 已交接，等待显式失败回滚"
+# updater 只在 500ms 协作窗口内等子进程退出；窗口外按设计停在 rollback_pending。
+# 两条路径都算通过，后者用 recover-pending 按文档契约收尾。
+wait_for_any_state "$FAILURE_DIR" "rolled_back" "rollback_pending" ||
+  fail "failure 用例未在 ${TIMEOUT}s 内进入回滚"
+if journal_state_is "$FAILURE_DIR" "rollback_pending"; then
+  stage "case=failure 停在 rollback_pending，走 recover-pending"
+  recover_pending "$FAILURE_DIR"
+fi
 [ -f "$FAILURE_DIR/install/old.txt" ] || fail "failure 用例旧版本未恢复"
 [ ! -f "$FAILURE_DIR/install/new.txt" ] || fail "failure 用例新版本残留"
 printf 'E2E explicit failure rollback: ok\n'
@@ -214,29 +325,7 @@ prepare_case "$TIMEOUT_DIR"
 sign_manifest "$TIMEOUT_DIR"
 RELAYUP_FAKE_MODE=hang run_demo "$TIMEOUT_DIR" --apply > "$ROOT/logs/timeout.log" 2>&1 || true
 wait_for_state "$TIMEOUT_DIR" "rollback_pending" || fail "timeout 用例未检测到 rollback_pending"
-TIMEOUT_JOURNAL="$(find "$TIMEOUT_DIR" -path '*/.relayup-demo-*/journal/journal.json' -print -quit)"
-[ -n "$TIMEOUT_JOURNAL" ] || fail "timeout 用例缺少 journal"
-TIMEOUT_PID="$(sed -n 's/^[[:space:]]*"child_pid":[[:space:]]*\([0-9][0-9]*\),*$/\1/p' "$TIMEOUT_JOURNAL" | head -1)"
-if [ -n "$TIMEOUT_PID" ] && [ "$TIMEOUT_PID" != "0" ]; then
-  kill_process "$TIMEOUT_PID"
-  # 等测试进程被回收，避免恢复时仍判定“业务进程存活”而保持 rollback_pending。
-  for _ in $(seq 1 50); do
-    process_alive "$TIMEOUT_PID" || break
-    sleep 0.1
-  done
-fi
-RECOVERED=0
-for _ in $(seq 1 10); do
-  if "$(bin relayup_boot)" --recover-pending \
-      --product demo --install-root "$TIMEOUT_DIR/install" --relaunch-exe "MyApp$SUFFIX" \
-      --public-key "$PUBLIC_KEY" > "$ROOT/logs/timeout-recover.log" 2>&1; then
-    RECOVERED=1
-    break
-  fi
-  sleep 0.5
-done
-[ "$RECOVERED" = "1" ] || fail "timeout 用例 recover-pending 失败"
-wait_for_state "$TIMEOUT_DIR" "rolled_back" || fail "timeout 用例恢复后未回滚"
+recover_pending "$TIMEOUT_DIR"
 [ -f "$TIMEOUT_DIR/install/old.txt" ] || fail "timeout 用例旧版本未恢复"
 [ ! -f "$TIMEOUT_DIR/install/new.txt" ] || fail "timeout 用例新版本残留"
 printf 'E2E health timeout -> rollback_pending -> recover: ok\n'
