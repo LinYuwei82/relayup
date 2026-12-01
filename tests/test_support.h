@@ -680,6 +680,7 @@ void test_http_delta_support();
 void test_multi_cdn();
 void test_channel_rollout();
 void test_rollout_bucket_vectors();
+void test_tree_hash_vectors();
 void test_delta_update();
 void test_binary_delta_patch();
 void test_delta_streaming();

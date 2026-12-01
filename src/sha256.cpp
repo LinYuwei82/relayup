@@ -31,6 +31,15 @@ constexpr std::uint32_t rotr(std::uint32_t value, int bits)
     return (value >> bits) | (value << (32 - bits));
 }
 
+// 参与哈希的路径按 generic（'/' 分隔）格式取 UTF-8 字节。Windows 上
+// path::u8string() 使用反斜杠，path::generic_string() 又按 ANSI 代码页
+// 转换，两者都会破坏与 Linux/macOS 及共享向量的一致性。
+std::string path_utf8_generic(const std::filesystem::path &path)
+{
+    const std::u8string text = path.generic_u8string();
+    return std::string(reinterpret_cast<const char *>(text.data()), text.size());
+}
+
 } // namespace
 
 Sha256::Sha256()
@@ -210,10 +219,10 @@ Result<std::string> sha256_tree(const std::filesystem::path &root)
             auto valid = detail::validate_link_target(relative, target, "hash");
             if (!valid)
                 return valid.error();
-            entries.push_back({it->path(), relative.generic_string(), true,
-                               target.generic_string()});
+            entries.push_back({it->path(), path_utf8_generic(relative), true,
+                               path_utf8_generic(target)});
         } else if (it->is_regular_file(ec)) {
-            entries.push_back({it->path(), relative.generic_string(), false, {}});
+            entries.push_back({it->path(), path_utf8_generic(relative), false, {}});
         }
     }
     if (ec)

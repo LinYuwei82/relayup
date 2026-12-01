@@ -184,6 +184,7 @@ add_executable(relayup_tests
   tests/test_core.cpp
   tests/test_manager.cpp
   tests/test_manager_features.cpp
+  tests/test_tree_hash_vectors.cpp
   tests/test_archive_delta.cpp
   tests/archive_fixtures.cpp
   tests/test_archive_security.cpp
@@ -203,8 +204,19 @@ add_dependencies(relayup_tests relayup_fake_worker)
 set(RELAYUP_ROLLOUT_VECTORS
     "${CMAKE_CURRENT_SOURCE_DIR}/../relayup-rs/crates/relayup-core/tests/vectors/rollout_buckets.json"
     CACHE FILEPATH "relayup-rs 维护的 rollout 分桶共享向量")
+# 树哈希共享向量同样由 relayup-rs 维护，C++ 侧逐组物化后比对 expected.cpp。
+set(RELAYUP_TREE_HASH_VECTORS_DEFAULT
+    "${CMAKE_CURRENT_SOURCE_DIR}/../relayup-rs/crates/relayup-core/tests/vectors/tree_hash_vectors.json")
+set(RELAYUP_TREE_HASH_VECTORS
+    "${RELAYUP_TREE_HASH_VECTORS_DEFAULT}"
+    CACHE FILEPATH "relayup-rs 维护的树哈希共享向量")
 target_compile_definitions(relayup_tests PRIVATE
-  "RELAYUP_ROLLOUT_VECTORS=\"${RELAYUP_ROLLOUT_VECTORS}\"")
+  "RELAYUP_ROLLOUT_VECTORS=\"${RELAYUP_ROLLOUT_VECTORS}\""
+  "RELAYUP_TREE_HASH_VECTORS=\"${RELAYUP_TREE_HASH_VECTORS}\"")
+# 构建期显式覆盖了默认路径时，文件缺失必须让测试失败而不是静默跳过。
+if(NOT RELAYUP_TREE_HASH_VECTORS STREQUAL RELAYUP_TREE_HASH_VECTORS_DEFAULT)
+  target_compile_definitions(relayup_tests PRIVATE RELAYUP_TREE_HASH_VECTORS_EXPLICIT=1)
+endif()
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。
   target_link_libraries(relayup_tests PRIVATE ws2_32 psapi)
