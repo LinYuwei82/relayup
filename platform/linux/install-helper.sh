@@ -76,7 +76,18 @@ done
   echo "--socket 必须是绝对路径" >&2; exit 1;
 }
 [[ ${#KEYS[@]} -gt 0 ]] || { echo "至少需要一个 --public-key" >&2; exit 1; }
-command -v systemctl >/dev/null || { echo "系统没有 systemd" >&2; exit 1; }
+# Linux 系统级安装不在承诺范围（唯一支持形态是用户级安装）。下面的检查必须在
+# 写任何文件之前完成：缺少 systemd 或 systemd 未运行时明确拒绝，而不是装入一半。
+command -v systemctl >/dev/null || {
+  echo "系统没有 systemd；Linux 系统级安装不受支持（用户级安装无需 helper）" >&2; exit 1;
+}
+[[ -d /run/systemd/system ]] || {
+  echo "systemd 未运行（容器或非 systemd 环境）；Linux 系统级安装不受支持" >&2; exit 1;
+}
+UNIT_TEMPLATE="$SCRIPT_DIR/relayup-helper.service"
+[[ -f "$UNIT_TEMPLATE" ]] || {
+  echo "缺少 systemd 单元模板：$UNIT_TEMPLATE" >&2; exit 1;
+}
 
 if [[ -z "$CLIENT_UID" && -n "${SUDO_USER:-}" ]]; then
   CLIENT_UID="$(id -u "$SUDO_USER")"
@@ -145,6 +156,33 @@ trap 'rm -f "$CONFIG_TMP"' EXIT
 
 "$HELPER" --check --config "$CONFIG_TMP"
 
+# 从这里开始会写系统路径：任何一步失败都要回滚，避免出现「装了 unit 没装 socket」
+# 或「改了 /opt 回滚不净」这类半装状态。
+WORK_ROOT_CREATED=0
+[[ -d "$WORK_ROOT" ]] || WORK_ROOT_CREATED=1
+ROLLBACK_NEEDED=0
+rollback() {
+  local status=$?
+  trap - EXIT
+  rm -f "$CONFIG_TMP"
+  if [[ "$ROLLBACK_NEEDED" -eq 1 ]]; then
+    echo "安装失败（退出码 ${status}），回滚本次写入的文件…" >&2
+    systemctl stop relayup-helper.service >/dev/null 2>&1 || true
+    systemctl disable relayup-helper.service >/dev/null 2>&1 || true
+    rm -f "$UNIT_DIR/relayup-helper.service"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -f "$CONFIG_PATH" "$DEST"
+    if [[ "$WORK_ROOT_CREATED" -eq 1 ]]; then
+      rm -rf "$WORK_ROOT"
+    fi
+    rmdir "$(dirname "$CONFIG_PATH")" 2>/dev/null || true
+    rmdir "$(dirname "$DEST")" 2>/dev/null || true
+  fi
+  exit "$status"
+}
+trap rollback EXIT
+ROLLBACK_NEEDED=1
+
 install -d -m 755 "$(dirname "$DEST")"
 install -m 755 -o root -g root "$HELPER" "$DEST"
 install -d -m 700 -o root -g root "$(dirname "$CONFIG_PATH")"
@@ -152,13 +190,27 @@ install -m 600 -o root -g root "$CONFIG_TMP" "$CONFIG_PATH"
 install -d -m 700 -o root -g root "$WORK_ROOT"
 "$DEST" --check --config "$CONFIG_PATH"
 install -d -m 755 "$UNIT_DIR"
-install -m 644 -o root -g root "$SCRIPT_DIR/relayup-helper.service" \
+install -m 644 -o root -g root "$UNIT_TEMPLATE" \
   "$UNIT_DIR/relayup-helper.service"
 
 systemctl daemon-reload
 systemctl enable relayup-helper.service
 systemctl restart relayup-helper.service
-systemctl is-active --quiet relayup-helper.service
+if ! systemctl is-active --quiet relayup-helper.service; then
+  echo "relayup-helper.service 未能进入 active 状态" >&2
+  systemctl status relayup-helper.service --no-pager -l >&2 || true
+  exit 1
+fi
+for _ in $(seq 1 50); do
+  [[ -S "$SOCKET_PATH" ]] && break
+  sleep 0.1
+done
+if [[ ! -S "$SOCKET_PATH" ]]; then
+  echo "服务已启动但没有创建 socket：$SOCKET_PATH" >&2
+  exit 1
+fi
+
+ROLLBACK_NEEDED=0
 
 echo "已安装 relayup-helper.service"
 echo "  助手:   $DEST"

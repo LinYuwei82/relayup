@@ -181,7 +181,13 @@ helper 自更新：重跑安装脚本即可，脚本会停服、替换、重启�
 .\platform\windows\uninstall-helper.ps1
 ```
 
-## 6.4 Linux 安装
+## 6.4 Linux 安装（不在承诺范围）
+
+> **边界说明**：Linux 只承诺用户级安装（安装根在当前用户可写目录，不需要 root、systemd、
+> helper 或 polkit agent）。本节的系统级安装脚本仅作为实现参考，**不受支持、不在承诺范围内**，
+> 请勿把它当作生产部署路径。预检不通过（非 root、缺少 helper、没有 systemd、systemd 未运行、
+> 缺少 unit 模板）会直接报错退出；写入阶段失败会回滚 unit、配置、服务与本次创建的目录，
+> 不会留下半装状态。
 
 ```bash
 sudo platform/linux/install-helper.sh \

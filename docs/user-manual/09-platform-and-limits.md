@@ -8,7 +8,7 @@
 | 本次命令行示例 | 已验证 | 未验证 | 未验证 |
 | 0.3.1 发布构建 | 已完成 | 已完成 | 已完成 |
 | 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
-| 系统级安装 | XPC + LaunchDaemon | UAC helper | systemd + Unix socket |
+| 系统级安装 | XPC + LaunchDaemon | UAC helper | 不在承诺范围（唯一支持形态是用户级安装） |
 | 平台签名 | codesign / notarization / spctl | Authenticode / WinVerifyTrust | 无统一系统签名 |
 
 平台签名行为：
@@ -29,6 +29,12 @@
 - `/Applications`、`C:\Program Files`、`/opt` 等系统目录通常不可写，必须使用特权助手。
 - 不要用“把目录改成所有人可写”替代权限边界。
 - 更新器必须放在安装目录之外，否则替换时可能把自己覆盖。
+
+Linux 边界：只承诺用户级安装——安装根位于当前用户可写目录，不需要 root、systemd、
+privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + systemd 服务）当前
+不受支持、不在承诺范围内；`platform/linux/install-helper.sh` 仅作实现参考，在缺少
+systemd / systemd 未运行 / 缺少 helper / 非 root 时会明确报错退出，写入阶段失败会
+回滚本次写入的 unit、配置与服务，不会出现“装了 unit 却没装 socket”的半装状态。
 
 ## 9.3 已知限制
 

@@ -219,8 +219,9 @@ if (checked && checked.value().available) {
   `HelperConfig`，再复核更新身份与签名清单；`platform/macos/` 提供 LaunchDaemon 安装/卸载脚本。
 - Windows 提权安装器：`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，只从受保护配置构造
   `ApplyPolicy`，校验客户端后以桌面用户令牌重启应用；安装脚本同时配置 `relayup_boot --recover-pending`。
-- Linux 特权服务：`relayup_helper` + `relayup-helper.service` 以 systemd 常驻，通过 Unix socket 和
-  `SO_PEERCRED` 校验客户端。helper protocol 2 请求只携带更新实体与 payload 引用，不接受任意执行路径。
+- Linux 特权服务（实现参考，不在承诺范围）：`relayup_helper` + `relayup-helper.service` 以 systemd
+  常驻，通过 Unix socket 和 `SO_PEERCRED` 校验客户端。helper protocol 2 请求只携带更新实体与 payload
+  引用，不接受任意执行路径。Linux 唯一支持形态是用户级安装，系统级安装不受支持，见手册 9.2。
 - 三个平台的 helper 都先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
   （别名 `supported_architectures`）不满足当前平台时不下发，`CheckResult::unavailable_reason` 给出原因。

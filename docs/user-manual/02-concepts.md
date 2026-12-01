@@ -112,7 +112,8 @@ committed / rollback_pending / rolled_back
 
 - 清单使用 Ed25519 detached 签名，公钥必须来自可信配置或编译进程序。
 - journal 不能被用来扩大权限：安装根、启动路径和公钥都来自可信的 `ApplyPolicy` 或 helper 配置。
-- 普通用户模式不承诺抵御同权限本地攻击者；系统级安装应使用特权 helper。
+- 普通用户模式不承诺抵御同权限本地攻击者；macOS/Windows 的系统级安装应使用特权 helper，
+  Linux 只承诺用户级安装（系统级不在承诺范围）。
 - payload 在安装卷内物化并重新计算哈希，换入/回滚都使用同卷 rename。
 
 更完整的威胁模型见仓库 README 第 7 节。
