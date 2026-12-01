@@ -64,7 +64,7 @@ fail() { printf 'E2E FAILED: %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
-  stage "cleanup 开始（status=$status）"
+  stage "cleanup 开始（status=${status}）"
   if [ "$status" -ne 0 ]; then
     for log in "$ROOT"/logs/*; do
       [ -f "$log" ] || continue
