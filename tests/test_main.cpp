@@ -63,6 +63,7 @@ int main()
         test_self_update_ed25519();
         test_apply_install_root_guard();
         test_apply_committed_idempotent();
+        test_apply_downgrade_rejected();
         test_apply_crash_recovery();
         test_health_failure_matrix();
         test_health_supervisor_reconnect();

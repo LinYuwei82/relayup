@@ -748,6 +748,41 @@ void test_manager_single_file_stage()
     remove_tree(root);
 }
 
+void test_apply_downgrade_rejected()
+{
+    auto fixture = make_apply_fixture("apply-downgrade");
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    CHECK(relayup::apply_journal(fixture.binding.journal, fixture.journal_path, fixture.policy).ok());
+    clear_test_env("RELAYUP_FAKE_MODE");
+
+    const auto state_path = fixture.work / "applied-build.json";
+    CHECK(std::filesystem::exists(state_path));
+    auto state = relayup::json::parse(read_text(state_path));
+    CHECK(state.ok() && state.value().find("build") &&
+          state.value().find("build")->as_u64() == 2);
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+
+    const auto old_payload = fixture.root / "old-payload";
+    copy_fake_worker(old_payload / fake_relaunch_name());
+    write_text(old_payload / "old-version.txt", "old");
+    auto old_digest = relayup::sha256_tree(old_payload);
+    CHECK(old_digest.ok());
+    auto old_binding = make_test_journal("demo", old_digest.value(), 1);
+    const auto old_journal_path = fixture.work / "journal-old.json";
+    CHECK(relayup::write_journal(old_binding.journal, old_journal_path).ok());
+
+    auto old_policy = fixture.policy;
+    old_policy.payload_path = old_payload;
+    old_policy.manifest_public_key = old_binding.key.public_key_base64();
+    auto rejected =
+        relayup::apply_journal(old_binding.journal, old_journal_path, old_policy);
+    CHECK(!rejected.ok());
+    CHECK(!rejected.ok() && rejected.error().code == relayup::ErrorCode::DowngradeRejected);
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    CHECK(!std::filesystem::exists(fixture.install / "old-version.txt"));
+    remove_tree(fixture.root);
+}
+
 #if !defined(_WIN32)
 void test_apply_single_file_commit()
 {

@@ -17,6 +17,8 @@ struct InstallTransaction {
 
 Result<void> reject_symlinks(const std::filesystem::path &root,
                              const std::filesystem::path &relative = {});
+// 更新器和 helper 共用的防降级检查：目标 build 不得低于已经成功提交的 build。
+Result<void> enforce_no_downgrade(const Journal &journal, const ApplyPolicy &policy);
 Result<InstallTransaction> open_transaction(Journal journal,
                                             const std::filesystem::path &handoff_path,
                                             const ApplyPolicy &policy);

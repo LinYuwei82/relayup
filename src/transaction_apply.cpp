@@ -4,6 +4,7 @@
 #include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
+#include "update_state.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -402,8 +403,49 @@ Result<void> rollback_transaction(InstallTransaction &transaction)
     return save_transaction(transaction, "rolled_back");
 }
 
+Result<void> enforce_no_downgrade(const Journal &journal, const ApplyPolicy &policy)
+{
+    const auto path = applied_build_state_path(policy.work_root);
+    if (path.empty())
+        return {};
+    auto state = read_applied_build_state(path);
+    if (!state)
+        return state.error();
+    if (state.value().build <= 0)
+        return {};
+    if (!state.value().product.empty() && state.value().product != journal.product)
+        return make_error(ErrorCode::InvalidJournal,
+                          "已安装 build 状态属于其他产品：" + state.value().product, "apply");
+    if (journal.to_build < state.value().build)
+        return make_error(ErrorCode::DowngradeRejected,
+                          "拒绝降级安装：已提交 build " + std::to_string(state.value().build) +
+                              "，目标 build " + std::to_string(journal.to_build),
+                          "apply");
+    return {};
+}
+
 Result<void> commit_transaction(InstallTransaction &transaction)
 {
+    // 先持久化已提交 build，再写 committed：即使提交落盘失败，重试恢复
+    // 也会重新写入，避免出现“安装成功但防降级状态缺失”的窗口。
+    AppliedBuildState applied;
+    applied.product = transaction.journal.product;
+    applied.build = transaction.journal.to_build;
+    applied.version = transaction.journal.to_version;
+    applied.update_id = transaction.journal.update_id;
+    const auto path = applied_build_state_path(transaction.policy.work_root);
+    // 恢复旧的已应用事务时不得把状态回退到更低 build。
+    if (auto existing = read_applied_build_state(path);
+        existing.ok() && existing.value().product == applied.product &&
+        existing.value().build > applied.build) {
+        applied.build = existing.value().build;
+        applied.version = existing.value().version;
+        applied.update_id = existing.value().update_id;
+    }
+    auto recorded = write_applied_build_state(path, applied);
+    if (!recorded)
+        return recorded.error();
+
     if (transaction.journal.state != "committed") {
         auto saved = save_transaction(transaction, "committed");
         if (!saved)

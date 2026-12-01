@@ -22,4 +22,18 @@ Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
                                    std::string_view version, int skipped_build = 0,
                                    std::string_view skipped_version = {});
 
+// 已成功提交安装的 build，用于更新器/helper 侧的防降级。
+// 与 update-state.json 分开：后者记录“见过”的最高 build，可能包含未安装的版本。
+struct AppliedBuildState {
+    std::string product;
+    int build = 0;
+    std::string version;
+    std::string update_id;
+};
+
+std::filesystem::path applied_build_state_path(const std::filesystem::path &work_root);
+Result<AppliedBuildState> read_applied_build_state(const std::filesystem::path &path);
+Result<void> write_applied_build_state(const std::filesystem::path &path,
+                                       const AppliedBuildState &state);
+
 } // namespace relayup::detail

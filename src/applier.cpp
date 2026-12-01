@@ -254,6 +254,13 @@ Result<void> apply_journal(Journal journal, const std::filesystem::path &journal
     auto binding = verify_manifest_binding(journal, policy);
     if (!binding)
         return binding.error();
+    // 交接 journal 的初始状态是 prepared；此时先做防降级检查，
+    // 避免被重放的历史签名清单把系统级安装降到旧版本。
+    if (journal.state == "prepared") {
+        auto downgrade = detail::enforce_no_downgrade(journal, policy);
+        if (!downgrade)
+            return downgrade.error();
+    }
     auto opened = detail::open_transaction(std::move(journal), journal_path, policy);
     if (!opened)
         return opened.error();

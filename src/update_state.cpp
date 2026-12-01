@@ -95,5 +95,91 @@ Result<void> write_downgrade_state(const std::filesystem::path &path, int build,
     return {};
 }
 
+std::filesystem::path applied_build_state_path(const std::filesystem::path &work_root)
+{
+    if (work_root.empty())
+        return {};
+    return work_root / "applied-build.json";
+}
+
+Result<AppliedBuildState> read_applied_build_state(const std::filesystem::path &path)
+{
+    if (path.empty())
+        return AppliedBuildState{};
+
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec))
+        return AppliedBuildState{};
+
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        return make_error(ErrorCode::PermissionDenied,
+                          "无法读取已安装 build 状态：" + path.string(), "apply");
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+
+    auto parsed = json::parse(buffer.str());
+    if (!parsed || !parsed.value().is_object())
+        return make_error(ErrorCode::InvalidJournal,
+                          "已安装 build 状态文件损坏：" + path.string(), "apply");
+    const json::Value &root = parsed.value();
+    AppliedBuildState state;
+    state.product =
+        root.find("product") ? root.find("product")->as_string() : "";
+    state.build =
+        root.find("build") ? static_cast<int>(root.find("build")->as_u64(0)) : 0;
+    state.version =
+        root.find("version") ? root.find("version")->as_string() : "";
+    state.update_id =
+        root.find("update_id") ? root.find("update_id")->as_string() : "";
+    if (state.build <= 0 || state.product.empty())
+        return make_error(ErrorCode::InvalidJournal,
+                          "已安装 build 状态文件缺少 product/build：" + path.string(), "apply");
+    return state;
+}
+
+Result<void> write_applied_build_state(const std::filesystem::path &path,
+                                       const AppliedBuildState &state)
+{
+    if (path.empty())
+        return {};
+    std::error_code ec;
+    if (!path.parent_path().empty())
+        std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec)
+        return make_error(ErrorCode::PermissionDenied,
+                          "创建已安装 build 状态目录失败：" + ec.message(), "apply", false,
+                          ec.value());
+
+    json::Value root = json::Value::make_object();
+    root.set("product", json::Value::make_string(state.product));
+    root.set("build", json::Value::make_number(state.build));
+    root.set("version", json::Value::make_string(state.version));
+    root.set("update_id", json::Value::make_string(state.update_id));
+
+    const std::filesystem::path temp = path_with_suffix(path, ".tmp");
+    {
+        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+        if (!output)
+            return make_error(ErrorCode::PermissionDenied,
+                              "无法写入已安装 build 状态：" + temp.string(), "apply");
+        output << json::dump(root, 2);
+        output.flush();
+        if (!output)
+            return make_error(ErrorCode::Internal,
+                              "写入已安装 build 状态失败：" + temp.string(), "apply");
+    }
+
+    std::filesystem::remove(path, ec);
+    ec.clear();
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::filesystem::remove(temp, ec);
+        return make_error(ErrorCode::Internal,
+                          "替换已安装 build 状态失败：" + ec.message(), "apply", false,
+                          ec.value());
+    }
+    return {};
+}
 
 } // namespace relayup::detail
