@@ -1,6 +1,7 @@
 #include "transaction.h"
 
 #include "fault.h"
+#include "fs_links.h"
 #include "relayup/path_utf8.h"
 #include "relayup/process.h"
 #include "relayup/sha256.h"
@@ -164,7 +165,7 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
     }
 
     if (!std::filesystem::is_directory(source, ec) || std::filesystem::is_symlink(source, ec))
-        return make_error(ErrorCode::NotFound, "目录 payload 不存在或包含链接", "materialize");
+        return make_error(ErrorCode::NotFound, "目录 payload 不存在或是链接", "materialize");
     std::filesystem::create_directories(transaction.new_path, ec);
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建事务 new 目录失败", "materialize");
@@ -177,13 +178,22 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
     std::uint64_t bytes = 0;
     for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
          it.increment(ec)) {
-        if (it->is_symlink(ec))
-            return make_error(ErrorCode::PermissionDenied, "payload 含符号链接：" + path_to_utf8(it->path()),
-                              "materialize");
-        const auto relative = std::filesystem::relative(it->path(), source, ec);
-        if (ec)
+        const bool is_link = it->is_symlink(ec);
+        std::filesystem::path relative =
+            is_link ? it->path().lexically_relative(source)
+                    : std::filesystem::relative(it->path(), source, ec);
+        if (relative.empty() || (!is_link && ec))
             return make_error(ErrorCode::Internal, "计算 payload 相对路径失败", "materialize");
         const auto target = transaction.new_path / relative;
+        if (is_link) {
+            if (++files > transaction.policy.max_payload_files)
+                return make_error(ErrorCode::InvalidJournal, "payload 条目数超过可信上限",
+                                  "materialize");
+            auto copied = detail::copy_symlink(it->path(), target, relative, "materialize");
+            if (!copied)
+                return copied.error();
+            continue;
+        }
         if (it->is_directory(ec)) {
             std::filesystem::create_directories(target, ec);
             if (ec)

@@ -48,6 +48,8 @@ schema 2 保存更新身份、签名清单及 key id、版本/build、产物摘�
 
 product 会经过安全规范化。交接 journal 与事务 journal 互为镜像，恢复时使用 `revision` 较新的实体。payload 可以先位于任意工作卷；进入 `ready` 前会流式物化到安装卷的 `new` 并重新计算哈希，之后的换入、备份和回滚均只在同卷 rename。
 
+`work_root/applied-build.json` 记录最近一次**成功提交**的 product/build/version/update_id。更新器与 helper 在处理 `prepared` journal 前读取它，目标 build 更低时返回 `DowngradeRejected`；文件损坏或属于其他产品时 fail closed。它只记录已提交安装，不会因为“仅检查到更高版本”而阻止当前 build 的更新。
+
 ## 3. 可信 ApplyPolicy
 
 `ApplyPolicy` 包含：
@@ -92,7 +94,7 @@ supervisor 崩溃后会重建同一 endpoint：子进程仍存活时等待重连
 
 ## 5. 受控归档与 expanded_size
 
-解包完全在进程内使用 vendored libarchive 3.7.7 + zlib 1.3.1，不调用系统 `tar` / `unzip` / `ditto`。只创建普通目录和文件，并在写盘前拒绝绝对路径、盘符/UNC、`..`、反斜杠逃逸、链接、特殊文件以及规范化后冲突。
+解包完全在进程内使用 vendored libarchive 3.7.7 + zlib 1.3.1，不调用系统 `tar` / `unzip` / `ditto`。只创建普通目录、文件，以及 POSIX 上目标为相对路径且不逃逸解包根目录的符号链接；写盘前拒绝绝对路径、盘符/UNC、`..`、反斜杠逃逸、绝对/越界链接、硬链接、特殊文件以及规范化后冲突。Windows 上继续拒绝所有符号链接/reparse point。
 
 `archive=true` 的签名清单必须声明：
 
@@ -109,6 +111,8 @@ supervisor 崩溃后会重建同一 endpoint：子进程仍存活时等待重连
 ```
 
 实际展开普通文件总字节必须精确等于 `expanded_size`。`ExtractLimits` 同时限制条目数、单文件、总展开字节和压缩比，按实际输出计数，超限立即失败并清理半成品。解包后的 `sha256_tree` 仍是最终完整性校验，但不替代解包过程限制。
+
+`sha256_tree` 对普通文件保持 `相对路径\0文件摘要\n`；符号链接写成 `相对路径\0link:目标\n`。无符号链接的目录树哈希与旧版本完全一致，因此已有清单不需要重算。
 
 ## 6. RLDP2 与 memory budget
 

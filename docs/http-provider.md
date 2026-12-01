@@ -56,10 +56,12 @@ struct HttpResponse {
 ## 3. 清单获取
 
 1. 按顺序尝试 `manifest_url` 与 `manifest_urls`（去重）；每次尝试都重新校验 URL scheme。
-2. `GET` 到内存（`output_path` 为空）。
+2. `GET` 到内存（`output_path` 为空），传输层在写入 body 前检查 `max_body_bytes`：
+   清单默认 8 MiB、签名默认 64 KiB，可在 `HttpProviderOptions` 调整。`FileSystemProvider`
+   对本地 `manifest.json` 和签名文件使用同一上限。
 3. 复检 `final_url` 的 scheme。
 4. 非 `200`：可重试状态码（408/425/429/5xx）按 `max_attempts` 退避重试。
-5. `200`：把原始字节交给 `parse_manifest()`；解析失败直接返回，不换源（避免掩盖发布错误）。
+5. `200`：把原始字节交给 `parse_manifest()`；JSON 解析有 64 层嵌套上限，解析失败直接返回，不换源（避免掩盖发布错误）。
 6. 若清单含 `signature_url`：按**成功清单地址**解析并再次校验 scheme，拉取签名资源，
    去掉首尾空白后写入 `ManifestBundle::info.signature`；签名缺失/为空时换下一个清单地址。
 7. 验签由 `UpdateManager` 完成，签名覆盖的是清单的原始字节。

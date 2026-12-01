@@ -544,12 +544,17 @@ v2 已实现：
 - `ApplyPolicy` 要求绝对安装根、非文件系统根、安装根父目录可写和安全相对 `relaunch_exe`，并检查链接/reparse point。
 - helper protocol 2 只从受保护 HelperConfig 获取路径、公钥、降权身份和资源策略；payload 先复制到特权事务目录再校验。
 - payload 在安装卷物化并重算哈希，之后换入/备份/回滚全部同卷 rename；事务实体和 revision 用于崩溃恢复。
-- 归档在进程内使用固定 vendored 依赖，拒绝路径逃逸、链接、特殊文件、冲突，并限制条目、单文件、总字节和压缩比；
+- 归档在进程内使用固定 vendored 依赖，拒绝路径逃逸、绝对/越界链接、硬链接、特殊文件和冲突，并限制条目、单文件、总字节和压缩比；
   签名清单的 `expanded_size` 必须精确匹配实际输出。
+- 清单/签名在验签前读取，因此 HTTP 响应体、本地清单文件、JSON 嵌套层级都有硬上限；超限直接按非法清单拒绝。
+- POSIX 上保留目标为相对路径且不逃逸安装根的符号链接，macOS `.app` 的 `Versions/Current` 等结构无需解引用；
+  Windows 更新包仍拒绝符号链接/reparse point。
 - 健康使用 nonce/update_id/build/PID/启动标识校验的 ready/failure IPC；错误握手、早退、EOF、超时进入回滚。
 - 回滚采用 `install → rejected`、`old → install`，失败保留旧实体并维持可重试 `rollback_pending`，不强杀业务应用。
 - `committed` 幂等；`ApplyPolicy::keep_backups=0` 时提交后清理 `old`，非零时保留本次旧实体，`rejected` 在提交时清理。
 - 防降级、渠道/灰度、多 CDN、密钥轮换和最低系统/架构过滤不会降低签名与哈希要求。
+- 更新器和 helper 在 `prepared` 阶段读取 `work_root/applied-build.json`，拒绝低于已成功提交 build 的安装，
+  防止重放历史签名清单把系统级安装降级；该文件与 `update-state.json` 分离，只记录真正提交过的 build。
 - 文件级增量逐文件校验，删除路径必须是安全相对路径；RLDP2 校验基线、结果大小/哈希、操作边界和尾随数据，
   生成与应用采用有界内存，最终目录树哈希继续兜底。
 - 平台签名和身份一致性在重启前校验；失败不会启动未通过策略的新程序。
@@ -1019,6 +1024,8 @@ UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢�
 **macOS**
 
 - 目录模式替换整个 `.app`：先物化到安装根旁事务目录，再通过同卷 rename 换入；失败按事务实体恢复。
+- `.app`/framework 内的安全相对符号链接（如 `Versions/Current`）会被保留并计入目录树哈希，无需在打包时解引用；
+  绝对路径、含反斜杠或逃逸安装根的目标仍会被拒绝。
 - 开启 `require_platform_signature` 后，更新器在替换后自动执行 `codesign --verify --deep --strict`；
   再做公证评估需开启 `require_notarization`（`spctl --assess --type execute`）。ad-hoc 签名只适合本地验证。
 - 替换前后都要处理 quarantine / App Translocation。
@@ -1132,6 +1139,10 @@ sudo platform/linux/install-helper.sh \
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；Rust 绑定、
   MSRV 与发布节奏由 relayup-rs 负责。
 - **HTTP 边界**：代理配置、SPKI pinning 和 HTTP/2 调优尚未实现；详见 [http-provider.md](docs/http-provider.md)。
+- **符号链接边界**：POSIX 只保留目标为相对路径且不逃逸安装根的链接；Windows 更新包仍拒绝符号链接/reparse point，
+  因此 Windows 产物不能携带链接，macOS `.app` framework 的 `Versions/Current` 等结构可直接打包。
+- **清单资源上限**：清单默认 8 MiB、签名默认 64 KiB、JSON 嵌套 64 层；超过即按非法清单拒绝，
+  需要更大清单时通过 `HttpProviderOptions` 调整，但本地 `FileSystemProvider` 始终使用固定上限。
 
 ---
 

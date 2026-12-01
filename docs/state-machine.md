@@ -30,7 +30,8 @@ Checking/Staging → Cancelled；任意状态调用 shutdown() → Closed
 
 ### 1.2 转换守卫
 
-- `check()` 对清单**原始字节**验签，然后执行版本/build 比较、防降级、渠道/灰度、跳过版本、最低系统和架构过滤。状态文件默认为 `work_root/update-state.json`；状态损坏 fail closed。
+- `check()` 对清单**原始字节**验签，然后执行版本/build 比较、防降级、渠道/灰度、跳过版本、最低系统和架构过滤。状态文件默认为 `work_root/update-state.json`；状态损坏 fail closed。清单解析前受响应体/文件大小与 JSON 嵌套深度上限约束。
+- 更新器和 helper 处理 `prepared` journal 前读取 `work_root/applied-build.json`，目标 build 低于已提交 build 时拒绝；该状态在 `commit_transaction` 落 committed 前写入。
 - `download_and_stage()` 只接受本次 `Available` 对应的信息。staging 位于 `work_root/stage-<version>`，每次从空目录开始。
 - 全量目录重算 `sha256_tree`，普通文件重算 `sha256_file`。归档必须先通过签名清单的 `expanded_size` 和实际解包资源限制。
 - 增量按当前 build 精确选择 `artifact.deltas` 基线；没有匹配基线时回退全量 `artifact.url`。文件替换、删除和 RLDP2 应用完成后必须匹配目标目录树哈希。
@@ -44,7 +45,7 @@ Checking/Staging → Cancelled；任意状态调用 shutdown() → Closed
 
 交接 journal 为 `work_root/journal-<update_id>.json`。`update_id` 由 product、签名清单原始字节和签名经带域分隔的 SHA-256 派生。
 
-journal 只描述已签名更新和恢复状态，不授权本地执行路径。直接模式由 `UpdateOptions` / 更新器参数形成 `ApplyPolicy`；bootstrap 原样转发；helper 从受保护的 `HelperConfig` 构造。`relaunch_exe` 必须是安装根内安全相对路径，安装根父目录必须可写，根目录、符号链接/reparse point 和越界路径会被拒绝。
+journal 只描述已签名更新和恢复状态，不授权本地执行路径。直接模式由 `UpdateOptions` / 更新器参数形成 `ApplyPolicy`；bootstrap 原样转发；helper 从受保护的 `HelperConfig` 构造。`relaunch_exe` 必须是安装根内安全相对路径，安装根父目录必须可写，根目录、符号链接/reparse point 和越界路径会被拒绝。安装根内部的 payload 允许 POSIX 安全相对符号链接，但绝对/越界目标会被拒绝。
 
 helper protocol 2 请求只携带 `Journal + payload_path`。helper 先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；用户可写 staging 不会直接 rename 到系统安装目录。
 

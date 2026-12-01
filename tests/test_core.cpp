@@ -15,6 +15,18 @@ void test_sha256()
     write_text(root / "a.txt", "changed");
     auto third = relayup::sha256_tree(root);
     CHECK(third.ok() && third.value() != first.value());
+
+#ifndef _WIN32
+    // 安全相对链接计入树哈希；逃逸链接必须拒绝。
+    std::error_code link_ec;
+    std::filesystem::create_symlink("a.txt", root / "safe-link", link_ec);
+    CHECK(!link_ec);
+    auto with_link = relayup::sha256_tree(root);
+    CHECK(with_link.ok() && with_link.value() != third.value());
+    std::filesystem::create_symlink("../escape", root / "bad-link", link_ec);
+    CHECK(!link_ec);
+    CHECK(!relayup::sha256_tree(root).ok());
+#endif
     remove_tree(root);
 }
 

@@ -1,6 +1,8 @@
 #include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
 
+#include "fs_links.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -175,35 +177,67 @@ Result<std::string> sha256_file(const std::filesystem::path &path)
 Result<std::string> sha256_tree(const std::filesystem::path &root)
 {
     std::error_code ec;
-    if (!std::filesystem::is_directory(root, ec))
+    const auto root_status = std::filesystem::symlink_status(root, ec);
+    if (ec || !std::filesystem::is_directory(root_status))
         return make_error(ErrorCode::NotFound, "目录不存在：" + path_to_utf8(root), "hash");
 
-    std::vector<std::filesystem::path> files;
+    struct Entry {
+        std::filesystem::path path;
+        std::string relative;
+        bool link = false;
+        std::string link_target;
+    };
+
+    std::vector<Entry> entries;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
          it.increment(ec)) {
-        if (it->is_symlink(ec))
-            return make_error(ErrorCode::InvalidManifest,
-                              "更新包内不允许符号链接：" + path_to_utf8(it->path()), "hash");
-        if (it->is_regular_file(ec))
-            files.push_back(it->path());
+        const bool is_link = it->is_symlink(ec);
+        std::filesystem::path relative =
+            is_link ? it->path().lexically_relative(root)
+                    : std::filesystem::relative(it->path(), root, ec);
+        if (relative.empty() || (!is_link && ec))
+            return make_error(ErrorCode::Internal,
+                              "计算相对路径失败：" + path_to_utf8(it->path()), "hash");
+        if (is_link) {
+            if (!detail::kPayloadSymlinksAllowed)
+                return make_error(ErrorCode::InvalidManifest,
+                                  "当前平台更新包不允许符号链接：" + path_to_utf8(it->path()),
+                                  "hash");
+            const auto target = std::filesystem::read_symlink(it->path(), ec);
+            if (ec)
+                return make_error(ErrorCode::Internal,
+                                  "读取符号链接失败：" + path_to_utf8(it->path()), "hash");
+            auto valid = detail::validate_link_target(relative, target, "hash");
+            if (!valid)
+                return valid.error();
+            entries.push_back({it->path(), relative.generic_string(), true,
+                               target.generic_string()});
+        } else if (it->is_regular_file(ec)) {
+            entries.push_back({it->path(), relative.generic_string(), false, {}});
+        }
     }
     if (ec)
         return make_error(ErrorCode::Internal, "遍历目录失败：" + path_to_utf8(root), "hash");
 
-    std::sort(files.begin(), files.end());
+    // 沿用按完整路径排序的旧语义，保证无符号链接的目录树哈希与历史版本一致。
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry &left, const Entry &right) { return left.path < right.path; });
+
     Sha256 hasher;
     hasher.update("updater-tree-v1\n");
-    for (const auto &file : files) {
-        const std::string relative =
-            std::filesystem::relative(file, root, ec).generic_string();
-        if (ec)
-            return make_error(ErrorCode::Internal, "计算相对路径失败：" + file.string(), "hash");
-        auto digest = sha256_file(file);
-        if (!digest)
-            return digest.error();
-        hasher.update(relative);
+    for (const auto &entry : entries) {
+        hasher.update(entry.relative);
         hasher.update('\0');
-        hasher.update(digest.value());
+        if (entry.link) {
+            // 链接以 "link:" 前缀参与哈希，与 64 位十六进制文件摘要不会冲突。
+            hasher.update("link:");
+            hasher.update(entry.link_target);
+        } else {
+            auto digest = sha256_file(entry.path);
+            if (!digest)
+                return digest.error();
+            hasher.update(digest.value());
+        }
         hasher.update('\n');
     }
     return hasher.finish_hex();

@@ -1,5 +1,7 @@
 #include "relayup/archive.h"
 
+#include "fs_links.h"
+
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -343,12 +345,14 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
         ++result.entries;
 
         const char *raw_name = archive_entry_pathname(entry);
+        const char *raw_link = archive_entry_symlink(entry);
         const auto type = archive_entry_filetype(entry);
         const bool directory = type == AE_IFDIR;
-        if (!raw_name || archive_entry_symlink(entry) || archive_entry_hardlink(entry) ||
-            (type != AE_IFREG && !directory))
+        const bool link = raw_link != nullptr;
+        if (!raw_name || archive_entry_hardlink(entry) ||
+            (type != AE_IFREG && !directory && !(link && type == AE_IFLNK)))
             return fail(archive_error("归档包含链接或特殊文件"));
-        auto normalized = normalize_entry(raw_name, directory);
+        auto normalized = normalize_entry(raw_name, directory && !link);
         if (!normalized)
             return fail(normalized.error());
         if (normalized.value().empty()) {
@@ -358,7 +362,7 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
         }
 
         const std::string key = conflict_key(normalized.value());
-        auto conflict = check_conflict(entries, key, !directory);
+        auto conflict = check_conflict(entries, key, !directory || link);
         if (!conflict)
             return fail(conflict.error());
         const std::filesystem::path relative(normalized.value());
@@ -366,7 +370,25 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
         if (!parents)
             return fail(parents.error());
         const std::filesystem::path output_path = dest / relative;
-        if (directory) {
+        if (link) {
+            if (!detail::kPayloadSymlinksAllowed)
+                return fail(archive_error("当前平台归档不允许符号链接"));
+            auto valid = detail::validate_link_target(relative,
+                                                      std::filesystem::path(raw_link), "extract");
+            if (!valid)
+                return fail(valid.error());
+            const auto status = std::filesystem::symlink_status(output_path, ec);
+            if (!ec && std::filesystem::exists(status))
+                return fail(archive_error("解包链接已存在：" + output_path.string()));
+            ec.clear();
+            std::filesystem::create_symlink(raw_link, output_path, ec);
+            if (ec)
+                return fail(make_error(ErrorCode::PermissionDenied,
+                                       "创建归档符号链接失败：" + ec.message(), "extract", false,
+                                       ec.value()));
+            if (archive_read_data_skip(reader.get()) != ARCHIVE_OK)
+                return fail(archive_error("跳过归档符号链接失败", reader.get()));
+        } else if (directory) {
             std::filesystem::create_directory(output_path, ec);
             if (ec)
                 return fail(make_error(ErrorCode::PermissionDenied,
@@ -386,7 +408,7 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
             if (!restored)
                 return fail(restored.error());
         }
-        entries.emplace(key, !directory);
+        entries.emplace(key, !directory || link);
     }
     if (archive_read_close(reader.get()) != ARCHIVE_OK)
         return fail(archive_error("归档结尾校验失败", reader.get()));

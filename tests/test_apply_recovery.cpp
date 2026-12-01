@@ -783,7 +783,32 @@ void test_apply_downgrade_rejected()
     remove_tree(fixture.root);
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
+void test_apply_preserves_safe_symlinks()
+{
+    auto fixture = make_apply_fixture("apply-safe-symlink");
+    std::error_code ec;
+    std::filesystem::create_symlink("new.txt", fixture.payload / "new-link", ec);
+    CHECK(!ec);
+    auto digest = relayup::sha256_tree(fixture.payload);
+    CHECK(digest.ok());
+    auto binding = make_test_journal("demo", digest.value());
+    fixture.binding = binding;
+    fixture.journal_path = fixture.work / "journal-symlink.json";
+    CHECK(relayup::write_journal(binding.journal, fixture.journal_path).ok());
+    fixture.policy.manifest_public_key = binding.key.public_key_base64();
+
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto applied =
+        relayup::apply_journal(binding.journal, fixture.journal_path, fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
+    CHECK(applied.ok());
+    CHECK(std::filesystem::is_symlink(fixture.install / "new-link"));
+    CHECK(read_text(fixture.install / "new-link") == "new");
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    remove_tree(fixture.root);
+}
+
 void test_apply_single_file_commit()
 {
     auto fixture = make_apply_fixture("apply-single-file", true);

@@ -1,5 +1,6 @@
 #include "relayup/update_manager.h"
 
+#include "fs_links.h"
 #include "relayup/binary_delta.h"
 #include "relayup/path_utf8.h"
 #include "relayup/random.h"
@@ -13,8 +14,8 @@
 namespace relayup {
 namespace {
 
-Result<void> copy_tree_no_links(const std::filesystem::path &source,
-                                const std::filesystem::path &destination)
+Result<void> copy_delta_base_tree(const std::filesystem::path &source,
+                                  const std::filesystem::path &destination)
 {
     std::error_code ec;
     std::filesystem::create_directories(destination, ec);
@@ -24,14 +25,18 @@ Result<void> copy_tree_no_links(const std::filesystem::path &source,
 
     for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
          it.increment(ec)) {
-        if (it->is_symlink(ec))
-            return make_error(ErrorCode::InvalidManifest,
-                              "旧安装目录中不允许符号链接：" + path_to_utf8(it->path()), "delta");
-        const auto relative = std::filesystem::relative(it->path(), source, ec);
-        if (ec)
+        const bool is_link = it->is_symlink(ec);
+        std::filesystem::path relative =
+            is_link ? it->path().lexically_relative(source)
+                    : std::filesystem::relative(it->path(), source, ec);
+        if (relative.empty() || (!is_link && ec))
             return make_error(ErrorCode::Internal, "计算增量相对路径失败", "delta");
         const auto target = destination / relative;
-        if (it->is_directory(ec)) {
+        if (is_link) {
+            auto copied = detail::copy_symlink(it->path(), target, relative, "delta");
+            if (!copied)
+                return copied.error();
+        } else if (it->is_directory(ec)) {
             std::filesystem::create_directories(target, ec);
             if (ec)
                 return make_error(ErrorCode::PermissionDenied,
@@ -222,7 +227,8 @@ Result<std::filesystem::path> download_delta_file(const DeltaFile &file, std::si
         return staged.error();
 
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(staged.value(), ec))
+    if (!std::filesystem::is_regular_file(staged.value(), ec) ||
+        std::filesystem::is_symlink(staged.value(), ec))
         return make_error(ErrorCode::InvalidManifest,
                           "delta 文件不是普通文件：" + file.path, "delta");
     return staged.take();
@@ -234,7 +240,9 @@ Result<void> install_patched_file(const DeltaFile &file, const std::filesystem::
                                   const std::filesystem::path &download_root, std::size_t index)
 {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(target, ec))
+    const auto target_status = std::filesystem::symlink_status(target, ec);
+    if (ec || !std::filesystem::is_regular_file(target_status) ||
+        std::filesystem::is_symlink(target_status))
         return make_error(ErrorCode::HashMismatch, "增量补丁缺少基线文件：" + file.path,
                           "delta");
     auto base_hash = sha256_file(target);
@@ -278,7 +286,18 @@ Result<void> install_delta_file(const DeltaFile &file, const std::filesystem::pa
                                 const std::filesystem::path &download_root, std::size_t index)
 {
     std::error_code ec;
+    auto safe_parent = detail::ensure_no_symlink_parent(payload, file.path, "delta");
+    if (!safe_parent)
+        return safe_parent.error();
     const std::filesystem::path target = payload / file.path;
+    // 目标本身是链接时先移除，避免 copy_file 顺着链接写到 payload 之外。
+    const auto existing = std::filesystem::symlink_status(target, ec);
+    if (!ec && std::filesystem::is_symlink(existing)) {
+        std::filesystem::remove(target, ec);
+        if (ec)
+            return make_error(ErrorCode::PermissionDenied,
+                              "移除增量旧链接失败：" + ec.message(), "delta", false, ec.value());
+    }
     std::filesystem::create_directories(target.parent_path(), ec);
     if (ec)
         return make_error(ErrorCode::PermissionDenied,
@@ -303,6 +322,9 @@ Result<void> apply_delta_deletes(const std::vector<std::string> &deletes,
         if (!is_safe_artifact_url(path))
             return make_error(ErrorCode::InvalidManifest, "delta 删除路径不安全：" + path,
                               "delta");
+        auto safe_parent = detail::ensure_no_symlink_parent(payload, path, "delta");
+        if (!safe_parent)
+            return safe_parent.error();
         std::filesystem::remove_all(payload / path, ec);
         ec.clear();
     }
@@ -433,7 +455,7 @@ Result<std::filesystem::path> UpdateManager::stage_delta(
     ec.clear();
 
     // 1. 以旧安装目录为基础生成完整的新目录树。
-    auto copied = copy_tree_no_links(options_.install_root, payload);
+    auto copied = copy_delta_base_tree(options_.install_root, payload);
     if (!copied)
         return copied.error();
 

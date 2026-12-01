@@ -33,7 +33,8 @@ std::string sha256_hex(std::string_view data);
 Result<std::string> sha256_file(const std::filesystem::path &path);
 
 // 目录树的稳定哈希：相对路径排序后，把路径 + 文件哈希依次喂给 SHA-256。
-// 任何符号链接都会拒绝，避免更新包通过链接逃逸安装目录。
+// POSIX 上允许目标为相对路径且不逃逸根目录的符号链接（计入 "link:" + 目标），
+// Windows 上仍拒绝符号链接；无符号链接的目录树哈希与旧版本完全一致。
 Result<std::string> sha256_tree(const std::filesystem::path &root);
 
 } // namespace relayup

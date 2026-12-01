@@ -83,6 +83,7 @@ int main()
         test_manager_handoff_policy();
         test_manager_single_file_stage();
 #if !defined(_WIN32)
+        test_apply_preserves_safe_symlinks();
         test_apply_single_file_commit();
         test_apply_single_file_rollback();
 #endif

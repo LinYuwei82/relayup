@@ -4,6 +4,8 @@
 #include "relayup/mini_json.h"
 #include "relayup/sha256.h"
 
+#include "fs_links.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -268,14 +270,18 @@ Result<void> copy_tree(const std::filesystem::path &source, const std::filesyste
 
     for (std::filesystem::recursive_directory_iterator it(source, ec), end; !ec && it != end;
          it.increment(ec)) {
-        if (it->is_symlink(ec))
-            return make_error(ErrorCode::InvalidManifest,
-                              "产物中不允许符号链接：" + it->path().string(), "stage");
-        const auto relative = std::filesystem::relative(it->path(), source, ec);
-        if (ec)
+        const bool is_link = it->is_symlink(ec);
+        std::filesystem::path relative =
+            is_link ? it->path().lexically_relative(source)
+                    : std::filesystem::relative(it->path(), source, ec);
+        if (relative.empty() || (!is_link && ec))
             return make_error(ErrorCode::Internal, "计算相对路径失败", "stage");
         const auto target = dest / relative;
-        if (it->is_directory(ec)) {
+        if (is_link) {
+            auto copied = detail::copy_symlink(it->path(), target, relative, "stage");
+            if (!copied)
+                return copied.error();
+        } else if (it->is_directory(ec)) {
             std::filesystem::create_directories(target, ec);
             if (ec)
                 return make_error(ErrorCode::PermissionDenied, "创建目录失败：" + ec.message(),
@@ -431,6 +437,13 @@ Result<std::filesystem::path> FileSystemProvider::stage_artifact(
     std::error_code ec;
     if (!std::filesystem::exists(source, ec))
         return make_error(ErrorCode::NotFound, "产物不存在：" + source.string(), "stage");
+    // 产物根路径本身不能是符号链接，避免把读取带出 provider 根目录。
+    const auto source_status = std::filesystem::symlink_status(source, ec);
+    if (ec)
+        return make_error(ErrorCode::NotFound, "无法读取产物状态：" + source.string(), "stage");
+    if (std::filesystem::is_symlink(source_status))
+        return make_error(ErrorCode::InvalidManifest,
+                          "产物根路径不能是符号链接：" + source.string(), "stage");
 
     std::filesystem::create_directories(staging_root, ec);
     if (ec)

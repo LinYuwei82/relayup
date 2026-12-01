@@ -69,9 +69,31 @@ void check_links_and_special_files(const std::filesystem::path &root)
     CHECK(!zip_link.ok());
     CHECK(!std::filesystem::exists(root / "symlink-out"));
 
+#ifndef _WIN32
+    // 安全的相对符号链接必须保留，macOS .app framework 依赖这种结构。
+    CHECK(make_tar_entries(root / "safe-link.tar",
+                           {{"target", "x", "", '0'}, {"link", "", "target", '2'}}));
+    auto tar_out = relayup::extract_archive(root / "safe-link.tar", root / "safe-link-out");
+    CHECK(tar_out.ok());
+    CHECK(std::filesystem::is_symlink(root / "safe-link-out" / "link"));
+    CHECK(read_text(root / "safe-link-out" / "link") == "x");
+
+    // ZIP 的符号链接目标存放在文件数据里。
+    CHECK(make_zip_entries(root / "safe-link.zip",
+                           {{"target", "x", "", '0'}, {"link", "target", "", '2'}}));
+    auto zip_out = relayup::extract_archive(root / "safe-link.zip", root / "safe-link-zip-out");
+    CHECK(zip_out.ok());
+    CHECK(std::filesystem::is_symlink(root / "safe-link-zip-out" / "link"));
+#else
+    CHECK(make_tar_entries(root / "symlink.tar",
+                           {{"target", "x", "", '0'}, {"link", "", "target", '2'}}));
+    CHECK(!relayup::extract_archive(root / "symlink.tar", root / "symlink-tar-out").ok());
+#endif
+
     const std::vector<TestArchiveEntry> special = {
-        {"target", "x", "", '0'}, {"link", "", "target", '2'},
-        {"hard", "", "target", '1'}, {"fifo", "", "", '6'}};
+        {"target", "x", "", '0'},
+        {"hard", "", "target", '1'},
+        {"fifo", "", "", '6'}};
     for (std::size_t i = 1; i < special.size(); ++i) {
         const auto archive = root / ("special-" + std::to_string(i) + ".tar");
         const auto dest = root / ("special-" + std::to_string(i));
