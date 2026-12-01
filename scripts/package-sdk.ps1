@@ -67,7 +67,9 @@ The source archive is published in the same release batch as this SDK.
   $archive = Join-Path $outDir "$stageName.zip"
   Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
   $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
-  "$hash  $stageName.zip" | Set-Content -Encoding ascii (Join-Path $outDir "SHA256SUMS-sdk-windows.txt")
+  # Set-Content 在 Windows 写 CRLF，Linux/macOS 的 sha256sum -c 会把 \r 当作
+  # 文件名的一部分而失败；显式用 LF 写入。
+  [IO.File]::WriteAllText((Join-Path $outDir "SHA256SUMS-sdk-windows.txt"), "$hash  $stageName.zip`n")
   Write-Host "SDK: $archive"
 } finally {
   if ($KeepStage) { Write-Host "临时目录保留: $work" } else { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
