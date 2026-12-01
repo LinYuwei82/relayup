@@ -167,6 +167,8 @@ private:
     UpdateState state_ = UpdateState::Idle;
     // check() 传入的当前 build，增量更新用它判断 base_build 是否匹配。
     std::int64_t current_build_ = 0;
+    // check() 传入的当前版本，写入 journal 的 from_version 供回滚排障。
+    std::string current_version_;
     // 最近一次验签通过的清单，用于写 journal 签名绑定。
     std::string manifest_raw_;
     std::string manifest_signature_;

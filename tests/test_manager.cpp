@@ -74,6 +74,10 @@ void test_manager_state_machine()
     auto staged = manager.download_and_stage(checked.value().info);
     CHECK(staged.ok());
     CHECK(manager.state() == relayup::UpdateState::Staged);
+    // journal 必须记录来源版本，供回滚排障；此前恒为空/0。
+    CHECK(staged.ok() && staged.value().journal.from_version == "1.0.0");
+    CHECK(staged.ok() && staged.value().journal.from_build == 1);
+    CHECK(staged.ok() && staged.value().journal.to_build == checked.value().info.build);
 
     auto recheck = manager.check("1.0.0", 1);
     CHECK(!recheck.ok());

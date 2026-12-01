@@ -361,6 +361,7 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, std::
         return make_error(ErrorCode::Cancelled, "已取消", "check");
     }
     current_build_ = current_build;
+    current_version_ = std::string(current_version);
     have_manifest_binding_ = false;
     if (!provider_ || !verifier_) {
         finish(UpdateState::Failed);

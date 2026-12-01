@@ -161,12 +161,13 @@ struct ManifestBinding {
 Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
                       const std::filesystem::path &staging_root,
                       const std::filesystem::path &payload, const StagedPayload &payload_info,
-                      const ManifestBinding &binding)
+                      const ManifestBinding &binding, std::string_view from_version,
+                      std::int64_t from_build)
 {
     Journal journal;
     journal.product = options.product;
-    journal.from_version = "";
-    journal.from_build = 0;
+    journal.from_version = std::string(from_version);
+    journal.from_build = from_build;
     journal.to_version = info.version;
     journal.to_build = info.build;
     journal.artifact_sha256 = payload_info.sha256;
@@ -429,7 +430,8 @@ Result<StagedUpdate> UpdateManager::download_and_stage(const UpdateInfo &info,
     }
 
     Journal journal = build_journal(options_, info, staging_root, staged.value(),
-                                    payload_info.value(), binding);
+                                    payload_info.value(), binding, current_version_,
+                                    current_build_);
     auto update = finalize_staged(options_, info, staging_root, staged.take(),
                                   std::move(journal));
     if (!update) {
