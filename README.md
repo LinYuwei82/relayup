@@ -398,6 +398,9 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 ```
 
 - 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
+- 重试：默认 4 次（含首次），按 URL 计额度；退避为 `500ms × 2^min(attempt,4)`，默认实际等待 500ms/1s/2s，公式封顶 8s；
+  无抖动、不读取 `Retry-After`。可重试 408/425/429/5xx 与 `Network`/`Timeout`。短于自身 `Content-Length` 的响应即使有推进
+  也计一次失败；`verify_downloaded_file` 的「未完成」分支为不可重试的 `InvalidState`。
 - 多 CDN：`manifest_urls` 依次回退清单；产物清单可写 `mirrors` / `urls` 数组，网络、HTTP、404 或哈希失败时按序切换，
   本地磁盘/权限错误与取消不会触发切换。
 - 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
@@ -563,7 +566,8 @@ v2 已实现：
 生产仍须注意：
 
 1. 普通用户模式不承诺抵御同权限本地攻击者；该威胁模型必须使用特权 helper，并保护配置、事务目录和客户端身份。
-2. 优先最小权限用户级安装；系统级安装使用本文的三平台 helper，不以广泛可写目录替代权限边界。
+2. 优先最小权限用户级安装；macOS/Windows 的系统级安装使用对应平台的 helper，不以广泛可写目录替代权限边界。
+   Linux 只承诺用户级安装，系统级安装不在承诺范围。
 3. 日志不要打印令牌、URL 签名参数或其他敏感信息。
 4. 框架不强杀业务应用；发布前必须测试应用协作退出、pending 恢复与目标平台文件占用场景。
 
@@ -688,10 +692,22 @@ C ABI 5 与纯 C 冒烟测试。
 
 CI 的 [release.yml](.github/workflows/release.yml) 明确分成两段：
 
-- **推送 `v*` tag**：三平台构建 + `ctest` + 打包（含 SDK）并上传 Actions artifacts；**不创建 GitHub/Gitee Release**。
-- **手动 `workflow_dispatch`，输入已构建成功的 tag**：下载该 tag 构建 run 的 artifacts，不重复编译；
-  校验源码包与三平台 SDK 后创建 GitHub Release，并同步 Gitee。手动发布要求配置 `GITEE_TOKEN`，
+- **推送 `v*` tag**：CI 构建源码包、Windows 与 Linux 产物及 SDK，执行 `ctest` 并上传 Actions artifacts；
+  **不创建 GitHub/Gitee Release**。macOS 打包 job 保留为参考实现但置 `if: false`，不参与 CI 构建。
+- **手动 `workflow_dispatch`，输入已构建成功的 tag**：下载该 tag 构建 run 的 `relayup-source`、
+  `relayup-windows`、`relayup-linux` artifacts，不重复编译；macOS 产物与 macOS SDK 缺失时只记录
+  notice 并继续，其余资产校验后创建 GitHub Release 并同步 Gitee。手动发布要求配置 `GITEE_TOKEN`，
   缺 token 直接失败，避免只发一半。
+
+macOS 包统一在本机构建、签名与公证，不使用 GitHub macOS runner：该 runner 反复在排队约 15 分钟后
+超时被取消。本机流程是在 tag 提交上运行 `scripts/package-macos.sh --version <tag> --output dist/<tag>`，
+脚本默认做 Release 构建、逐二进制 `codesign`、生成 tar.gz/dmg、`notarytool submit --wait`、
+`stapler staple` 并写出 `SHA256SUMS-macos.txt`；随后用 `gh release upload <tag> ...` 补传 macOS 资产，
+再按 Gitee 发布流程补传。CI 的 `package-macos` job 只是这份流程的参考实现。
+
+并发组：`ci.yml` 按 `github.ref` 分组并 `cancel-in-progress: true`，同一 ref 的新 run 会取消旧 run；
+`release.yml` 按 tag 分组（手动 dispatch 取 `inputs.tag`）且 `cancel-in-progress: false`，tag 构建与
+手动发布会在同一组内排队，不会把正在上传的发布打断。
 
 本机 `scripts/release-local.sh` 仍是可选的本机发布路径，适合离线或需要人工检查的场景；它不是 CI 的前置条件。
 本机脚本不会创建或推送 tag；`--build-only` 时从 HEAD 构建，因此打 tag 前需确认 HEAD 未变化。
@@ -701,7 +717,8 @@ SSH 只走密钥（BatchMode），凭据只读 `GH_TOKEN` / `GITEE_TOKEN`。
 产物（CI 与本机脚本同一命名）：
 
 - 源码：`relayup-<tag>-source.tar.gz` 与 `SHA256SUMS-source.txt`，由 `git archive` 生成。
-- macOS：`relayup-<tag>-macos-<arch>.tar.gz` 与同名 `.dmg`（当前构建机为 arm64）。
+- macOS：`relayup-<tag>-macos-<arch>.tar.gz` 与同名 `.dmg`，由本机构建、签名、公证后补传；
+  CI tag 构建 run 不含该资产（当前构建机为 arm64）。
 - Windows：`relayup-<tag>-windows-x64.zip`（未做 Authenticode 签名时如实标注）。
 - Linux：`relayup-<tag>-linux-x86_64.tar.gz`（不产出 deb/AppImage）。
 - **SDK**：`relayup-<tag>-sdk-<platform>-<arch>.tar.gz`（Windows 为 `.zip`），包含
@@ -723,7 +740,8 @@ git push origin v0.3.5 && git push github v0.3.5
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
 缺少证书、公证凭据或 `codesign`/`hdiutil`/`stapler`/`spctl` 任一工具时，`scripts/preflight-release.sh`
-与 CI 的 macOS 打包 job 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
+与本机 `scripts/package-macos.sh` 都会直接失败，不会产出可发布产物，也没有降级继续的开关。
+CI 中保留的 macOS 打包 job 仅作参考实现（`if: false`），不参与实际发布。
 本机自测只能用 `scripts/package-macos.sh --unsigned`：产物名带 `-UNSIGNED`，不生成 dmg 与发布校验和，
 且禁止写入 `dist` 或上传为发行资产。
 
@@ -1068,7 +1086,11 @@ sudo platform/macos/install-helper.sh \
 - 完整接入步骤、清单示例、回滚/崩溃恢复与排障见
   [docs/linux-single-file.md](docs/linux-single-file.md)。
 
-**Linux 特权服务（systemd + Unix socket）**
+**Linux 特权服务（实现参考，不在承诺范围）**
+
+> Linux 只承诺用户级安装：安装根位于当前用户可写目录，不需要 root、systemd、helper 或 polkit agent。
+> 系统级安装（`/opt` 等目录 + systemd 服务）当前不受支持；下面的脚本仅作实现参考，预检失败会明确
+> 报错退出，写入阶段失败会回滚，详见手册 9.2。
 
 ```bash
 sudo platform/linux/install-helper.sh \
@@ -1102,8 +1124,8 @@ sudo platform/linux/install-helper.sh \
   `ready` 之后所有换入/回滚 rename 都发生在安装卷内。
 - `keep_backups=0` 在提交时清理 `old`，非零保留本次旧实体；它不实现按时间或容量的备份配额。
 - 系统级安装目录（macOS `/Applications`、Windows `Program Files`、Linux `/opt`）通常不可写：
-  直接模式要求安装根父目录可写，否则应使用 macOS XPC/LaunchDaemon、Windows UAC helper 或
-  Linux systemd/Unix socket helper。helper 只接受签名更新和 payload 引用，路径来自受保护配置。
+  直接模式要求安装根父目录可写，否则应使用 macOS XPC/LaunchDaemon 或 Windows UAC helper。
+  Linux 系统级安装不在承诺范围内，应把安装根放在当前用户可写目录做用户级安装。
 
 ---
 

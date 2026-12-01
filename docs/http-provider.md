@@ -85,6 +85,31 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
 发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
 → 生成 `manifest.sig`，清单内写 `"signature_url": "manifest.sig"`。
 
+### 3.2 重试与退避
+
+清单、detached 签名和产物下载共用 `HttpProviderOptions` 的重试参数：
+
+- `max_attempts` 默认 **4**，包含首次请求；对单个 URL 最多发起 4 次请求。重试额度按 URL 计，
+  切换清单地址或产物镜像后重新计算。
+- 第 `attempt` 次重试前等待 `retry_delay × 2^min(attempt, 4)`（`attempt` 从 0 起），`retry_delay` 默认 **500ms**。
+  默认 4 次请求只产生 3 次退避，依次为 **500ms、1s、2s**（首次请求不等待）；公式上限 **8s**，
+  调大 `max_attempts` 后才会出现 4s 与 8s。
+- 退避**无抖动**，也**不读取 `Retry-After`**；服务器返回该响应头不会改变等待时间。
+- 可重试集合：HTTP **408 / 425 / 429 / 5xx**，以及传输层的 **`Network` / `Timeout`**
+  （或 `Error::retryable == true`）。`Cancelled` 永不重试；其余 4xx、清单/签名/哈希错误、
+  本地磁盘与权限错误也不重试。
+- 清单与签名请求在 `fetch_text()` 内重试；产物下载在主循环内重试，两者使用同一公式与上限。
+
+产物下载的失败计数另有三条规则：
+
+1. 只有本轮 `.part` 相对上一轮**确有增长**，且本次响应字节数**不小于自身声明的
+   `Content-Length`**（不是短包）时，才把连续失败计数清零。短包即使有推进也按一次失败退避，
+   避免主循环无退避地反复请求到 10 万次上限。
+2. 产物下载遇到 `416` 会先删除 `.part`/`.meta` 再从 0 重试，同样消耗一次重试额度。
+3. `verify_downloaded_file()` 的「已下载字节小于总长度」分支返回 **`InvalidState`** 且不可重试。
+   主循环只在收满总长度（服务器或清单声明）或两者都未声明时退出；走到该分支说明内部状态不一致，
+   不能用 `Network` 重试掩盖。
+
 ## 4. 产物下载与断点续传
 
 ### 4.1 缓存文件
@@ -127,7 +152,7 @@ If-Range: <ETag 或 Last-Modified>
 | `206` | 服务器返回剩余范围 | 校验 `Content-Range` 起点 == existing；追加 `.chunk` 到 `.part` |
 | `200` | 服务器忽略 Range 或首次请求 | 用 `.chunk` 覆盖 `.part`，重置 ETag/总大小 |
 | `416` | 范围不可满足（缓存过期/文件变小） | 删除 `.part`/`.meta`，从 0 重试 |
-| 408/425/429/5xx | 临时错误 | 保留 `.part`，退避重试 |
+| 408/425/429/5xx | 临时错误 | 保留 `.part`，按 3.2 退避重试 |
 | 其他 4xx | 永久错误 | 返回 `HttpStatus` |
 
 4. 每次成功响应后更新 `.meta`，并检查：
@@ -156,7 +181,7 @@ If-Range: <ETag 或 Last-Modified>
 - 证书链、主机名、有效期由系统传输层校验：
   - macOS：`NSURLSession`，证书错误映射为 `Network`；
   - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`；
-  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network` 且不重试。
+  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network`；按 3.2 的 `Network` 规则重试到上限。
 - 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
@@ -170,7 +195,7 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 - 备案：已通过，备案/许可证编号 **粤ICP备2026190345号**，审核通过日期 **2026-11-25**。
 - 证书：DigiCert DV，`CN=dl.xiaotu.online`（SAN 含 `www.dl.xiaotu.online`），有效期至 **2027-02-12**；
   证书手动上传并绑定在 OSS 自定义域名上，**不是自动续期**，到期前必须重新签发并更新绑定，否则 TLS 校验失败、
-  `HttpProvider` 会按不可重试的 `Network` 错误中止。
+  `HttpProvider` 会按 `Network` 重试到 `max_attempts` 上限后中止。
 - `pre.xiaotu.online` 指向站点 bucket `xiaotu-site-sz`，不承载更新 feed，不要往那里放测试或发布产物。
 - `dl.xiaotu.com` / `pre.xiaotu.com` 无 DNS 记录，不可用；不要把基址写回 `.com`。
 
@@ -205,7 +230,7 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 - `curl_easy_init` → `curl_easy_perform`，输出文件用 `fopen("wb")`，内存模式直接追加 body。
 - 跟随重定向并限制协议为 `http,https`；最终 URL 取 `CURLINFO_EFFECTIVE_URL` 供复检。
 - 进度回调同时检查 `stop_token`，取消返回 `Cancelled`。
-- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为不可重试的 `Network`。
+- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为 `Network`，按 3.2 的 `Network` 规则重试到上限。
 - 构建依赖 `libcurl` 开发包；运行依赖系统 `libcurl` 与 CA 信任库。
 
 ## 7. 与 Sparkle 的对照

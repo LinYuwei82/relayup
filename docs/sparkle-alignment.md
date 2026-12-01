@@ -50,7 +50,7 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 - **事务粒度**：目录和单文件共享同一事务状态机；work 与 install 可跨文件系统，因为换入前先物化到安装卷。
 - **增量**：支持文件级多基线 `deltas` 和 RLDP2 二进制补丁。RLDP2 生成使用显式 `memory_budget`，应用固定 64 KiB I/O 缓冲；不读取 RLDP1。
 - **健康语义**：不是健康标记文件，而是 POSIX Unix socket / Windows named pipe 的认证 ready/failure 握手。
-- **特权模式**：macOS LaunchDaemon/XPC、Windows UAC helper + 恢复任务、Linux systemd/Unix socket 均有实现；请求不接受任意 journal 路径作为授权。
+- **特权模式**：macOS LaunchDaemon/XPC、Windows UAC helper + 恢复任务、Linux systemd/Unix socket 均有实现；Linux 系统级仅作实现参考、不在承诺范围，请求不接受任意 journal 路径作为授权。
 - **清单与 UI**：使用 JSON 清单；同时提供最小 UI、控制台 prompt 和本地 WebView installer 资源。
 - **发布形态**：本仓库发布 C++ 核心与 C ABI，release 同时提供 AGPL 对应源码包和校验值；Rust 绑定由独立仓库 relayup-rs 发布。
 

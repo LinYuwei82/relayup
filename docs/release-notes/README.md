@@ -11,13 +11,26 @@ GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，
 
 发布分两段，CI 行为固定为：
 
-1. 推 `v*` tag 触发 `.github/workflows/release.yml` 的构建段：三平台构建 + `ctest` +
-   源码包 / 预编译产物 / SDK 打包，生成各平台校验和并上传 Actions artifacts。
-   **不创建或更新 GitHub/Gitee Release。**
+1. 推 `v*` tag 触发 `.github/workflows/release.yml` 的构建段：源码包、Windows 与 Linux 预编译产物
+   及对应 SDK 构建 + `ctest` + 校验和，并上传 Actions artifacts。macOS 打包 job 保留为参考实现但置
+   `if: false`，**不参与 CI 构建**。**不创建或更新 GitHub/Gitee Release。**
 2. 手动 `workflow_dispatch` 运行同一工作流并输入已构建成功的 tag：发布 job 通过 GitHub API
-   找到该 tag 的构建 run，下载其 artifacts（不重复编译），校验源码包与三平台 SDK 后创建
-   GitHub Release，并把同一批资产同步到 Gitee。**源码包、预编译产物与 SDK 属于发版必需附件，
-   必须同批上传**；AGPL 对应源码与 SDK 分开缺失时发布失败。手动发布要求配置 `GITEE_TOKEN`。
+   找到该 tag 的构建 run，下载其 `relayup-source`、`relayup-windows`、`relayup-linux` artifacts
+   （不重复编译）；macOS 产物与 macOS SDK 缺失时只记录 notice 并继续，不阻塞其余资产。
+   其余资产校验后创建 GitHub Release，并把同一批资产同步到 Gitee。**源码包、Windows/Linux
+   预编译产物与对应 SDK 属于发版必需附件，必须同批上传**；AGPL 对应源码或 Windows/Linux SDK
+   缺失时发布失败。macOS 产物与 SDK 由本机补传，不参与该批次校验。
+   手动发布要求配置 `GITEE_TOKEN`。
+
+macOS 包统一在本机构建、签名与公证，不使用 GitHub macOS runner（排队约 15 分钟即可能被
+cancelled）。流程是在 tag 提交上运行 `scripts/package-macos.sh --version <tag> --output dist/<tag>`，
+由脚本完成 Release 构建、`codesign`、tar.gz/dmg、`notarytool submit --wait`、`stapler staple` 与
+`SHA256SUMS-macos.txt`，再用 `gh release upload <tag> ...` 补传并同步到 Gitee；发布 job 缺失
+macOS 资产属预期。
+
+并发组：`ci.yml` 按 `github.ref` 分组并 `cancel-in-progress: true`，同 ref 的新 run 取消旧 run；
+`release.yml` 按 tag 分组（dispatch 取 `inputs.tag`）且 `cancel-in-progress: false`，tag 构建与手动发布
+在同一组内排队，避免打断正在上传的发布。
 
 本机 `scripts/release-local.sh` 是可选的本机发布路径，用于本机签名/公证、补发或 `--dry-run` 预演。
 两个入口都不创建也不推送 tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。
@@ -30,8 +43,8 @@ macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` �
 没有降级开关。
 `--unsigned` 自测包（文件名带 `-UNSIGNED`、无 dmg、无发布校验和）不得上传，也不得写进本目录「产物」列表。
 
-`package-macos.sh` 新增的「生成 `notarized-cdhashes.txt` → 公证 `Accepted` → 用 `notarytool log`
-的 `ticketContents` 逐项核对」流程尚未端到端真跑，将在下一次发版首次执行。任一二进制 CDHash
+`package-macos.sh` 的「生成 `notarized-cdhashes.txt` → 公证 `Accepted` → 用 `notarytool log`
+的 `ticketContents` 逐项核对」流程已在 v0.3.5 真实发布中执行。任一二进制 CDHash
 未出现在 `ticketContents` 中即中止发布，不产出可发布 dmg。该约定不回溯 v0.3.2：既有 v0.3.2
 产物与 Release 资产不重发、不覆盖。
 

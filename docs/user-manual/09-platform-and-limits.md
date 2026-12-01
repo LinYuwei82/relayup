@@ -26,15 +26,27 @@
 ## 9.2 安装根与权限
 
 - 普通用户模式要求安装根是绝对路径、不是文件系统根，且父目录可写。
-- `/Applications`、`C:\Program Files`、`/opt` 等系统目录通常不可写，必须使用特权助手。
+- `/Applications`、`C:\Program Files` 等系统目录通常不可写，必须使用 macOS/Windows 特权助手；
+  Linux 的系统级安装不在承诺范围，见下。
 - 不要用“把目录改成所有人可写”替代权限边界。
 - 更新器必须放在安装目录之外，否则替换时可能把自己覆盖。
 
 Linux 边界：只承诺用户级安装——安装根位于当前用户可写目录，不需要 root、systemd、
 privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + systemd 服务）当前
-不受支持、不在承诺范围内；`platform/linux/install-helper.sh` 仅作实现参考，在缺少
-systemd / systemd 未运行 / 缺少 helper / 非 root 时会明确报错退出，写入阶段失败会
-回滚本次写入的 unit、配置与服务，不会出现“装了 unit 却没装 socket”的半装状态。
+不受支持、不在承诺范围内；`platform/linux/install-helper.sh` 仅作实现参考，预检不通过
+会在写入任何系统路径前报错退出：
+
+| 场景 | 报错 | 写入与回滚 |
+|---|---|---|
+| 非 root | `需要 root：请用 sudo 运行` | 退出码 1，不写任何文件 |
+| `--helper` 缺失或不可执行 | `缺少可执行的 --helper` | 同上 |
+| 系统没有 systemd（`systemctl` 不存在） | `系统没有 systemd；Linux 系统级安装不受支持（用户级安装无需 helper）` | 同上 |
+| systemd 未运行（容器或非 systemd 环境） | `systemd 未运行（容器或非 systemd 环境）；Linux 系统级安装不受支持` | 同上 |
+| 缺少 systemd 单元模板 | `缺少 systemd 单元模板：<路径>` | 同上 |
+| 写入阶段失败（helper 自检、install、`systemctl enable/restart`、服务未 active、socket 未创建） | 对应命令错误，退出码非 0 | 停止并 disable 服务，删除 unit、配置与二进制，`daemon-reload`，并删除本次创建的 work_root 与空目录，不留半装状态 |
+
+其余参数校验（`--product`、`--install-root`、`--work-root`、`--relaunch-exe`、`--socket`、
+`--public-key`）同样在写入前失败。用户级安装不受这些预检与回滚逻辑影响。
 
 ## 9.3 已知限制
 

@@ -32,9 +32,15 @@ ctest --test-dir build-linux --output-on-failure
 
 归档解包运行时不依赖 zip/unzip/tar；上述 zip/unzip/openssl 只用于部分测试或发布工具。已在 Ubuntu 22.04（GCC 12.3、CMake 3.22）与 Debian 13（GCC 14.2、CMake 3.31）本机完成构建与 `ctest`；三平台 CI 与 Linux helper smoke 由 `.github/workflows/ci.yml` 执行。
 
-直接模式要求更新器对安装根父目录和事务目录有写权限。`/opt` 等系统目录通常应使用 root 运行的 systemd helper，不要以放宽目录权限替代特权边界。
+直接模式要求更新器对安装根父目录和事务目录有写权限。Linux 只承诺用户级安装：安装根应位于当前用户
+可写目录，不需要 root、systemd、helper 或 polkit agent。`/opt` 等系统目录的系统级安装不受支持，
+`platform/linux/install-helper.sh` 仅作实现参考；六种失败场景的报错与回滚行为见
+[user-manual/09-platform-and-limits.md §9.2](user-manual/09-platform-and-limits.md#92-安装根与权限)。
 
 ## 3. 推荐布局
+
+> 下面的 `/opt`、`/var/lib` 仅作路径结构示意。Linux 承诺的用户级安装不使用系统目录，应替换为
+> 当前用户可写目录，例如 `~/.local/opt/myapp` 与 `~/.local/state/myapp`。
 
 ```text
 /opt/myapp/
@@ -152,9 +158,13 @@ supervisor 崩溃后，存活的新进程可以重连同一 endpoint，不会重
   --public-key "$RELAYUP_PUBLIC_KEY"
 ```
 
-指定单个事务时使用 `--apply <journal> --recover`，并提供对应 `--payload`。生产环境优先复用安装脚本/systemd 的恢复入口，不要手工放宽策略。
+指定单个事务时使用 `--apply <journal> --recover`，并提供对应 `--payload`。用户级安装应优先复用宿主自己的登录/启动恢复入口，不要手工放宽策略。
 
-## 7. systemd 特权 helper
+## 7. systemd 特权 helper（实现参考，不在承诺范围）
+
+> Linux 系统级安装不受支持。本节脚本仅作实现参考，请勿当作生产部署路径；用户级安装不需要 helper。
+> 预检失败与写入失败回滚的细节见
+> [user-manual/09-platform-and-limits.md §9.2](user-manual/09-platform-and-limits.md#92-安装根与权限)。
 
 ```bash
 sudo platform/linux/install-helper.sh \
