@@ -183,6 +183,8 @@ Result<std::string> sha256_file(const std::filesystem::path &path)
     return hasher.finish_hex();
 }
 
+// 协议定义见 relayup-rs 的 docs/tree-hash-protocol.md（updater-tree-v1 的唯一权威出处）：
+// https://github.com/LinYuwei82/relayup-rs/blob/main/docs/tree-hash-protocol.md
 Result<std::string> sha256_tree(const std::filesystem::path &root)
 {
     std::error_code ec;

@@ -133,8 +133,9 @@ bool materialize_vector(const std::filesystem::path &root,
 
 } // namespace
 
-// relayup-rs 维护的共享树哈希向量：C++ 的 sha256_tree 是唯一真值，
-// 这里逐组物化 entries 后与 expected.cpp 逐字节比对，锁定两端算法一致。
+// relayup-rs 维护的共享树哈希向量：协议定义见
+// https://github.com/LinYuwei82/relayup-rs/blob/main/docs/tree-hash-protocol.md，
+// 这里逐组物化 entries 后与 expected.cpp（向量唯一真值）逐字节比对。
 void test_tree_hash_vectors()
 {
     const auto is_file = [](const std::filesystem::path &path) {
