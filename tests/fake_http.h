@@ -18,6 +18,9 @@ public:
     bool fail_first = false;
     // >0：再成功返回 N 次后失败；0：下一次直接失败。用于模拟下载中途断网。
     int fail_after_chunks = -1;
+    // >0：每个响应的实际字节数被截断为该值，但 Content-Length 仍按完整切片声明。
+    // 用于模拟「传输层把短于 Content-Length 的响应当成功返回」。
+    std::uint64_t short_body_bytes = 0;
 
     relayup::Result<relayup::HttpResponse> perform(
         const relayup::HttpRequest &request, std::stop_token token) override
@@ -78,15 +81,19 @@ public:
         const std::string_view slice(resource.body.data() + start, end - start);
         response.headers.push_back({"Content-Length", std::to_string(slice.size())});
 
+        const std::uint64_t send =
+            (short_body_bytes > 0 && slice.size() > short_body_bytes) ? short_body_bytes
+                                                                      : slice.size();
+        const std::string_view payload(slice.data(), static_cast<std::size_t>(send));
         if (request.output_path.empty()) {
-            response.body = std::string(slice);
+            response.body = std::string(payload);
             response.bytes = response.body.size();
         } else {
             std::ofstream output(request.output_path, std::ios::binary | std::ios::trunc);
-            output.write(slice.data(), static_cast<std::streamsize>(slice.size()));
+            output.write(payload.data(), static_cast<std::streamsize>(payload.size()));
             if (!output)
                 return relayup::make_error(relayup::ErrorCode::DiskFull, "写入失败", "http");
-            response.bytes = slice.size();
+            response.bytes = payload.size();
         }
         if (request.progress)
             request.progress(response.bytes, total);

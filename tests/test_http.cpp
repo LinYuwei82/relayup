@@ -428,6 +428,47 @@ void test_multi_cdn()
         }
     }
 
+    // 传输层把「短于 Content-Length 的响应」当成功返回：每轮虽有字节推进，
+    // 也必须计一次失败并退避，不能无退避地反复请求直到 10 万次上限。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-short-body";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(20);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            // 清单下载成功后再让产物响应变成短包，避免影响清单解析；
+            // 去掉镜像，专注验证主地址短包时的失败与退避。
+            raw->chunk_size = 4;
+            raw->short_body_bytes = 1;
+            auto artifact = bundle.value().info.artifact;
+            artifact.mirrors.clear();
+            const auto started = std::chrono::steady_clock::now();
+            auto staged = provider.stage_artifact(artifact, root / "stage-short-body", {}, {});
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            CHECK(!staged.ok());
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Network);
+
+            std::size_t artifact_requests = 0;
+            for (const auto &request : raw->requests) {
+                if (request.url == artifact_url)
+                    ++artifact_requests;
+            }
+            CHECK(artifact_requests == 3);
+            // 20ms + 40ms 两次退避；无退避时总耗时会明显低于该下界。
+            CHECK(elapsed >= std::chrono::milliseconds(55));
+        }
+    }
+
     remove_tree(root);
 }
 

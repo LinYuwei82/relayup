@@ -220,9 +220,11 @@ Result<NextStep> merge_response_body(DownloadSession &session, const HttpRespons
 // 返回 true 表示服务器未声明总长度，本次下载视为完成。
 Result<bool> update_download_progress(DownloadSession &session, const std::string &url,
                                       const Artifact &artifact, const HttpResponse &http,
-                                      const ProgressCallback &progress)
+                                      const ProgressCallback &progress,
+                                      const HttpProviderOptions &options)
 {
     std::error_code ec;
+    const std::uint64_t previous = session.existing;
     std::filesystem::remove(session.paths.chunk, ec);
     session.existing = std::filesystem::file_size(session.paths.part, ec);
     if (ec) {
@@ -267,15 +269,43 @@ Result<bool> update_download_progress(DownloadSession &session, const std::strin
         std::filesystem::remove(session.paths.meta_path, ec);
         return make_error(ErrorCode::Network, "服务器没有返回数据", "download", true);
     }
-    session.failures = 0;
+
+    // 收到字节不足以判为健康：传输层可能把「短于 Content-Length 的响应」当成功返回。
+    // 只有相对上一轮确有推进、且本次响应没有短于自身声明的 Content-Length 时才清零
+    // 失败计数；否则按一次失败退避，避免主循环无退避地反复请求到 10 万次上限。
+    const std::string declared = http_header_value(http, "Content-Length");
+    std::uint64_t declared_bytes = 0;
+    bool has_declared = false;
+    if (!declared.empty()) {
+        const auto parsed = std::from_chars(declared.data(), declared.data() + declared.size(),
+                                            declared_bytes);
+        has_declared = parsed.ec == std::errc{} && parsed.ptr == declared.data() + declared.size();
+    }
+    const bool short_response = has_declared && http.bytes < declared_bytes;
+    if (session.existing > previous && !short_response) {
+        session.failures = 0;
+        return false;
+    }
+
+    const int max_attempts = std::max(1, options.max_attempts);
+    if (session.failures + 1 >= max_attempts)
+        return make_error(ErrorCode::Network,
+                          short_response ? "响应短于声明的 Content-Length，无法完成下载"
+                                         : "下载没有推进",
+                          "download", true);
+    ++session.failures;
+    sleep_before_retry(options, session.failures - 1);
     return false;
 }
 
 Result<void> verify_downloaded_file(const DownloadSession &session, const Artifact &artifact)
 {
     std::error_code ec;
+    // 主循环只在「已收满声明长度」或「服务器未声明长度」时退出，走到这里说明
+    // 内部状态不一致；调用方在这一层也不会重试，因此按不可重试的状态错误返回，
+    // 避免分类（可重试 Network）与实际行为（不重试）不一致。
     if (session.meta.total > 0 && session.existing < session.meta.total)
-        return make_error(ErrorCode::Network, "下载未完成，可重试续传", "download", true);
+        return make_error(ErrorCode::InvalidState, "下载未完成但主循环已退出", "download");
 
     auto actual_hash = sha256_file(session.paths.part);
     if (!actual_hash) {
@@ -401,7 +431,7 @@ Result<std::filesystem::path> HttpProvider::stage_from_url(
             continue;
 
         auto complete =
-            update_download_progress(session, url, artifact, http, progress);
+            update_download_progress(session, url, artifact, http, progress, options_);
         if (!complete)
             return complete.error();
         if (complete.value())
