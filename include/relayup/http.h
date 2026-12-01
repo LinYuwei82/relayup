@@ -23,6 +23,8 @@ struct HttpHeader {
 // - output_path 非空：响应体写入该文件（适合大产物）。
 // - 不跟随/不信任重定向之外的任何参数；重定向后的最终 URL 由 HttpProvider 复检。
 // - TLS 证书校验交给系统传输层，不允许调用方关闭。
+// - 瞬时故障必须把 Error::retryable 设为 true；证书校验失败等确定性错误设为 false，
+//   HttpProvider 只按该字段决定是否重试。
 struct HttpRequest {
     std::string url;
     std::string method = "GET";

@@ -62,13 +62,13 @@ ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体�
 |---|---|---|---|
 | 0 | `RELAYUP_ERROR_NONE` | 成功 | — |
 | 1 | `RELAYUP_ERROR_NETWORK` | 网络失败 | 可重试（看 `retryable`） |
-| 2 | `RELAYUP_ERROR_HTTP_STATUS` | 非 2xx 响应 | 检查 `sys_error` 与日志 |
+| 2 | `RELAYUP_ERROR_HTTP_STATUS` | 非 2xx 响应 | 可重试时看 `retryable`；否则检查 `sys_error` 与日志 |
 | 3 | `RELAYUP_ERROR_HASH_MISMATCH` | 哈希不一致 | 不重试，排查源 |
 | 4 | `RELAYUP_ERROR_SIGNATURE_INVALID` | 签名/公钥不匹配 | 不重试，检查公钥与清单 |
 | 5 | `RELAYUP_ERROR_DISK_FULL` | 磁盘空间不足 | 清理后重试 |
 | 6 | `RELAYUP_ERROR_PERMISSION_DENIED` | 权限不足 | 提权或换安装目录 |
 | 7 | `RELAYUP_ERROR_FILE_LOCKED` | 文件被占用 | 关闭占用进程后重试 |
-| 8 | `RELAYUP_ERROR_TIMEOUT` | 超时 | 可重试 |
+| 8 | `RELAYUP_ERROR_TIMEOUT` | 超时 | 可重试（看 `retryable`） |
 | 9 | `RELAYUP_ERROR_CANCELLED` | 已取消 | 用户主动取消，不重试 |
 | 10 | `RELAYUP_ERROR_DOWNGRADE_REJECTED` | 拒绝降级 | 检查版本号 |
 | 11 | `RELAYUP_ERROR_INVALID_MANIFEST` | 清单无效 | 修复清单 |

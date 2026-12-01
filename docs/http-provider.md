@@ -49,6 +49,8 @@ struct HttpResponse {
 约束：
 
 - 不允许调用方关闭 TLS 证书校验。
+- 瞬时故障必须把 `Error::retryable` 设为 true；证书校验失败等确定性错误设为 false。
+  `HttpProvider` 只按该字段决定是否重试，不按 `Network` / `Timeout` 错误码兜底。
 - 重定向后的 `final_url` 必须回传给 `HttpProvider` 复检 scheme。
 - `output_path` 非空时，响应体写入该文件；传输层不追加旧文件（续传由 `HttpProvider` 合并）。
 - 网络错误通过 `Result<T>` 返回，不抛异常。
@@ -80,6 +82,8 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
 - 触发切换的错误：`Network` / `Timeout` / `HttpStatus` / `NotFound` / `HashMismatch`。
   本地磁盘、权限、清单格式错误与取消**不会**切换。
 - 无论从哪个源下载，都必须通过同一份清单里的 SHA-256 与签名；换源不降低信任要求。
+- 主站与镜像共用同一个 `HttpTransport`、证书校验与重试规则；证书错误不会在同一 URL 重试，
+  但会继续尝试后续镜像，镜像列表有限，遍历完即返回最后一个错误。
 - 续传缓存按“URL + SHA 前缀”区分，换源不会错误复用另一个源的 `.part`。
 
 发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
@@ -87,7 +91,9 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
 
 ### 3.2 重试与退避
 
-清单、detached 签名和产物下载共用 `HttpProviderOptions` 的重试参数：
+清单、detached 签名和产物下载共用 `HttpProviderOptions` 的重试参数。传输层契约以
+[include/relayup/http.h](../include/relayup/http.h) 的 `HttpTransport` 注释为准：瞬时故障标
+`retryable=true`，证书校验失败等确定性错误标 `false`。
 
 - `max_attempts` 默认 **4**，包含首次请求；对单个 URL 最多发起 4 次请求。重试额度按 URL 计，
   切换清单地址或产物镜像后重新计算。
@@ -95,9 +101,10 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
   默认 4 次请求只产生 3 次退避，依次为 **500ms、1s、2s**（首次请求不等待）；公式上限 **8s**，
   调大 `max_attempts` 后才会出现 4s 与 8s。
 - 退避**无抖动**，也**不读取 `Retry-After`**；服务器返回该响应头不会改变等待时间。
-- 可重试集合：HTTP **408 / 425 / 429 / 5xx**，以及传输层的 **`Network` / `Timeout`**
-  （或 `Error::retryable == true`）。`Cancelled` 永不重试；其余 4xx、清单/签名/哈希错误、
-  本地磁盘与权限错误也不重试。
+- 是否重试以 **`Error::retryable`** 为唯一判据。可重试集合：HTTP **408 / 425 / 429 / 5xx**，
+  以及传输层标记 `retryable=true` 的 **`Network` / `Timeout`**。`Cancelled` 永不重试；证书校验失败、
+  其余 4xx、清单/签名/哈希错误、本地磁盘与权限错误也不重试。传输层负责区分瞬时故障与确定性失败，
+  `HttpProvider` 不再按错误码兜底重试。
 - 清单与签名请求在 `fetch_text()` 内重试；产物下载在主循环内重试，两者使用同一公式与上限。
 
 产物下载的失败计数另有三条规则：
@@ -179,9 +186,9 @@ If-Range: <ETag 或 Last-Modified>
 
 - 默认 `require_https = true`：`http://` 直接拒绝。
 - 证书链、主机名、有效期由系统传输层校验：
-  - macOS：`NSURLSession`，证书错误映射为 `Network`；
+  - macOS：`NSURLSession`，证书错误映射为 `Network` 且 `retryable=false`，不重试；
   - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`；
-  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network`；按 3.2 的 `Network` 规则重试到上限。
+  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network` 且 `retryable=false`，不重试。
 - 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
@@ -194,8 +201,8 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 
 - 备案：已通过，备案/许可证编号 **粤ICP备2026190345号**，审核通过日期 **2026-11-25**。
 - 证书：DigiCert DV，`CN=dl.xiaotu.online`（SAN 含 `www.dl.xiaotu.online`），有效期至 **2027-02-12**；
-  证书手动上传并绑定在 OSS 自定义域名上，**不是自动续期**，到期前必须重新签发并更新绑定，否则 TLS 校验失败、
-  `HttpProvider` 会按 `Network` 重试到 `max_attempts` 上限后中止。
+  证书手动上传并绑定在 OSS 自定义域名上，**不是自动续期**，到期前必须重新签发并更新绑定，否则 TLS 校验失败，
+  `HttpProvider` 会直接中止（证书错误 `retryable=false`，不对同一地址重试）。
 - `pre.xiaotu.online` 指向站点 bucket `xiaotu-site-sz`，不承载更新 feed，不要往那里放测试或发布产物。
 - `dl.xiaotu.com` / `pre.xiaotu.com` 无 DNS 记录，不可用；不要把基址写回 `.com`。
 
@@ -223,14 +230,14 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 - `WinHttpOpen` → `WinHttpConnect` → `WinHttpOpenRequest` → `SendRequest` → `ReceiveResponse`。
 - 重定向策略设为 `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`，最终 URL 用 `WINHTTP_OPTION_URL` 查询后复检。
 - 逐块 `WinHttpReadData` 写入文件/内存；每块检查 `stop_token`。
-- 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖。
+- 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖，并标记 `retryable=false`。
 
 ### Linux
 
 - `curl_easy_init` → `curl_easy_perform`，输出文件用 `fopen("wb")`，内存模式直接追加 body。
 - 跟随重定向并限制协议为 `http,https`；最终 URL 取 `CURLINFO_EFFECTIVE_URL` 供复检。
 - 进度回调同时检查 `stop_token`，取消返回 `Cancelled`。
-- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为 `Network`，按 3.2 的 `Network` 规则重试到上限。
+- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为 `Network` 且 `retryable=false`，不重试。
 - 构建依赖 `libcurl` 开发包；运行依赖系统 `libcurl` 与 CA 信任库。
 
 ## 7. 与 Sparkle 的对照

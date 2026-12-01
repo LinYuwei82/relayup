@@ -399,7 +399,8 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 
 - 传输层与协议层分离：`HttpTransport` 只做一次请求/响应；`HttpProvider` 负责清单解析、URL 解析、Range 续传、重试、SHA-256 校验。
 - 重试：默认 4 次（含首次），按 URL 计额度；退避为 `500ms × 2^min(attempt,4)`，默认实际等待 500ms/1s/2s，公式封顶 8s；
-  无抖动、不读取 `Retry-After`。可重试 408/425/429/5xx 与 `Network`/`Timeout`。短于自身 `Content-Length` 的响应即使有推进
+  无抖动、不读取 `Retry-After`。可重试 408/425/429/5xx 与传输层标记 `retryable=true` 的 `Network`/`Timeout`；
+  证书校验失败等 `retryable=false` 的网络错误不重试。短于自身 `Content-Length` 的响应即使有推进
   也计一次失败；`verify_downloaded_file` 的「未完成」分支为不可重试的 `InvalidState`。
 - 多 CDN：`manifest_urls` 依次回退清单；产物清单可写 `mirrors` / `urls` 数组，网络、HTTP、404 或哈希失败时按序切换，
   本地磁盘/权限错误与取消不会触发切换。

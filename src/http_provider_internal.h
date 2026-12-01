@@ -141,8 +141,9 @@ inline bool retryable_status(int status)
 
 inline bool retryable_error(const Error &error)
 {
-    return error.retryable || error.code == ErrorCode::Network ||
-           error.code == ErrorCode::Timeout;
+    // 传输层负责区分「可恢复的网络故障」与「证书校验失败」等确定性错误，
+    // HttpProvider 只消费 Error::retryable，避免用错误码覆盖这一分类。
+    return error.retryable;
 }
 
 // 哪些错误值得换一个 CDN 再试。本地错误（磁盘、权限）和取消不应故障转移；

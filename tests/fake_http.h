@@ -21,6 +21,12 @@ public:
     // >0：每个响应的实际字节数被截断为该值，但 Content-Length 仍按完整切片声明。
     // 用于模拟「传输层把短于 Content-Length 的响应当成功返回」。
     std::uint64_t short_body_bytes = 0;
+    enum class FailureMode { None, TransientNetwork, Certificate };
+    FailureMode failure_mode = FailureMode::None;
+    // >0：接下来 N 次请求返回可重试网络错误，用于验证「最后一次尝试成功」。
+    int transient_failures = 0;
+    // 非 0 时直接返回该 HTTP 状态，用于验证状态码重试分类。
+    int forced_status = 0;
 
     relayup::Result<relayup::HttpResponse> perform(
         const relayup::HttpRequest &request, std::stop_token token) override
@@ -28,6 +34,17 @@ public:
         requests.push_back(request);
         if (token.stop_requested())
             return relayup::make_error(relayup::ErrorCode::Cancelled, "已取消", "http");
+        if (transient_failures > 0) {
+            --transient_failures;
+            return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",
+                                       true);
+        }
+        if (failure_mode == FailureMode::Certificate)
+            return relayup::make_error(relayup::ErrorCode::Network, "TLS 证书校验失败", "http",
+                                       false);
+        if (failure_mode == FailureMode::TransientNetwork)
+            return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",
+                                       true);
         if (fail_after_chunks == 0)
             return relayup::make_error(relayup::ErrorCode::Network, "模拟下载中断", "http",
                                        true);
@@ -49,6 +66,11 @@ public:
         response.final_url = request.url;
         response.headers.push_back({"ETag", resource.etag});
         response.headers.push_back({"Last-Modified", resource.last_modified});
+
+        if (forced_status != 0) {
+            response.status_code = forced_status;
+            return response;
+        }
 
         if (force_416_once) {
             force_416_once = false;

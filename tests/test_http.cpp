@@ -469,6 +469,177 @@ void test_multi_cdn()
         }
     }
 
+    // 重试分类只看传输层写入的 Error::retryable：
+    // 证书错误不可重试，瞬时网络错误与可重试状态码按 max_attempts 重试。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->failure_mode = FakeHttpTransport::FailureMode::Certificate;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-cert-error";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(raw->requests.size() == 1);
+    }
+
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->failure_mode = FakeHttpTransport::FailureMode::TransientNetwork;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-transient-error";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(raw->requests.size() == 3);
+    }
+
+    // 恰好用到最后一次尝试时成功，不应被误判为「重试次数耗尽」。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->transient_failures = 2;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-last-attempt-success";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        CHECK(raw->requests.size() == 3);
+    }
+
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->forced_status = 429;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-status-429";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::HttpStatus);
+        CHECK(raw->requests.size() == 3);
+    }
+
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->forced_status = 503;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-status-503";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::HttpStatus);
+        CHECK(raw->requests.size() == 3);
+    }
+
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->forced_status = 404;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-status-404";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::HttpStatus);
+        CHECK(raw->requests.size() == 1);
+    }
+
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-cancelled";
+        relayup::HttpProvider provider(options, std::move(fake));
+        std::stop_source source;
+        source.request_stop();
+
+        auto bundle = provider.fetch_manifest(source.get_token());
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Cancelled);
+        CHECK(raw->requests.empty());
+    }
+
+    // 产物下载同样只按 retryable 判定：证书错误不重试，但会按序走完有限镜像列表。
+    {
+        const std::string mirror2_url = "https://mirror2.example.com/pkg.bin";
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        fake->resources[mirror_url] = FakeHttpTransport::Resource{body};
+        fake->resources[mirror2_url] = FakeHttpTransport::Resource{body};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-download-cert";
+        options.max_attempts = 3;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            raw->failure_mode = FakeHttpTransport::FailureMode::Certificate;
+            auto artifact = bundle.value().info.artifact;
+            artifact.mirrors.push_back(mirror2_url);
+            auto staged = provider.stage_artifact(artifact, root / "stage-download-cert", {}, {});
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Network);
+
+            std::size_t artifact_requests = 0;
+            std::size_t mirror_requests = 0;
+            std::size_t mirror2_requests = 0;
+            for (const auto &request : raw->requests) {
+                if (request.url == artifact_url)
+                    ++artifact_requests;
+                if (request.url == mirror_url)
+                    ++mirror_requests;
+                if (request.url == mirror2_url)
+                    ++mirror2_requests;
+            }
+            CHECK(artifact_requests == 1);
+            CHECK(mirror_requests == 1);
+            CHECK(mirror2_requests == 1);
+        }
+    }
+
     remove_tree(root);
 }
 
