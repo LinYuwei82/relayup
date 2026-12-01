@@ -2,6 +2,14 @@
 
 include(CMakeFindDependencyMacro)
 
+# SDK 的实现是 C++，静态库必须用 C++ 链接器收尾（libc++/libstdc++、异常与 RTTI）。
+# 纯 C 宿主项目通常只 LANGUAGES C，CMake 无法据此选出 C++ 链接器；这里在
+# include(relayupTargets.cmake) 之前补启用 CXX，使导入目标声明的
+# IMPORTED_LINK_INTERFACE_LANGUAGES（含 CXX）生效，调用方无需再设置 LINKER_LANGUAGE。
+if(NOT CMAKE_CXX_COMPILER_LOADED)
+  enable_language(CXX)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_dependency(CURL)
 endif()

@@ -234,6 +234,23 @@ add_test(NAME relayup_c_abi_smoke
     -DUPDATER=$<TARGET_FILE:relayup_app>
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_c_abi_smoke.cmake)
 
+# 安装后的 SDK 冒烟：纯 C 项目（LANGUAGES C）通过 find_package(relayup)
+# 链接 relayup::relayup_core 并执行 check/stage，验证 package config 已能让
+# 调用方免设 LINKER_LANGUAGE。仅在 UNIX（macOS/Linux）注册。
+if(UNIX)
+  add_test(NAME relayup_sdk_c_consumer
+    COMMAND ${CMAKE_COMMAND}
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+      -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      -DCONFIG=$<CONFIG>
+      -DFIXTURE_TOOL=$<TARGET_FILE:relayup_c_abi_fixture>
+      -DUPDATER=$<TARGET_FILE:relayup_app>
+      -DSDK_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/install
+      -DCONSUMER_BUILD=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/build
+      -DFIXTURE=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/fixture
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sdk_c_consumer.cmake)
+endif()
+
 # 安装器 WebView 资源随构建产物分发；宿主把 installer-ui 目录装进 WKWebView/WebView2。
 add_custom_command(TARGET relayup_core POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
