@@ -568,8 +568,15 @@ jobs:
           set -euo pipefail
           api="https://gitee.com/api/v5/repos/${GITEE_REPO}"
 
-          body=$(gh release view "$TAG" --json body -q .body 2>/dev/null || true)
+          # 该 job 未 checkout 仓库，直接用 REST API 读取发行说明，避免 gh 的
+          # 仓库推断问题；读取失败时 python 会报错而不是悄悄退回占位正文。
+          body=$(curl -sS --max-time 60 --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GH_REPO}/releases/tags/${TAG}" \
+            | python3 -c 'import sys,json;print(json.load(sys.stdin).get("body") or "")')
           [ -n "$body" ] || body="自动化发布：${TAG}"
+          echo "release body length: ${#body}"
 
           # 先尝试创建；已存在时改用按标签查询。
           created=$(curl -sS --max-time 60 --retry 3 --retry-delay 5 -X POST "$api/releases" \
@@ -592,11 +599,17 @@ jobs:
 
           # 重跑时发行版已存在，上面的创建请求不会生效；显式更新名称与正文，
           # 保证 Gitee 发行说明与 GitHub 一致且重跑幂等。
-          curl -sS --max-time 60 --retry 3 --retry-delay 5 -o "${RUNNER_TEMP}/release-update.json" \
+          update_code=$(curl -sS --max-time 60 --retry 3 --retry-delay 5 -o "${RUNNER_TEMP}/release-update.json" -w '%{http_code}' \
             -X PATCH "$api/releases/${rid}" \
             --data-urlencode "access_token=${GITEE_TOKEN}" \
+            --data-urlencode "tag_name=${TAG}" \
             --data-urlencode "name=${TAG}" \
-            --data-urlencode "body=${body}"
+            --data-urlencode "body=${body}")
+          echo "release update -> HTTP ${update_code}"
+          if [ "${update_code}" != "200" ]; then
+            cat "${RUNNER_TEMP}/release-update.json"
+            exit 1
+          fi
 
           # 逐个资产同步：同名旧附件先删除，保证重跑幂等。
           # 所有请求都带超时与重试：Gitee 上传偶发长时间不返回，不能挂死整个发布。
