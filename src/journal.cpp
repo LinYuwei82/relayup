@@ -6,9 +6,11 @@
 #include "relayup/sha256.h"
 
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -91,10 +93,22 @@ Result<void> replace_file(const std::filesystem::path &temp,
                           const std::filesystem::path &path)
 {
 #ifdef _WIN32
-    if (!MoveFileExW(temp.wstring().c_str(), path.wstring().c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return make_error(ErrorCode::Internal, "替换 journal 失败", "journal", false,
-                          static_cast<int>(GetLastError()));
+    // 杀毒/索引器可能在 journal 临时文件写完后短暂持有句柄，MoveFileEx 会以
+    // ERROR_SHARING_VIOLATION / ERROR_ACCESS_DENIED 失败。这类是瞬态错误，
+    // 短暂退避重试，避免把一次正常更新直接判失败。
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (MoveFileExW(temp.wstring().c_str(), path.wstring().c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return flush_directory(path.parent_path());
+        const DWORD error = GetLastError();
+        const bool transient = error == ERROR_ACCESS_DENIED ||
+                               error == ERROR_SHARING_VIOLATION ||
+                               error == ERROR_LOCK_VIOLATION;
+        if (!transient || attempt == 9)
+            return make_error(ErrorCode::Internal, "替换 journal 失败", "journal", false,
+                              static_cast<int>(error));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 #else
     if (::rename(temp.c_str(), path.c_str()) != 0)
         return make_error(ErrorCode::Internal, "替换 journal 失败", "journal", false, errno);
