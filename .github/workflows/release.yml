@@ -558,6 +558,9 @@ jobs:
           GITEE_REPO: ${{ vars.GITEE_REPO || 'lin-yuwei168/relayup' }}
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
+          # 该 job 未 checkout 仓库，必须显式给出 GitHub 仓库，否则 gh 推断失败，
+          # 发行说明会退化为占位正文。
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           api="https://gitee.com/api/v5/repos/${GITEE_REPO}"
@@ -583,6 +586,14 @@ jobs:
             exit 1
           fi
           echo "Gitee release id=${rid}"
+
+          # 重跑时发行版已存在，上面的创建请求不会生效；显式更新名称与正文，
+          # 保证 Gitee 发行说明与 GitHub 一致且重跑幂等。
+          curl -sS --max-time 60 --retry 3 --retry-delay 5 -o "${RUNNER_TEMP}/release-update.json" \
+            -X PATCH "$api/releases/${rid}" \
+            --data-urlencode "access_token=${GITEE_TOKEN}" \
+            --data-urlencode "name=${TAG}" \
+            --data-urlencode "body=${body}"
 
           # 逐个资产同步：同名旧附件先删除，保证重跑幂等。
           # 所有请求都带超时与重试：Gitee 上传偶发长时间不返回，不能挂死整个发布。
