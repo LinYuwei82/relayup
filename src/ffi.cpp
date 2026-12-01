@@ -45,6 +45,7 @@ static_assert(static_cast<int>(relayup::ErrorCode::AlreadyRunning) ==
               RELAYUP_ERROR_ALREADY_RUNNING);
 static_assert(static_cast<int>(relayup::ErrorCode::Unsupported) == RELAYUP_ERROR_UNSUPPORTED);
 static_assert(static_cast<int>(relayup::ErrorCode::Internal) == RELAYUP_ERROR_INTERNAL);
+static_assert(static_cast<int>(relayup::ErrorCode::Security) == RELAYUP_ERROR_SECURITY);
 
 static_assert(static_cast<int>(relayup::UpdateState::Idle) == RELAYUP_STATE_IDLE);
 static_assert(static_cast<int>(relayup::UpdateState::Checking) == RELAYUP_STATE_CHECKING);

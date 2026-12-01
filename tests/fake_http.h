@@ -40,7 +40,7 @@ public:
                                        true);
         }
         if (failure_mode == FailureMode::Certificate)
-            return relayup::make_error(relayup::ErrorCode::Network, "TLS 证书校验失败", "http",
+            return relayup::make_error(relayup::ErrorCode::Security, "TLS 证书校验失败", "http",
                                        false);
         if (failure_mode == FailureMode::TransientNetwork)
             return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",

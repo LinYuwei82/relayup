@@ -26,6 +26,8 @@ enum class ErrorCode {
     Unsupported,
     Internal,
     InvalidPatch,
+    // TLS 证书校验失败：确定性错误，永不重试（与瞬时 Network 故障区分）。
+    Security,
 };
 
 inline const char *to_string(ErrorCode code)
@@ -50,6 +52,7 @@ inline const char *to_string(ErrorCode code)
     case ErrorCode::Unsupported: return "Unsupported";
     case ErrorCode::Internal: return "Internal";
     case ErrorCode::InvalidPatch: return "InvalidPatch";
+    case ErrorCode::Security: return "Security";
     }
     return "Unknown";
 }

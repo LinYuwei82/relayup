@@ -481,12 +481,51 @@ void test_multi_cdn()
         options.manifest_url = manifest_url;
         options.cache_root = root / "cache-cert-error";
         options.max_attempts = 4;
-        options.retry_delay = std::chrono::milliseconds(1);
+        options.retry_delay = std::chrono::milliseconds(300);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        const auto started = std::chrono::steady_clock::now();
+        auto bundle = provider.fetch_manifest({});
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Security);
+        CHECK(!bundle.ok() && !bundle.error().retryable);
+        // 证书错误是确定性失败：只发一次请求，不发生退避等待。
+        CHECK(raw->requests.size() == 1);
+        CHECK(elapsed < std::chrono::milliseconds(250));
+    }
+
+    // 产物下载路径同样按 Security 处理：同一 URL 只发一次请求，不进入退避循环。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-stage-cert-error";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(300);
         relayup::HttpProvider provider(options, std::move(fake));
 
         auto bundle = provider.fetch_manifest({});
-        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
-        CHECK(raw->requests.size() == 1);
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            raw->failure_mode = FakeHttpTransport::FailureMode::Certificate;
+            auto artifact = bundle.value().info.artifact;
+            artifact.mirrors.clear();
+            const auto started = std::chrono::steady_clock::now();
+            auto staged = provider.stage_artifact(artifact, root / "stage-cert-error", {}, {});
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Security);
+            std::size_t artifact_requests = 0;
+            for (const auto &request : raw->requests) {
+                if (request.url == artifact_url)
+                    ++artifact_requests;
+            }
+            CHECK(artifact_requests == 1);
+            CHECK(elapsed < std::chrono::milliseconds(250));
+        }
     }
 
     {
@@ -505,6 +544,28 @@ void test_multi_cdn()
         auto bundle = provider.fetch_manifest({});
         CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
         CHECK(raw->requests.size() == 3);
+    }
+
+    // 瞬时网络错误仍走原有的 4 次 / 指数退避（1ms、2ms、4ms 缩放）。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->failure_mode = FakeHttpTransport::FailureMode::TransientNetwork;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-transient-4";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(1);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        const auto started = std::chrono::steady_clock::now();
+        auto bundle = provider.fetch_manifest({});
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(raw->requests.size() == 4);
+        CHECK(elapsed >= std::chrono::milliseconds(6));
     }
 
     // 恰好用到最后一次尝试时成功，不应被误判为「重试次数耗尽」。
@@ -621,7 +682,7 @@ void test_multi_cdn()
             auto artifact = bundle.value().info.artifact;
             artifact.mirrors.push_back(mirror2_url);
             auto staged = provider.stage_artifact(artifact, root / "stage-download-cert", {}, {});
-            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Network);
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::Security);
 
             std::size_t artifact_requests = 0;
             std::size_t mirror_requests = 0;

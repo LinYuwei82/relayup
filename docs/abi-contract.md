@@ -79,6 +79,7 @@ ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体�
 | 16 | `RELAYUP_ERROR_UNSUPPORTED` | 当前平台/配置不支持 | 降级能力 |
 | 17 | `RELAYUP_ERROR_INTERNAL` | 内部错误 | 上报日志 |
 | 18 | `RELAYUP_ERROR_INVALID_PATCH` | 增量补丁无效 | 回退全量 |
+| 19 | `RELAYUP_ERROR_SECURITY` | TLS 证书校验失败（确定性错误） | 不重试，检查系统时间、CA 信任库与证书链 |
 
 - `relayup_error.retryable != 0` 表示同一输入可安全重试。
 - `relayup_error.stage` 标识失败阶段（如 check/download/stage/apply），便于打点。

@@ -71,8 +71,11 @@ struct WinHttpHandle {
 Error win_error(std::string message, std::string stage = "http", bool retryable = true)
 {
     const DWORD code = GetLastError();
-    if (code == ERROR_WINHTTP_SECURE_FAILURE)
-        retryable = false;
+    if (code == ERROR_WINHTTP_SECURE_FAILURE) {
+        // 证书校验失败是确定性错误：独立错误码，不重试、不退避。
+        return make_error(ErrorCode::Security, "TLS 证书校验失败：" + message,
+                          std::move(stage), false, static_cast<int>(code));
+    }
     return make_error(ErrorCode::Network, std::move(message), std::move(stage),
                       retryable, static_cast<int>(code));
 }

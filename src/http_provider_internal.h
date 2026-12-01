@@ -142,7 +142,10 @@ inline bool retryable_status(int status)
 inline bool retryable_error(const Error &error)
 {
     // 传输层负责区分「可恢复的网络故障」与「证书校验失败」等确定性错误，
-    // HttpProvider 只消费 Error::retryable，避免用错误码覆盖这一分类。
+    // HttpProvider 只消费 Error::retryable；Security（证书）永不视为可重试，
+    // 防止传输层误标 retryable 时把确定性失败退避重试到 max_attempts。
+    if (error.code == ErrorCode::Security)
+        return false;
     return error.retryable;
 }
 
@@ -156,6 +159,7 @@ inline bool can_failover(const Error &error)
     case ErrorCode::HttpStatus:
     case ErrorCode::NotFound:
     case ErrorCode::HashMismatch:
+    case ErrorCode::Security:
         return true;
     default:
         return false;

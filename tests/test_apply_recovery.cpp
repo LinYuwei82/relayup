@@ -107,7 +107,8 @@ void test_self_signed_certificate_rejected()
         options.request_timeout = std::chrono::seconds(2);
         relayup::HttpProvider provider(options, nullptr);
         auto bundle = provider.fetch_manifest({});
-        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Network);
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Security);
+        CHECK(!bundle.ok() && !bundle.error().retryable);
     }
     terminate_process(server.value());
 #ifdef _WIN32

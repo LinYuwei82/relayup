@@ -49,8 +49,9 @@ struct HttpResponse {
 约束：
 
 - 不允许调用方关闭 TLS 证书校验。
-- 瞬时故障必须把 `Error::retryable` 设为 true；证书校验失败等确定性错误设为 false。
-  `HttpProvider` 只按该字段决定是否重试，不按 `Network` / `Timeout` 错误码兜底。
+- 瞬时故障必须把 `Error::retryable` 设为 true；证书校验失败等确定性错误设为 false，
+  并使用独立的 `Security` 错误码（不是 `Network`）。`HttpProvider` 只按该字段决定是否重试，
+  不按 `Network` / `Timeout` 错误码兜底；`Security` 永不重试（即使传输层误标了 retryable）。
 - 重定向后的 `final_url` 必须回传给 `HttpProvider` 复检 scheme。
 - `output_path` 非空时，响应体写入该文件；传输层不追加旧文件（续传由 `HttpProvider` 合并）。
 - 网络错误通过 `Result<T>` 返回，不抛异常。
@@ -79,11 +80,11 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
 
 - 清单地址：`manifest_url` 之后依次尝试 `manifest_urls`。成功地址会记住，作为后续相对 URL 的基址。
 - 产物地址：清单 `artifact.mirrors`（或 `artifact.urls`）声明备用地址；主地址失败后按序切换。
-- 触发切换的错误：`Network` / `Timeout` / `HttpStatus` / `NotFound` / `HashMismatch`。
-  本地磁盘、权限、清单格式错误与取消**不会**切换。
+- 触发切换的错误：`Network` / `Timeout` / `HttpStatus` / `NotFound` / `HashMismatch` /
+  `Security`（证书错误）。本地磁盘、权限、清单格式错误与取消**不会**切换。
 - 无论从哪个源下载，都必须通过同一份清单里的 SHA-256 与签名；换源不降低信任要求。
-- 主站与镜像共用同一个 `HttpTransport`、证书校验与重试规则；证书错误不会在同一 URL 重试，
-  但会继续尝试后续镜像，镜像列表有限，遍历完即返回最后一个错误。
+- 主站与镜像共用同一个 `HttpTransport`、证书校验与重试规则；证书错误（`Security`）不会在
+  同一 URL 重试，也不退避，但会继续尝试后续镜像，镜像列表有限，遍历完即返回最后一个错误。
 - 续传缓存按“URL + SHA 前缀”区分，换源不会错误复用另一个源的 `.part`。
 
 发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
@@ -102,9 +103,10 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
   调大 `max_attempts` 后才会出现 4s 与 8s。
 - 退避**无抖动**，也**不读取 `Retry-After`**；服务器返回该响应头不会改变等待时间。
 - 是否重试以 **`Error::retryable`** 为唯一判据。可重试集合：HTTP **408 / 425 / 429 / 5xx**，
-  以及传输层标记 `retryable=true` 的 **`Network` / `Timeout`**。`Cancelled` 永不重试；证书校验失败、
-  其余 4xx、清单/签名/哈希错误、本地磁盘与权限错误也不重试。传输层负责区分瞬时故障与确定性失败，
-  `HttpProvider` 不再按错误码兜底重试。
+  以及传输层标记 `retryable=true` 的 **`Network` / `Timeout`**。`Cancelled` 与
+  **`Security`（证书校验失败）** 永不重试；其余 4xx、清单/签名/哈希错误、本地磁盘与权限错误
+  也不重试。传输层负责区分瞬时故障与确定性失败，`HttpProvider` 不再按错误码兜底重试；
+  握手期的瞬时断连按 `Network`（`retryable=true`）处理。
 - 清单与签名请求在 `fetch_text()` 内重试；产物下载在主循环内重试，两者使用同一公式与上限。
 
 产物下载的失败计数另有三条规则：
@@ -230,14 +232,17 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 - `WinHttpOpen` → `WinHttpConnect` → `WinHttpOpenRequest` → `SendRequest` → `ReceiveResponse`。
 - 重定向策略设为 `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`，最终 URL 用 `WINHTTP_OPTION_URL` 查询后复检。
 - 逐块 `WinHttpReadData` 写入文件/内存；每块检查 `stop_token`。
-- 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖，并标记 `retryable=false`。
+- 证书错误由 WinHTTP 返回 `ERROR_WINHTTP_SECURE_FAILURE` 等，框架不覆盖，映射为 `Security` 且
+  `retryable=false`。
 
 ### Linux
 
 - `curl_easy_init` → `curl_easy_perform`，输出文件用 `fopen("wb")`，内存模式直接追加 body。
 - 跟随重定向并限制协议为 `http,https`；最终 URL 取 `CURLINFO_EFFECTIVE_URL` 供复检。
 - 进度回调同时检查 `stop_token`，取消返回 `Cancelled`。
-- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` 等）映射为 `Network` 且 `retryable=false`，不重试。
+- 证书错误（`CURLE_PEER_FAILED_VERIFICATION` / `CURLE_SSL_CERTPROBLEM` /
+  `CURLE_SSL_ISSUER_ERROR`）映射为 `Security` 且 `retryable=false`，不重试；`CURLE_SSL_CONNECT_ERROR`
+  这类握手期瞬时断连仍为 `Network`（`retryable=true`）。
 - 构建依赖 `libcurl` 开发包；运行依赖系统 `libcurl` 与 CA 信任库。
 
 ## 7. 与 Sparkle 的对照

@@ -39,7 +39,7 @@ Error map_ns_error(NSError *error)
     if (cancelled)
         return make_error(ErrorCode::Cancelled, "已取消", "http");
     if (certificate_error)
-        return make_error(ErrorCode::Network,
+        return make_error(ErrorCode::Security,
                           "TLS 证书校验失败：" + to_std_string(error.localizedDescription),
                           "http", false, static_cast<int>(error.code));
     return make_error(ErrorCode::Network,

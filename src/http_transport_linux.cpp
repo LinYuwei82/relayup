@@ -136,9 +136,16 @@ Error map_curl_error(CURLcode code, const CurlContext &context)
         return make_error(ErrorCode::InvalidManifest, "URL 无法解析：" + detail, "http");
     case CURLE_PEER_FAILED_VERIFICATION:
     case CURLE_SSL_CERTPROBLEM:
+    case CURLE_SSL_ISSUER_ERROR:
+        // 证书校验失败是确定性错误：独立错误码，不重试、不退避。
+        return make_error(ErrorCode::Security, "TLS 证书校验失败：" + detail, "http", false,
+                          static_cast<int>(code));
     case CURLE_SSL_CIPHER:
+        return make_error(ErrorCode::Network, "TLS 协商失败：" + detail, "http", false,
+                          static_cast<int>(code));
     case CURLE_SSL_CONNECT_ERROR:
-        return make_error(ErrorCode::Network, "TLS 证书校验失败：" + detail, "http", false,
+        // 握手期的瞬时断连按网络故障处理，保持可重试。
+        return make_error(ErrorCode::Network, "TLS 握手失败：" + detail, "http", true,
                           static_cast<int>(code));
     case CURLE_ABORTED_BY_CALLBACK:
         return make_error(ErrorCode::Internal, "下载被中止：" + detail, "http");
