@@ -490,17 +490,22 @@ jobs:
           compgen -G "dist/relayup-${TAG}-sdk-windows-*.zip" >/dev/null
           compgen -G "dist/SHA256SUMS-*" >/dev/null
 
+          # 先落盘再 grep：tar/unzip 直接管道给 grep -q 会因 grep 提前退出收到
+          # SIGPIPE，在 pipefail 下被误判为校验失败。
+          listing="$RUNNER_TEMP/archive-listing.txt"
           for archive in dist/relayup-${TAG}-sdk-*.tar.gz; do
-            tar -tzf "$archive" | grep -q '/include/relayup/ffi.h$'
-            tar -tzf "$archive" | grep -q '/share/relayup/VENDORED.json$'
-            tar -tzf "$archive" | grep -q '/lib/cmake/relayup/relayupConfig.cmake$'
-            tar -tzf "$archive" | grep -q '/bin/relayup_helper$'
+            tar -tzf "$archive" > "$listing"
+            grep -q '/include/relayup/ffi.h$' "$listing"
+            grep -q '/share/relayup/VENDORED.json$' "$listing"
+            grep -q '/lib/cmake/relayup/relayupConfig.cmake$' "$listing"
+            grep -q '/bin/relayup_helper$' "$listing"
           done
           for archive in dist/relayup-${TAG}-sdk-windows-*.zip; do
-            unzip -l "$archive" | grep -q 'include/relayup/ffi.h'
-            unzip -l "$archive" | grep -q 'share/relayup/VENDORED.json'
-            unzip -l "$archive" | grep -q 'lib/cmake/relayup/relayupConfig.cmake'
-            unzip -l "$archive" | grep -q 'bin/relayup_helper.exe'
+            unzip -l "$archive" > "$listing"
+            grep -q 'include/relayup/ffi.h' "$listing"
+            grep -q 'share/relayup/VENDORED.json' "$listing"
+            grep -q 'lib/cmake/relayup/relayupConfig.cmake' "$listing"
+            grep -q 'bin/relayup_helper.exe' "$listing"
           done
 
       - name: Create GitHub Release
