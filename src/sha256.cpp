@@ -228,9 +228,18 @@ Result<std::string> sha256_tree(const std::filesystem::path &root)
     if (ec)
         return make_error(ErrorCode::Internal, "遍历目录失败：" + path_to_utf8(root), "hash");
 
-    // 沿用按完整路径排序的旧语义，保证无符号链接的目录树哈希与历史版本一致。
-    std::sort(entries.begin(), entries.end(),
-              [](const Entry &left, const Entry &right) { return left.path < right.path; });
+    // 统一按相对路径的 UTF-8 字节序排序，且按 unsigned char 比较：Windows 上
+    // path::operator< 比较的是 UTF-16 code unit（非 BMP 字符会排到 U+E000–U+FFFF
+    // 之前），MSVC 的 char 又是有符号的，两者都会与其它平台产生不同顺序。
+    // 同一 root 下完整路径共享前缀，ASCII 名称的结果与旧语义逐字节一致。
+    const auto byte_less = [](char left, char right) {
+        return static_cast<unsigned char>(left) < static_cast<unsigned char>(right);
+    };
+    std::sort(entries.begin(), entries.end(), [&byte_less](const Entry &left, const Entry &right) {
+        return std::lexicographical_compare(left.relative.begin(), left.relative.end(),
+                                            right.relative.begin(), right.relative.end(),
+                                            byte_less);
+    });
 
     Sha256 hasher;
     hasher.update("updater-tree-v1\n");
