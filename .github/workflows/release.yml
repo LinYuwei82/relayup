@@ -629,7 +629,12 @@ jobs:
                 "$api/releases/${rid}/attach_files/${aid}?access_token=${GITEE_TOKEN}"
             done < "${RUNNER_TEMP}/stale-ids.txt"
 
-            code=$(curl -sS --max-time 600 --retry 3 --retry-delay 5 -o "${RUNNER_TEMP}/upload.json" -w '%{http_code}' \
+            echo "uploading ${name} ($(wc -c < "$f") bytes)"
+            # Gitee 偶发接受连接后长时间零进度；speed-limit/speed-time 让这类
+            # 假死上传在 60 秒内失败并重试，而不是一直挂到 max-time。
+            code=$(curl -sS --connect-timeout 20 --max-time 600 \
+              --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 \
+              -o "${RUNNER_TEMP}/upload.json" -w '%{http_code}' \
               -X POST "$api/releases/${rid}/attach_files" \
               -F "access_token=${GITEE_TOKEN}" -F "file=@${f}")
             echo "${name} -> HTTP ${code}"
