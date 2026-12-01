@@ -438,7 +438,7 @@ void test_ffi()
     CHECK(report_error.message && report_error.message[0] != '\0');
     relayup_error_free(&report_error);
 
-    // ABI 4 不读取截断的旧结构体，避免把缺失的健康策略当成默认值。
+    // ABI 4 及更早的结构体不读取截断的旧结构，避免把缺失的健康策略当成默认值。
     options.struct_size = offsetof(relayup_options, bootstrap_exe);
     options.bootstrap_exe = reinterpret_cast<const char *>(0x1);
     relayup_error legacy_error{};

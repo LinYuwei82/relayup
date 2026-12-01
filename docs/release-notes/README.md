@@ -74,7 +74,7 @@ YYYY-MM-DD
 - ...
 
 ## 升级注意
-- 协议不变：journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2。
+- 协议不变：journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2。
 - ...
 
 ## 产物

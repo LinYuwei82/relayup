@@ -2,11 +2,11 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 4 和 RLDP2；当前版本 0.3.4。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.3.5。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
 > Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
-> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.4 真实发布）。
+> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 真实发布）。
 > 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
 > Linux systemd helper smoke（`.github/workflows/ci.yml`）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
@@ -411,7 +411,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 ### 5.3 其他语言接入（C ABI）
 
 C++ 是 relayup 的主接口；其他语言不需要重写更新逻辑：`include/relayup/ffi.h` 提供稳定的 C ABI
-（当前 `RELAYUP_ABI_VERSION` 为 4），复用同一套验签、journal 绑定、增量与回滚。
+（当前 `RELAYUP_ABI_VERSION` 为 5），复用同一套验签、journal 绑定、增量与回滚。
 
 - 结构体带 `abi_version` 与 `struct_size`，调用方零初始化后逐字段填写；新增字段只追加、不重排。
 - 字符串统一 UTF-8、以 NUL 结尾，仅在调用期间借用；返回的 `char *` 用对应的 `relayup_*_free` 释放。
@@ -584,7 +584,7 @@ Debian 13 默认 GCC 14 可直接使用，无需额外指定编译器。
 单测覆盖 SHA/JSON、schema 2 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
 健康 ready/failure/重连、rollback_pending、Ed25519 与密钥轮换、updater 自更新、HTTP 续传/重试、
 受控归档的路径/类型/冲突/截断/资源上限、RLDP2 畸形输入和有界内存、平台签名、helper 配置与权限边界、
-C ABI 4 与纯 C 冒烟测试。
+C ABI 5 与纯 C 冒烟测试。
 
 `ctest` 会自动运行 `relayup_c_abi_smoke`：先用 C++ 工具生成离线签名 feed，再由只包含
 `include/relayup/ffi.h` 的 C 程序调用 `relayup_manager_create` / `check` / `download_and_stage`，
@@ -714,10 +714,10 @@ SSH 只走密钥（BatchMode），凭据只读 `GH_TOKEN` / `GITEE_TOKEN`。
 发布顺序：
 
 ```bash
-git tag -a v0.3.4 -m "relayup v0.3.4"
-git push origin v0.3.4 && git push github v0.3.4
+git tag -a v0.3.5 -m "relayup v0.3.5"
+git push origin v0.3.5 && git push github v0.3.5
 # 等待 release.yml 的 tag 构建 + 三平台 ctest 全绿
-# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.4
+# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.5
 ```
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
@@ -901,7 +901,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.3.4 --output dist/v0.3.4
+scripts/package-macos.sh --version v0.3.5 --output dist/v0.3.5
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，

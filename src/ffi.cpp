@@ -143,7 +143,7 @@ relayup_manager *create_manager(const relayup_options *options,
         fail(error, relayup::ErrorCode::Internal, "options/provider 不能为空", "ffi");
         return nullptr;
     }
-    // ABI 4 允许尾部追加字段：只要求 struct_size 覆盖新增字段之前的全部内容。
+    // ABI 5 允许尾部追加字段：只要求 struct_size 覆盖新增字段之前的全部内容。
     if (options->abi_version != RELAYUP_ABI_VERSION ||
         options->struct_size <
             offsetof(relayup_options, allow_untrusted_platform_signature)) {

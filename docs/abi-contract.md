@@ -1,6 +1,6 @@
 # relayup C ABI 契约
 
-适用版本：`RELAYUP_ABI_VERSION` 4（见 `include/relayup/ffi.h`）。
+适用版本：`RELAYUP_ABI_VERSION` 5（见 `include/relayup/ffi.h`）。
 
 C ABI 是 relayup 面向 C++ 之外语言的稳定边界：调用方只依赖本文件的约定，
 不依赖 C++ 类型、内部头文件或实现细节。
@@ -20,6 +20,14 @@ C ABI 是 relayup 面向 C++ 之外语言的稳定边界：调用方只依赖本
 - 读取方按 `struct_size` 判断调用方提供了多少字段；调用方结构体较旧时，新字段按默认值处理。
   因此调用方不能依赖“结构体大小相等”来判定兼容性。
 - 字符串统一 UTF-8、以 NUL 结尾；长度另以 `*_len` 给出的数组与字符串指针仅在调用期间借用。
+
+### ABI 5 破坏性变更（0.3.5）
+
+`relayup_options.updater_build`、`relayup_task_info.build`、`relayup_check_result.build` 以及
+`relayup_manager_check` / `relayup_manager_skip` / `relayup_report_update_*` 的 build 参数从
+`int32_t` 改为 `int64_t`，支持 `202612011501` 这类日期式大数。结构体布局随之变化：宿主必须用
+ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体；`relayup_abi_version()` 返回 5，
+头文件与二进制不一致时启动即被拒绝。
 
 ## 2.1 平台签名降级开关（0.3.1）
 

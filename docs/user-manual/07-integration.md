@@ -55,7 +55,7 @@ std::thread worker([&] {
 ## 7.2 其他语言接入（C ABI）
 
 C++ 之外的宿主语言通过 `include/relayup/ffi.h` 的稳定 C ABI 接入，不需要重写更新逻辑。
-当前 C ABI 版本为 4。
+当前 C ABI 版本为 5。
 
 接入步骤：
 

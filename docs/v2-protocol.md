@@ -1,6 +1,6 @@
 # relayup v2 协议与破坏性升级说明
 
-v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 4、RLDP2；当前版本 0.3.4**。
+v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2；当前版本 0.3.5**。
 
 ## 1. 破坏性变更与升级顺序
 
@@ -10,7 +10,7 @@ v2 **不读取或静默回退到 v1 journal、v1 helper 请求或 RLDP1 补丁**
 
 1. 先让旧事务进入 `committed` 或 `rolled_back` 终态，不要在旧事务中途替换更新组件。
 2. 同时部署 v2 组件；保留旧事务目录仅作诊断，不把旧 journal 交给 v2。
-3. 宿主改用 v2 `UpdateOptions` / C ABI 4，并在应用真正可用后接入 ready 报告。
+3. 宿主改用 v2 `UpdateOptions` / C ABI，并在应用真正可用后接入 ready 报告。
 4. 特权安装重新运行 v2 helper 安装命令，写入包含 `product`、`relaunch_exe`、公钥和资源上限的可信配置。
 5. 发布端将归档清单补上 `expanded_size`，并用 `relayup_delta` 重新生成 RLDP2 补丁。
 
