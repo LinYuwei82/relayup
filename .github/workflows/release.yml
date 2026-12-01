@@ -353,10 +353,13 @@ jobs:
       - name: Write checksums
         shell: pwsh
         run: |
-          Get-ChildItem "dist\*.zip" | ForEach-Object {
+          $lines = Get-ChildItem "dist\*.zip" | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
-          } | Set-Content -Encoding ascii "dist\SHA256SUMS-windows.txt"
+          }
+          # Set-Content 在 Windows 上写 CRLF，Linux/macOS 的 sha256sum -c 会
+          # 把 \r 当成文件名的一部分而失败；这里显式用 LF 写入。
+          [IO.File]::WriteAllText("dist\SHA256SUMS-windows.txt", ($lines -join "`n") + "`n")
 
       - uses: actions/upload-artifact@v4
         with:
