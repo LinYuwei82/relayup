@@ -1,4 +1,4 @@
-# 生成 Windows SDK 包：include/ + 静态库 + relayup_app/relayup_helper + CMake package
+﻿# 生成 Windows SDK 包：include/ + 静态库 + relayup_app/relayup_helper + CMake package
 # + VENDORED.json + 授权文件。SDK 以 ffi.h 的 C ABI 为主要接入面。
 [CmdletBinding()]
 param(
