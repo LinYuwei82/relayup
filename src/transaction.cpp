@@ -242,16 +242,33 @@ Result<void> recover_pending_transactions(const ApplyPolicy &policy)
     if (ec)
         return make_error(ErrorCode::Internal, "扫描 pending 事务失败：" + ec.message(), "recover");
     std::sort(pending.begin(), pending.end());
+    bool failed = false;
+    std::size_t failed_count = 0;
+    Error first_error;
     for (const auto &root : pending) {
         const auto path = root / "journal" / "journal.json";
         auto journal = read_journal(path);
-        if (!journal)
-            return journal.error();
+        if (!journal) {
+            if (!failed)
+                first_error = journal.error();
+            failed = true;
+            ++failed_count;
+            continue;
+        }
         if (terminal(journal.value().state))
             continue;
         auto applied = apply_journal(journal.take(), path, policy);
-        if (!applied)
-            return applied.error();
+        if (!applied) {
+            if (!failed)
+                first_error = applied.error();
+            failed = true;
+            ++failed_count;
+        }
+    }
+    if (failed) {
+        first_error.message += "（共 " + std::to_string(failed_count) +
+                               " 个 pending 事务恢复失败，已继续处理其余事务）";
+        return first_error;
     }
     return {};
 }

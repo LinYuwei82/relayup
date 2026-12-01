@@ -751,6 +751,8 @@ void test_manager_single_file_stage()
 void test_apply_downgrade_rejected()
 {
     auto fixture = make_apply_fixture("apply-downgrade");
+    // 首次更新时 applied-build.json 不存在，必须按首次记录处理而不是 fail closed。
+    CHECK(!std::filesystem::exists(fixture.work / "applied-build.json"));
     set_test_env("RELAYUP_FAKE_MODE", "ready");
     CHECK(relayup::apply_journal(fixture.binding.journal, fixture.journal_path, fixture.policy).ok());
     clear_test_env("RELAYUP_FAKE_MODE");
@@ -780,6 +782,30 @@ void test_apply_downgrade_rejected()
     CHECK(!rejected.ok() && rejected.error().code == relayup::ErrorCode::DowngradeRejected);
     CHECK(std::filesystem::exists(fixture.install / "new.txt"));
     CHECK(!std::filesystem::exists(fixture.install / "old-version.txt"));
+    remove_tree(fixture.root);
+}
+
+void test_recover_continues_after_corrupt_transaction()
+{
+    auto fixture = make_apply_fixture("recover-corrupt");
+    const auto bad_root = relayup::transaction_root_for(fixture.policy, std::string(64, '0'));
+    std::filesystem::create_directories(bad_root / "journal");
+    write_text(bad_root / "journal" / "journal.json", "{broken json");
+
+    const auto good_root = relayup::transaction_root_for(
+        fixture.policy, fixture.binding.journal.update_id);
+    std::filesystem::create_directories(good_root / "journal");
+    CHECK(relayup::write_journal(fixture.binding.journal,
+                                 good_root / "journal" / "journal.json")
+              .ok());
+
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    auto recovered = relayup::recover_pending_transactions(fixture.policy);
+    clear_test_env("RELAYUP_FAKE_MODE");
+    // 损坏事务返回错误，但不能阻止后续正常事务恢复。
+    CHECK(!recovered.ok());
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    CHECK(std::filesystem::exists(fixture.work / "applied-build.json"));
     remove_tree(fixture.root);
 }
 

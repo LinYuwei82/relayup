@@ -699,6 +699,7 @@ void test_self_update_ed25519();
 void test_apply_install_root_guard();
 void test_apply_committed_idempotent();
 void test_apply_downgrade_rejected();
+void test_recover_continues_after_corrupt_transaction();
 void test_apply_preserves_safe_symlinks();
 void test_apply_crash_recovery();
 void test_health_failure_matrix();
