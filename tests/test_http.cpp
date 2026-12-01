@@ -209,6 +209,20 @@ void test_http_provider()
         }
     }
 
+    // 清单响应体超过上限：必须在解析/验签前拒绝
+    {
+        auto fake = make_fake();
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-large-manifest";
+        options.max_manifest_bytes = 16;
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok());
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::InvalidManifest);
+    }
+
     // 默认拒绝 http
     {
         auto fake = make_fake();

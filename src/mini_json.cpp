@@ -105,6 +105,10 @@ void Value::set(std::string member, Value value)
 
 namespace {
 
+// 清单和 journal 的嵌套层级远小于此值；限制递归深度，避免未验签的远端
+// 清单用深嵌套 JSON 打爆调用栈。
+constexpr int kMaxNestingDepth = 64;
+
 class Parser {
 public:
     explicit Parser(std::string_view text) : text_(text) {}
@@ -112,7 +116,7 @@ public:
     Result<Value> run()
     {
         skip_space();
-        auto value = parse_value();
+        auto value = parse_value(0);
         if (!value)
             return value.error();
         skip_space();
@@ -148,14 +152,16 @@ private:
         return false;
     }
 
-    Result<Value> parse_value()
+    Result<Value> parse_value(int depth)
     {
+        if (depth > kMaxNestingDepth)
+            return fail("JSON 嵌套层级超过上限");
         if (pos_ >= text_.size())
             return fail("JSON 意外结束");
         const char c = text_[pos_];
         switch (c) {
-        case '{': return parse_object();
-        case '[': return parse_array();
+        case '{': return parse_object(depth + 1);
+        case '[': return parse_array(depth + 1);
         case '"': return parse_string_value();
         case 't':
             if (text_.substr(pos_, 4) == "true") {
@@ -182,7 +188,7 @@ private:
         }
     }
 
-    Result<Value> parse_object()
+    Result<Value> parse_object(int depth)
     {
         ++pos_; // '{'
         Value object = Value::make_object();
@@ -200,7 +206,7 @@ private:
             if (!consume(':'))
                 return fail("对象成员缺少冒号");
             skip_space();
-            auto value = parse_value();
+            auto value = parse_value(depth);
             if (!value)
                 return value.error();
             object.set(key.take(), value.take());
@@ -212,7 +218,7 @@ private:
         }
     }
 
-    Result<Value> parse_array()
+    Result<Value> parse_array(int depth)
     {
         ++pos_; // '['
         Value array = Value::make_array();
@@ -221,7 +227,7 @@ private:
             return array;
         while (true) {
             skip_space();
-            auto value = parse_value();
+            auto value = parse_value(depth);
             if (!value)
                 return value.error();
             array.children.push_back(value.take());

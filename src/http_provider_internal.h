@@ -177,13 +177,14 @@ inline void sleep_before_retry(const HttpProviderOptions &options, int attempt)
 
 inline Result<std::string> fetch_text(HttpTransport &transport, const HttpProviderOptions &options,
                                const std::string &url, std::string_view stage,
-                               std::stop_token token)
+                               std::stop_token token, std::uint64_t max_body_bytes)
 {
     HttpRequest request;
     request.url = url;
     request.headers = options.extra_headers;
     request.connect_timeout = options.connect_timeout;
     request.request_timeout = options.request_timeout;
+    request.max_body_bytes = max_body_bytes;
 
     for (int attempt = 0; attempt < std::max(1, options.max_attempts); ++attempt) {
         if (token.stop_requested())
@@ -216,6 +217,10 @@ inline Result<std::string> fetch_text(HttpTransport &transport, const HttpProvid
                                   std::to_string(http.status_code),
                               std::string(stage), retryable_status(http.status_code));
         }
+        if (max_body_bytes != 0 && http.body.size() > max_body_bytes)
+            return make_error(ErrorCode::InvalidManifest,
+                              "响应体超过上限（" + std::to_string(max_body_bytes) + " 字节）",
+                              std::string(stage));
         return http.body;
     }
 

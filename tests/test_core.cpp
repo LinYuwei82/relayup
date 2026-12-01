@@ -33,6 +33,24 @@ void test_json()
     CHECK(root.find("missing") == nullptr);
     auto reparsed = relayup::json::parse(relayup::json::dump(root));
     CHECK(reparsed.ok() && reparsed.value().find("sig")->as_string() == "test-signature");
+
+    // 深嵌套必须被递归深度上限拒绝，而不是打爆调用栈。
+    std::string deep;
+    for (int i = 0; i < 100; ++i)
+        deep += '[';
+    deep += '0';
+    for (int i = 0; i < 100; ++i)
+        deep += ']';
+    auto deep_parsed = relayup::json::parse(deep);
+    CHECK(!deep_parsed.ok());
+
+    std::string shallow;
+    for (int i = 0; i < 32; ++i)
+        shallow += '[';
+    shallow += '0';
+    for (int i = 0; i < 32; ++i)
+        shallow += ']';
+    CHECK(relayup::json::parse(shallow).ok());
 }
 
 void test_journal()

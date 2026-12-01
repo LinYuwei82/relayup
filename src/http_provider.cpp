@@ -78,7 +78,8 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
             continue;
         }
 
-        auto body = fetch_text(*transport_, options_, url, "check", token);
+        auto body = fetch_text(*transport_, options_, url, "check", token,
+                               options_.max_manifest_bytes);
         if (!body) {
             if (body.error().code == ErrorCode::Cancelled)
                 return body.error();
@@ -100,7 +101,8 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
                 continue;
             }
 
-            auto signature = fetch_text(*transport_, options_, signature_url, "check", token);
+            auto signature = fetch_text(*transport_, options_, signature_url, "check", token,
+                                        options_.max_signature_bytes);
             if (!signature) {
                 if (signature.error().code == ErrorCode::Cancelled)
                     return signature.error();

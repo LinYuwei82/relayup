@@ -360,6 +360,17 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
         return make_error(ErrorCode::Cancelled, "已取消", "check");
 
     const std::filesystem::path path = root_ / "manifest.json";
+    std::error_code size_ec;
+    const auto manifest_status = std::filesystem::symlink_status(path, size_ec);
+    if (!size_ec && std::filesystem::is_symlink(manifest_status))
+        return make_error(ErrorCode::InvalidManifest, "更新清单不能是符号链接：" + path.string(),
+                          "check");
+    const auto manifest_size = std::filesystem::file_size(path, size_ec);
+    if (size_ec)
+        return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
+    if (manifest_size > kMaxManifestBytes)
+        return make_error(ErrorCode::InvalidManifest, "更新清单超过大小上限", "check");
+
     std::ifstream input(path, std::ios::binary);
     if (!input)
         return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
@@ -377,6 +388,18 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
             return make_error(ErrorCode::InvalidManifest,
                               "signature_url 不是安全的相对路径", "check");
         const std::filesystem::path signature_path = root_ / signature_url;
+        std::error_code signature_size_ec;
+        const auto signature_status =
+            std::filesystem::symlink_status(signature_path, signature_size_ec);
+        if (!signature_size_ec && std::filesystem::is_symlink(signature_status))
+            return make_error(ErrorCode::InvalidManifest,
+                              "清单签名不能是符号链接：" + signature_path.string(), "check");
+        const auto signature_size = std::filesystem::file_size(signature_path, signature_size_ec);
+        if (signature_size_ec)
+            return make_error(ErrorCode::NotFound,
+                              "找不到清单签名：" + signature_path.string(), "check");
+        if (signature_size > kMaxSignatureBytes)
+            return make_error(ErrorCode::InvalidManifest, "清单签名超过大小上限", "check");
         std::ifstream signature_input(signature_path, std::ios::binary);
         if (!signature_input)
             return make_error(ErrorCode::NotFound,

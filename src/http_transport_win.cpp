@@ -231,6 +231,9 @@ public:
 
         response.headers = parse_headers(query_raw_headers(http_request.value));
         const std::uint64_t total = content_total(response);
+        if (request.output_path.empty() && request.max_body_bytes != 0 && total != 0 &&
+            total > request.max_body_bytes)
+            return make_error(ErrorCode::InvalidManifest, "响应体超过上限", "http");
 
         std::ofstream output;
         if (!request.output_path.empty()) {
@@ -248,10 +251,14 @@ public:
                 return win_error("读取响应失败");
             if (read == 0)
                 break;
-            if (request.output_path.empty())
+            if (request.output_path.empty()) {
+                if (request.max_body_bytes != 0 &&
+                    response.body.size() + read > request.max_body_bytes)
+                    return make_error(ErrorCode::InvalidManifest, "响应体超过上限", "http");
                 response.body.append(buffer.data(), read);
-            else
+            } else {
                 output.write(buffer.data(), read);
+            }
             response.bytes += read;
             if (request.progress)
                 request.progress(response.bytes, total);

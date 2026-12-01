@@ -74,6 +74,7 @@ public:
             __block std::string body;
             __block std::string write_error;
             __block int write_errno = 0;
+            __block bool body_too_large = false;
 
             NSURLSessionDownloadTask *task = [[NSURLSession sharedSession]
                 downloadTaskWithRequest:ns_request
@@ -83,6 +84,20 @@ public:
                           ns_error = error;
                           if (!error && location) {
                               if (request.output_path.empty()) {
+                                  // 先看临时文件大小，再决定是否读入内存，避免超大响应体
+                                  // 在未验签阶段直接撑爆内存。
+                                  NSDictionary *attributes = [[NSFileManager defaultManager]
+                                      attributesOfItemAtPath:location.path
+                                                       error:&read_error];
+                                  NSNumber *size_number = attributes[NSFileSize];
+                                  const auto file_size =
+                                      size_number ? [size_number unsignedLongLongValue] : 0;
+                                  if (request.max_body_bytes != 0 &&
+                                      file_size > request.max_body_bytes) {
+                                      body_too_large = true;
+                                      dispatch_semaphore_signal(semaphore);
+                                      return;
+                                  }
                                   NSData *data = [NSData dataWithContentsOfURL:location
                                                                        options:0
                                                                          error:&read_error];
@@ -121,6 +136,8 @@ public:
 
             if (ns_error)
                 return map_ns_error(ns_error);
+            if (body_too_large)
+                return make_error(ErrorCode::InvalidManifest, "响应体超过上限", "http");
             if (!write_error.empty())
                 return make_error(ErrorCode::PermissionDenied,
                                   "写入下载文件失败：" + write_error, "http", false,

@@ -24,6 +24,11 @@ namespace relayup {
 bool is_safe_artifact_url(std::string_view url);
 bool is_sha256_hex(std::string_view value);
 
+// 清单与签名在任何验签之前就会被读取和解析，因此必须限制大小；
+// 这两个上限同时用于 HTTP 响应体和本地文件。
+inline constexpr std::uint64_t kMaxManifestBytes = 8ull * 1024 * 1024;
+inline constexpr std::uint64_t kMaxSignatureBytes = 64ull * 1024;
+
 struct DeltaFile {
     std::string path; // 相对 install_root 的目标路径
     std::string url;  // 下载地址，解析规则与 Artifact::url 一致

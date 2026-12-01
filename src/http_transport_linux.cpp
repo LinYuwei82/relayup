@@ -52,6 +52,7 @@ struct CurlContext {
     std::vector<HttpHeader> *headers = nullptr;
     bool cancelled = false;
     bool write_failed = false;
+    bool body_too_large = false;
     int write_errno = 0;
 };
 
@@ -67,8 +68,14 @@ std::size_t write_callback(char *data, std::size_t size, std::size_t count, void
         }
         return total;
     }
-    if (context->body)
+    if (context->body) {
+        if (context->request && context->request->max_body_bytes != 0 &&
+            context->body->size() + total > context->request->max_body_bytes) {
+            context->body_too_large = true;
+            return 0;
+        }
         context->body->append(data, total);
+    }
     return total;
 }
 
@@ -115,6 +122,8 @@ Error map_curl_error(CURLcode code, const CurlContext &context)
 {
     if (context.cancelled)
         return make_error(ErrorCode::Cancelled, "已取消", "http");
+    if (context.body_too_large)
+        return make_error(ErrorCode::InvalidManifest, "响应体超过上限", "http");
     if (context.write_failed)
         return make_error(ErrorCode::PermissionDenied,
                           "写入下载文件失败：" + std::string(std::strerror(context.write_errno)),

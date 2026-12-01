@@ -30,6 +30,9 @@ struct HttpRequest {
     std::filesystem::path output_path;
     std::chrono::milliseconds connect_timeout{15000};
     std::chrono::milliseconds request_timeout{120000};
+    // 响应体内存上限；0 表示不限制（产物下载走 output_path，不受此限制）。
+    // 传输层在写入 body 前检查，避免未验签的远端响应耗尽内存。
+    std::uint64_t max_body_bytes = 0;
     ProgressCallback progress;
 };
 
@@ -77,6 +80,9 @@ struct HttpProviderOptions {
     std::chrono::milliseconds retry_delay{500};
     std::chrono::milliseconds connect_timeout{15000};
     std::chrono::milliseconds request_timeout{120000};
+    // 清单和 detached 签名在验签前读取，必须设置上限。
+    std::uint64_t max_manifest_bytes = kMaxManifestBytes;
+    std::uint64_t max_signature_bytes = kMaxSignatureBytes;
 };
 
 class HttpProvider final : public UpdateProvider {
