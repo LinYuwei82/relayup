@@ -9,9 +9,14 @@
 
 GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，否则两端内容会不一致。
 
-发布入口是本机 `scripts/release-local.sh`（唯一入口；CI Release 工作流只保留手动触发）。脚本不创建也不推送
-tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。也可以先用 `--build-only` 在当前 HEAD
-构建，打 tag 后再用 `--resume` 续跑发布；`--dry-run` 只打印命令，不构建、不发布。
+发布有两个入口：
+
+1. 推 `v*` tag 自动触发 `.github/workflows/release.yml`：构建源码包 + Linux/macOS/Windows 预编译产物，
+   生成各平台校验和，创建或更新 GitHub Release 并同步 Gitee。**预编译产物属于发版必需附件**，
+   下游（例如 xiaotu 通过 `RELAYUP_REF` 取用）直接下载使用，不再自行整包编译。
+2. 本机 `scripts/release-local.sh`：需要本机签名/公证、补发或 `--dry-run` 预演时使用。两个入口都不创建
+   也不推送 tag：tag 需人工 `git tag -a vX.Y.Z` 后推送到 Gitee 与 GitHub 两个远端。也可以先用
+   `--build-only` 在当前 HEAD 构建，打 tag 后再用 `--resume` 续跑发布。
 
 ## 发布门禁
 

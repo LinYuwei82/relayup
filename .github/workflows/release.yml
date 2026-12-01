@@ -1,7 +1,11 @@
 name: Release
 
 on:
-  # 发布入口只保留本地 scripts/release-local.sh；推 tag 不再触发 CI 发布。
+  # 推 v* 标签即发布：源码包 + 三平台预编译产物一并挂到 Release（xiaotu 的 RELAYUP_REF 可直接取用）。
+  # 仍保留手动入口，用于补发或重跑。
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
