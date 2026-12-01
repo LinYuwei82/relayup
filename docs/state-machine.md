@@ -106,6 +106,9 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 - 子进程提前退出；
 - EOF、超时或无效消息。
 
+等待期间每 100ms 轮询一次子进程存活情况：子进程崩溃或在报告前退出时立即回滚，不会等满
+`health_timeout`（默认 30s）；若已收到健康报告则按报告判定，不受退出影响。
+
 `health_passed` 在 ready ack 之前落盘，因此 ack 丢失不会导致已验证更新被误回滚。supervisor 重启后使用同一 endpoint，存活子进程可以重连。旧版重启时健康环境被清空，不会误连本次更新端点。
 
 ## 5. 更新器自更新交接

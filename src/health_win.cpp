@@ -66,6 +66,18 @@ bool complete_io(HANDLE pipe, OVERLAPPED &overlapped, DWORD &transferred, Deadli
     return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != FALSE;
 }
 
+// 健康等待期间判断子进程是否仍存活。OpenProcess 失败且不是「进程不存在」时
+// 视为存活：宁可等满 health_timeout，也不把权限受限的存活进程误判为退出。
+bool health_child_alive(std::uint64_t pid)
+{
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!process)
+        return GetLastError() != ERROR_INVALID_PARAMETER;
+    const DWORD state = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return state == WAIT_TIMEOUT;
+}
+
 bool read_full(HANDLE pipe, void *data, std::size_t size, Deadline deadline)
 {
     auto *out = static_cast<unsigned char *>(data);
@@ -313,16 +325,44 @@ Result<HealthReport> wait_for_health_report(const HealthWaitOptions &options,
                           static_cast<int>(GetLastError()));
     }
     BOOL accepted = ConnectNamedPipe(pipe, &connected);
+    bool child_exited = false;
     if (!accepted) {
         const DWORD error = GetLastError();
         if (error == ERROR_PIPE_CONNECTED) {
             accepted = TRUE;
         } else if (error == ERROR_IO_PENDING) {
-            DWORD transferred = 0;
-            accepted = complete_io(pipe, connected, transferred, deadline);
+            for (;;) {
+                const DWORD budget = remaining_ms(deadline);
+                if (budget == 0)
+                    break;
+                const DWORD slice = std::min<DWORD>(budget, 100);
+                const DWORD state = WaitForSingleObject(connected.hEvent, slice);
+                if (state == WAIT_OBJECT_0) {
+                    DWORD transferred = 0;
+                    accepted = GetOverlappedResult(pipe, &connected, &transferred, FALSE) != FALSE;
+                    break;
+                }
+                // 新程序崩溃/提前退出时立即回滚，而不是等满 health_timeout。
+                if (options.child_pid != 0 && !health_child_alive(options.child_pid)) {
+                    // 最后再看一眼事件：进程可能在「已连接/已发报告」后才退出。
+                    if (WaitForSingleObject(connected.hEvent, 0) == WAIT_OBJECT_0) {
+                        DWORD transferred = 0;
+                        accepted =
+                            GetOverlappedResult(pipe, &connected, &transferred, FALSE) != FALSE;
+                        break;
+                    }
+                    child_exited = true;
+                    (void)CancelIoEx(pipe, &connected);
+                    break;
+                }
+            }
         }
     }
     CloseHandle(connected.hEvent);
+    if (child_exited) {
+        CloseHandle(pipe);
+        return make_error(ErrorCode::InvalidState, "新程序在健康报告前退出", "health", false);
+    }
     if (!accepted) {
         CloseHandle(pipe);
         return make_error(ErrorCode::Timeout, "等待新程序健康报告超时", "health", true);

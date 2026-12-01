@@ -300,8 +300,17 @@ Result<HealthReport> wait_for_health_report(const HealthWaitOptions &options,
     int client = -1;
     while (std::chrono::steady_clock::now() < deadline) {
         if (!wait_fd(server, POLLIN, std::min(deadline, std::chrono::steady_clock::now() +
-                                                               std::chrono::milliseconds(100))))
+                                                               std::chrono::milliseconds(100)))) {
+            // 连接未就绪且新程序已崩溃/提前退出：立即回滚，而不是等满
+            // health_timeout。先轮询连接可避免把「已发报告后退出」误判为失败。
+            if (options.child_pid != 0 && !is_process_alive(options.child_pid)) {
+                ::close(server);
+                cleanup();
+                return make_error(ErrorCode::InvalidState, "新程序在健康报告前退出", "health",
+                                  false);
+            }
             continue;
+        }
         client = ::accept(server, nullptr, nullptr);
         if (client >= 0) {
             ::fcntl(client, F_SETFD, FD_CLOEXEC);

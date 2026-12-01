@@ -97,7 +97,8 @@ sudo platform/macos/uninstall-helper.sh
   rolled_back`，客户端 exit 8，helper 日志为 `新程序显式报告更新失败：fake failure`；
   `old.txt` 与旧 `app` 哈希回位，`new.txt` 不存在。
 - 提前退出回滚：新程序在健康检查前退出，journal 经过 `health_wait → rollback_pending →
-  rolled_back`，客户端 exit 8，helper 日志为 `等待新程序健康报告超时`，旧实体同样回位。
+  rolled_back`，客户端 exit 8，helper 日志为 `新程序在健康报告前退出`（立即回滚，不等
+  health_timeout），旧实体同样回位。
 - 平台签名未启用，journal 中 `platform_signature_status=not_checked`。
 
 重装缺陷：卸载脚本会把 label 置为 disabled，旧版安装脚本在 `bootstrap` 之后才 `enable`，
