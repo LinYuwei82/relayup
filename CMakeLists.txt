@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(relayup
-  VERSION 0.3.7
+  VERSION 0.3.8
   LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
