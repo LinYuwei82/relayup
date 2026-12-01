@@ -205,6 +205,13 @@ const char *relayup_manager_journal_path(const relayup_manager *manager);
 
 const char *relayup_version(void);
 
+// 返回编译进二进制的 ABI 版本；宿主应与头文件中的 RELAYUP_ABI_VERSION 比较。
+int32_t relayup_abi_version(void);
+
+// 返回 NUL 结尾的构建标识（版本、ABI、编译器、平台、架构），
+// 供宿主校验 SDK 静态库与头文件/目标平台是否匹配。
+const char *relayup_build_info(void);
+
 // 更新后的宿主在真正可用后报告 ready；收到匹配 ack 才返回 RELAYUP_ERROR_NONE。
 int32_t relayup_report_update_ready(int32_t build, relayup_error *error);
 int32_t relayup_report_update_failure(int32_t build, const char *reason, relayup_error *error);

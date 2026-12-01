@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(relayup
-  VERSION 0.3.3
+  VERSION 0.3.4
   LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -25,7 +25,8 @@ add_library(relayup_zlib STATIC
   third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c
   third_party/zlib/trees.c third_party/zlib/uncompr.c third_party/zlib/zutil.c
 )
-target_include_directories(relayup_zlib PUBLIC third_party/zlib)
+target_include_directories(relayup_zlib PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib>)
 if(NOT WIN32)
   target_compile_definitions(relayup_zlib PRIVATE HAVE_UNISTD_H)
 endif()
@@ -48,6 +49,10 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 set(POSIX_REGEX_LIB "NONE" CACHE STRING "Vendored reader needs no POSIX regex" FORCE)
 set(RELAYUP_MINIMAL_READER ON CACHE BOOL "Build only ZIP/tar/gzip reader sources" FORCE)
 add_subdirectory(third_party/libarchive EXCLUDE_FROM_ALL)
+# SDK 只暴露 relayup 自己的头文件；archive 头文件仅在构建树中供内部编译使用，
+# BUILD_INTERFACE 会在 install(EXPORT) 时被剥离。
+set_target_properties(archive_static PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/libarchive/libarchive>")
 
 add_library(relayup_core STATIC
   src/mini_json.cpp
@@ -122,9 +127,18 @@ else()
   message(FATAL_ERROR "relayup 目前只支持 macOS、Windows 与 Linux")
 endif()
 
-target_include_directories(relayup_core PUBLIC include PRIVATE third_party/tweetnacl)
+target_include_directories(relayup_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+  PRIVATE third_party/tweetnacl)
 target_link_libraries(relayup_core PUBLIC archive_static relayup_zlib)
-target_compile_definitions(relayup_core PRIVATE "RELAYUP_VERSION=\"${PROJECT_VERSION}\"")
+set_target_properties(relayup_core relayup_zlib archive_static PROPERTIES
+  POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(relayup_core PRIVATE
+  "RELAYUP_VERSION=\"${PROJECT_VERSION}\""
+  "RELAYUP_BUILD_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+  "RELAYUP_BUILD_PLATFORM=\"${CMAKE_SYSTEM_NAME}\""
+  "RELAYUP_BUILD_ARCH=\"${CMAKE_SYSTEM_PROCESSOR}\"")
 
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)
@@ -226,3 +240,62 @@ add_custom_command(TARGET relayup_core POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/assets/installer"
           "$<TARGET_FILE_DIR:relayup_core>/installer-ui"
   COMMENT "Copying installer UI assets")
+
+# ---------------------------------------------------------------------------
+# SDK / CMake package
+#
+# SDK 以 include/relayup/ffi.h 的 C ABI 为主要接入面；静态库把 vendored
+# zlib/libarchive 一并安装并导出，宿主只需 target_link_libraries(... relayup::relayup_core)。
+# relayup_app / relayup_helper 作为可直接调用的更新器与特权 helper 一并分发。
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(DIRECTORY include/relayup
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(TARGETS relayup_core relayup_zlib archive_static
+  EXPORT relayupTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+install(TARGETS relayup_app relayup_helper
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+install(FILES
+    third_party/VENDORED.json
+    LICENSE
+    THIRD_PARTY_NOTICES.md
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/relayup)
+
+install(FILES
+    third_party/libarchive/COPYING
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/relayup/licenses/libarchive
+  RENAME LICENSE)
+install(FILES
+    third_party/zlib/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/relayup/licenses/zlib
+  RENAME LICENSE)
+install(FILES
+    third_party/tweetnacl/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/relayup/licenses/tweetnacl
+  RENAME LICENSE)
+
+install(EXPORT relayupTargets
+  FILE relayupTargets.cmake
+  NAMESPACE relayup::
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/relayup)
+
+configure_package_config_file(
+  cmake/relayupConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/relayupConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/relayup)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/relayupConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/relayupConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/relayupConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/relayup)

@@ -96,6 +96,17 @@ static int run(int argc, char **argv)
         fprintf(stderr, "usage: %s <fixture-root> <updater-exe>\n", argv[0]);
         return 2;
     }
+    if (relayup_abi_version() != RELAYUP_ABI_VERSION) {
+        fprintf(stderr, "C_ABI_SMOKE_FAIL: relayup_abi_version()=%d, expected %d\n",
+                relayup_abi_version(), RELAYUP_ABI_VERSION);
+        return 1;
+    }
+    if (!relayup_build_info() || !strstr(relayup_build_info(), "abi=") ||
+        !strstr(relayup_build_info(), "compiler=")) {
+        fprintf(stderr, "C_ABI_SMOKE_FAIL: relayup_build_info()=%s\n",
+                relayup_build_info() ? relayup_build_info() : "(null)");
+        return 1;
+    }
     if (strcmp(relayup_version(), RELAYUP_EXPECTED_VERSION) != 0) {
         fprintf(stderr, "C_ABI_SMOKE_FAIL: relayup_version()=%s, expected %s\n",
                 relayup_version(), RELAYUP_EXPECTED_VERSION);

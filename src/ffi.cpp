@@ -529,6 +529,35 @@ const char *relayup_version(void)
     return RELAYUP_VERSION;
 }
 
+int32_t relayup_abi_version(void)
+{
+    return RELAYUP_ABI_VERSION;
+}
+
+const char *relayup_build_info(void)
+{
+#ifdef RELAYUP_BUILD_COMPILER
+    constexpr const char *compiler = RELAYUP_BUILD_COMPILER;
+#else
+    constexpr const char *compiler = "unknown";
+#endif
+#ifdef RELAYUP_BUILD_PLATFORM
+    constexpr const char *platform = RELAYUP_BUILD_PLATFORM;
+#else
+    constexpr const char *platform = "unknown";
+#endif
+#ifdef RELAYUP_BUILD_ARCH
+    constexpr const char *arch = RELAYUP_BUILD_ARCH;
+#else
+    constexpr const char *arch = "unknown";
+#endif
+    static const std::string info = std::string("relayup ") + RELAYUP_VERSION +
+                                    " abi=" + std::to_string(RELAYUP_ABI_VERSION) +
+                                    " compiler=" + compiler + " platform=" + platform +
+                                    " arch=" + arch;
+    return info.c_str();
+}
+
 std::int32_t relayup_report_update_ready(std::int32_t build, relayup_error *error)
 {
     if (error)
