@@ -438,5 +438,89 @@ void test_downgrade_protection()
     remove_tree(root);
 }
 
+// 撤版语义：客户端永不降级；线上低于本地要给独立原因，
+// 「已是最新」不降级但原因为空；线上更高（即使树哈希不同）照常下发并触发下载。
+void test_revocation_semantics()
+{
+    const auto root = make_temp("revocation-semantics");
+    const auto feed = root / "feed";
+    const auto install = root / "install";
+    const auto work = root / "work";
+    write_text(install / "app.txt", "current");
+    write_text(feed / "payload" / "app.txt", "next");
+
+    auto tree_hash = relayup::sha256_tree(feed / "payload");
+    CHECK(tree_hash.ok());
+
+    auto write_manifest = [&](const std::string &version, int build) {
+        write_text(feed / "manifest.json",
+                   R"({"version":")" + version + R"(","build":)" + std::to_string(build) +
+                       R"(,"signature":"test-signature","artifact":{)"
+                       R"("url":"payload","size":0,"sha256":")" +
+                       tree_hash.value() +
+                       R"(","signature":"test-signature"}})");
+    };
+
+    relayup::UpdateOptions options;
+    options.product = "test";
+    options.work_root = work;
+    options.install_root = install;
+    options.updater_exe = noop_executable();
+    options.relaunch_exe = options.updater_exe.string();
+
+    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto make_manager = [&] {
+        return std::make_unique<relayup::UpdateManager>(
+            options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
+    };
+
+    // 1) 本地高于线上：不降级，原因可区分，且状态不是 Available、无法触发下载。
+    write_manifest("1.0.0", 10);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.2.0", 30);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+        CHECK(checked.ok() &&
+              checked.value().unavailable_reason.find("线上版本低于本地") !=
+                  std::string::npos);
+        CHECK(manager->state() == relayup::UpdateState::UpToDate);
+        auto staged = manager->download_and_stage(checked.value().info);
+        CHECK(!staged.ok());
+        CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::InvalidState);
+    }
+
+    // 2) 本地与线上相等：已是最新，原因保持为空（与撤版场景区分）。
+    write_manifest("1.2.0", 30);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.2.0", 30);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && !checked.value().available);
+        CHECK(checked.ok() && checked.value().unavailable_reason.empty());
+        CHECK(manager->state() == relayup::UpdateState::UpToDate);
+        auto staged = manager->download_and_stage(checked.value().info);
+        CHECK(!staged.ok());
+        CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::InvalidState);
+    }
+
+    // 3) 线上更高但树哈希不同：照常下发并真正触发下载/暂存。
+    write_manifest("1.3.0", 31);
+    {
+        auto manager = make_manager();
+        auto checked = manager->check("1.2.0", 30);
+        CHECK(checked.ok());
+        CHECK(checked.ok() && checked.value().available);
+        CHECK(checked.ok() && checked.value().unavailable_reason.empty());
+        CHECK(manager->state() == relayup::UpdateState::Available);
+        auto staged = manager->download_and_stage(checked.value().info);
+        CHECK(staged.ok());
+        CHECK(manager->state() == relayup::UpdateState::Staged);
+        CHECK(staged.ok() && read_text(staged.value().payload / "app.txt") == "next");
+    }
+
+    remove_tree(root);
+}
+
 
 } // namespace relayup_tests

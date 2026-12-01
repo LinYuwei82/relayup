@@ -71,7 +71,8 @@ bool has_manifest_keys(const UpdateOptions &options);
 struct CheckResult {
     bool available = false;
     UpdateInfo info;
-    // available=false 时的可读原因（渠道/灰度/跳过/平台不满足）；无更新时为空。
+    // available=false 时的可读原因（渠道/灰度/跳过/平台不满足/线上版本低于本地）；
+    // 已是最新（本地与线上相等）时为空。
     std::string unavailable_reason;
 };
 

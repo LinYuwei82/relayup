@@ -39,6 +39,18 @@ Checking/Staging → Cancelled；任意状态调用 shutdown() → Closed
 - `apply_and_relaunch()` 要求 `Staged`、journal 和 updater/bootstrap 文件存在，并构造可信策略参数。成功只表示进程已拉起，不表示已经 committed；调用方必须立即退出。
 - `shutdown()` 幂等。后台接入顺序为停止接收任务、request stop、join、释放。
 
+### 1.3 撤版语义（客户端不降级）
+
+- 只有「线上版本/build 严格高于本地」才会进入 `Available`。本地与线上相等时进入 `UpToDate`，`unavailable_reason` 为空（即“已是最新”）。
+- 线上清单严格低于本地时同样不会触发更新，但 `unavailable_reason` 会明确写成
+  「线上版本低于本地（…），客户端不降级；如需撤版请发布更高 build 的版本」，
+  与“已是最新”可区分，便于日志和界面直接展示。
+- `UpToDate` 不是 `Available`，`download_and_stage()` 会按状态机拒绝，因此这条分支
+  不会触发下载；手动检查、`AutoCheckScheduler` 的启动/定时检查走的都是同一个
+  `UpdateManager::check()`，语义一致。
+- 服务端撤版必须发布更高版本号/build；把线上 manifest 指回旧版本不会让已升级的
+  客户端回退，只会让它们停留在当前版本。
+
 常见错误阶段包括 `check`、`download`、`stage`、`delta`、`apply`、`helper`、`platform-signature`、`journal-signature`、`journal`、`materialize`、`health`、`rollback` 和 `recover`。
 
 ## 2. 更新身份与可信策略

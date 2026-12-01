@@ -664,6 +664,7 @@ void test_ed25519();
 void test_ed25519_signing();
 void test_manifest_detached_signature();
 void test_downgrade_protection();
+void test_revocation_semantics();
 void test_release_notes();
 void test_skip_version();
 void test_auto_check();

@@ -78,6 +78,17 @@ int compare_versions(std::string_view left, std::string_view right)
     return 0;
 }
 
+// 线上清单严格低于本地：版本号更低，或版本号相同但 build 更低。
+// 与「相等」分开判断，便于给出可区分的下线原因（撤版场景）。
+bool is_older_version(std::string_view candidate_version, std::int64_t candidate_build,
+                      std::string_view current_version, std::int64_t current_build)
+{
+    const int compared = compare_versions(candidate_version, current_version);
+    if (compared != 0)
+        return compared < 0;
+    return candidate_build < current_build;
+}
+
 std::string trim_ascii(std::string text)
 {
     std::size_t begin = 0;
@@ -386,6 +397,18 @@ Result<CheckResult> UpdateManager::check(std::string_view current_version, std::
     have_manifest_binding_ = true;
     result.available = is_newer_version(result.info.version, result.info.build,
                                         current_version, current_build);
+
+    // 撤版语义：客户端永不降级。线上清单低于本地时与「已是最新」区分开，
+    // 给出独立原因，供日志与界面展示；相等时保持原因为空（即已是最新）。
+    if (!result.available &&
+        is_older_version(result.info.version, result.info.build, current_version,
+                         current_build)) {
+        result.unavailable_reason =
+            "线上版本低于本地（线上 " + result.info.version + " build " +
+            std::to_string(result.info.build) + " < 本地 " + std::string(current_version) +
+            " build " + std::to_string(current_build) + "），客户端不降级；" +
+            "如需撤版请发布更高 build 的版本";
+    }
 
     const std::filesystem::path state_path = state_file_path(options_);
     auto state = record_seen_build(state_path, current_build, current_version, result.info);

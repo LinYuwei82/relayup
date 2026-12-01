@@ -29,6 +29,7 @@ int main()
         test_ed25519_signing();
         test_manifest_detached_signature();
         test_downgrade_protection();
+        test_revocation_semantics();
         test_release_notes();
         test_skip_version();
         test_auto_check();
