@@ -62,7 +62,12 @@ jobs:
 
   package-macos:
     name: package (macos)
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    # 长期约定：macOS 包一律在本机构建、签名与公证，不再使用 GitHub macOS runner
+    # （反复出现 runner 排队超时被取消，且本机已有 Developer ID 证书与公证凭据）。
+    # 本机流程：按下面 steps 在 tag 提交上 cmake Release 构建 → 打包 tar.gz/dmg →
+    # codesign → notarytool submit --wait + stapler → SHA256SUMS-macos.txt，
+    # 再用 gh release upload 补传；workflow 保留为参考实现，job 直接跳过。
+    if: false
     needs: [source]
     runs-on: macos-latest
     env:
@@ -478,9 +483,13 @@ jobs:
           fi
           echo "BUILD_RUN_ID=${run_id}" >> "$GITHUB_ENV"
           mkdir -p dist
-          for artifact in relayup-source relayup-macos relayup-windows relayup-linux; do
+          for artifact in relayup-source relayup-windows relayup-linux; do
             gh run download "$run_id" --name "$artifact" --dir dist
           done
+          # macOS 包由本机构建签名公证后单独补传，CI 侧不存在该 artifact 属预期。
+          if ! gh run download "$run_id" --name relayup-macos --dir dist; then
+            echo "::notice::relayup-macos 未由 CI 构建（本机补传），继续发布其余资产"
+          fi
           ls -lh dist
 
       - name: Verify release assets
@@ -489,7 +498,10 @@ jobs:
         run: |
           set -euo pipefail
           test -f "dist/relayup-${TAG}-source.tar.gz"
-          compgen -G "dist/relayup-${TAG}-sdk-macos-*.tar.gz" >/dev/null
+          # macOS SDK 同样由本机构建后补传，缺失不阻塞本次发布。
+          if ! compgen -G "dist/relayup-${TAG}-sdk-macos-*.tar.gz" >/dev/null; then
+            echo "::notice::macOS SDK 未包含在本流程中（本机补传）"
+          fi
           compgen -G "dist/relayup-${TAG}-sdk-linux-*.tar.gz" >/dev/null
           compgen -G "dist/relayup-${TAG}-sdk-windows-*.zip" >/dev/null
           compgen -G "dist/SHA256SUMS-*" >/dev/null
