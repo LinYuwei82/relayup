@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# 同一个 ref 只保留一个 run：push 与 PR 同步触发时取消旧 run，避免
+# 两个 job 抢同一台 runner、也避免旧提交的结论覆盖新提交。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: ${{ matrix.os }}

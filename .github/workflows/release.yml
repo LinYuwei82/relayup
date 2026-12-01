@@ -17,6 +17,12 @@ on:
 permissions:
   contents: read
 
+# 同一个 tag 的构建与发布串行执行，且不取消：tag 构建与 dispatch 发布会
+# 落到同一分组，重复触发时排队而不是把正在上传的发布打断。
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   source:
     name: corresponding source
