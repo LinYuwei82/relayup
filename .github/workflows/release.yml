@@ -519,13 +519,24 @@ jobs:
         run: |
           set -euo pipefail
           notes="docs/release-notes/${TAG}.md"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          elif [ -f "$notes" ]; then
-            gh release create "$TAG" dist/* --title "$TAG" --notes-file "$notes" --verify-tag
-          else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if [ -f "$notes" ]; then
+              gh release create "$TAG" --title "$TAG" --notes-file "$notes" --verify-tag
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
+            fi
           fi
+          # 逐资产上传并记录耗时：Gitee 镜像走同类 GitHub 托管 runner，
+          # 文件相同、网络环境接近，可对比两端吞吐判断固定上限还是长尾抖动。
+          for f in dist/*; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            bytes=$(wc -c < "$f")
+            start_ms=$(date +%s%3N)
+            gh release upload "$TAG" "$f" --clobber
+            end_ms=$(date +%s%3N)
+            echo "upload-timing endpoint=github file=${name} bytes=${bytes} start_ms=${start_ms} end_ms=${end_ms} duration_ms=$((end_ms - start_ms))"
+          done
 
   publish-gitee:
     name: publish (gitee)
@@ -629,15 +640,18 @@ jobs:
                 "$api/releases/${rid}/attach_files/${aid}?access_token=${GITEE_TOKEN}"
             done < "${RUNNER_TEMP}/stale-ids.txt"
 
-            echo "uploading ${name} ($(wc -c < "$f") bytes)"
+            bytes=$(wc -c < "$f")
+            echo "uploading ${name} (${bytes} bytes)"
             # Gitee 偶发接受连接后长时间零进度；speed-limit/speed-time 让这类
             # 假死上传在 60 秒内失败并重试，而不是一直挂到 max-time。
+            start_ms=$(date +%s%3N)
             code=$(curl -sS --connect-timeout 20 --max-time 600 \
               --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 \
               -o "${RUNNER_TEMP}/upload.json" -w '%{http_code}' \
               -X POST "$api/releases/${rid}/attach_files" \
               -F "access_token=${GITEE_TOKEN}" -F "file=@${f}")
-            echo "${name} -> HTTP ${code}"
+            end_ms=$(date +%s%3N)
+            echo "upload-timing endpoint=gitee file=${name} bytes=${bytes} start_ms=${start_ms} end_ms=${end_ms} duration_ms=$((end_ms - start_ms)) http=${code}"
             if [ "${code}" != "201" ]; then
               cat "${RUNNER_TEMP}/upload.json"
               exit 1
