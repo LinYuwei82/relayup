@@ -12,7 +12,7 @@ relayup 不复刻 Sparkle 的 macOS 实现，而是沿用其信任模型和安�
 | 解包 | 安装器受控解包 | vendored libarchive/zlib 进程内解包，路径/类型/冲突/资源上限逐项检查 |
 | 解包后校验 | 安装器复核 | 目录树/文件哈希 + 签名清单 `expanded_size` |
 | 本地安装策略 | installer 的可信配置 | `ApplyPolicy`；特权 helper 只信受保护的 `HelperConfig` |
-| 传输 | HTTPS + 系统证书 | NSURLSession / WinHTTP / libcurl，强制 TLS，不做 SPKI pin |
+| 传输 | HTTPS + 系统证书 | NSURLSession / WinHTTP / libcurl，强制 TLS，可选 SPKI pin（多 pin/轮换），支持环境/系统代理 |
 
 清单必须先验签再使用。主程序更新的 `artifact.signature` 签的是清单中的 `artifact.sha256` 字符串；更新器自更新的产物签名语义由 updater 清单路径处理。两者都不能替代实际字节哈希。
 
@@ -57,7 +57,7 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 ## 5. 仍真实存在的边界
 
 1. 普通用户模式不承诺抵御同权限本地攻击者；该威胁模型必须使用特权 helper 并保护配置、事务目录和客户端身份。
-2. `HttpProvider` 尚未实现代理配置和 SPKI pinning；TLS 依赖系统信任库，Ed25519 仍是独立信任根。
+2. `HttpProvider` 已支持代理与 SPKI pinning；TLS 仍依赖系统信任库，pin 只是附加约束，Ed25519 仍是独立信任根。跨主机重定向时 pin 必须覆盖最终目标主机。
 3. Linux 没有统一平台签名校验，不能模拟 codesign/Authenticode 的策略结论。
 4. root/systemd/helper 重启 GUI 时不自动注入桌面会话环境；宿主需处理 `DISPLAY`、`WAYLAND_DISPLAY` 等。
 5. 业务进程不协作退出时，回滚会保持 pending 并等待后续恢复，不以强杀换取“成功”。

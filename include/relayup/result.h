@@ -28,6 +28,10 @@ enum class ErrorCode {
     InvalidPatch,
     // TLS 证书校验失败：确定性错误，永不重试（与瞬时 Network 故障区分）。
     Security,
+    // SPKI pin 校验失败：确定性安全错误，永不重试、不换源，必须向上报告。
+    PinMismatch,
+    // 代理要求认证（407 / 登录失败）：确定性错误，不重试，避免退避循环。
+    ProxyAuthRequired,
 };
 
 inline const char *to_string(ErrorCode code)
@@ -53,6 +57,8 @@ inline const char *to_string(ErrorCode code)
     case ErrorCode::Internal: return "Internal";
     case ErrorCode::InvalidPatch: return "InvalidPatch";
     case ErrorCode::Security: return "Security";
+    case ErrorCode::PinMismatch: return "PinMismatch";
+    case ErrorCode::ProxyAuthRequired: return "ProxyAuthRequired";
     }
     return "Unknown";
 }

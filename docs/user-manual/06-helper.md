@@ -161,6 +161,30 @@ Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCU
 `relayup_boot --recover-pending` 启动任务。命名管道只允许 Administrators 与 `-ClientAccount`
 连接。服务失败会按 SCM 恢复动作自动重启；helper 自身更新通过重跑脚本完成（停服 → 替换 → 启动）。
 
+**账户与 profile 生命周期**
+
+- 账户只在首次安装时创建，之后按名称复用；重跑安装脚本不会删除或重建账户，SID 保持稳定。
+  请保持 `-ServiceAccount` 不变（默认 `relayup-helper`）；每次更新传入带版本号的新账户名会重新
+  引入账户/profile 累积，保留清理也只按当前账户名匹配。
+- Windows 在账户首次“加载 profile 的登录”时创建 `C:\Users\<账户>`；若该目录不可复用（例如账户被
+  删除后重建、旧 profile 残留），会依次退化为 `C:\Users\<账户>.<主机>`、
+  `<账户>.<主机>.000`、`.001`……这就是旧版本累积目录的来源。
+- 本脚本在 SID 没有既有注册时，把 `ProfileImagePath` 固定注册到
+  `%ProgramData%\relayup-profile`（目录 ACL：Administrators/System/服务账户 Full），后续更新
+  始终复用这一路径；已有注册（包括旧版在 `C:\Users` 下的目录）只复用、不改写，避免搬动正在使用
+  的 profile。服务模式还会显式设置 `LoadUserProfile=0`，helper 本身不依赖 HKCU。
+- 安装提交后（服务 Running 且 `--pipe-check` 通过）才执行保留清理：只保留最近
+  `-KeepLegacyProfiles`（默认 3）个旧 `C:\Users\relayup-helper*` 目录，活动 profile 永不删除；
+  正在加载/被占用、reparse point 或删除失败的项目会跳过并写入
+  `%ProgramData%\relayup\install.log`。清理失败只记录，不影响已经完成的安装。
+- 如需完全关闭该清理：`-SkipLegacyProfileCleanup`。
+
+权限与占用风险：注册 ProfileList、修改 profile 目录 ACL、删除 `C:\Users` 下的目录都需要管理员权限
+（脚本本身已要求）；被加载的 profile 无法删除，脚本通过 `Win32_UserProfile.Loaded` 和删除异常双重
+跳过；无法可靠枚举加载状态时整轮跳过清理；不会改写在用 profile 的 `ProfileImagePath`。上述注册表/CIM/ACL
+行为在 macOS 开发机上无法真机验证，Windows 侧需运行 `tests/e2e/test_windows_helper_profile.ps1` 与
+`tests/e2e/run_windows_uac_helper.ps1` 复核。
+
 无服务权限时用 `-Mode Task` 注册启动计划任务作为降级方案。生产必须使用 Authenticode 签名；
 `-AllowUnsigned` 只用于开发。
 
@@ -180,6 +204,9 @@ helper 自更新：重跑安装脚本即可，脚本会停服、替换、重启�
 ```powershell
 .\platform\windows\uninstall-helper.ps1
 ```
+
+默认保留账户与 profile，便于下次更新复用。需要彻底删除时使用 `-RemoveAccount`：脚本会删除账户，
+并尽力删除其 ProfileList 注册和 profile 目录（占用/锁定项跳过并记录日志）。
 
 ## 6.4 Linux 安装（不在承诺范围）
 

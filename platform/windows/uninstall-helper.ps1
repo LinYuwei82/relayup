@@ -2,7 +2,10 @@
 <#
   Uninstall the Windows relayup helper: stop/delete the service (or task),
   remove the boot recovery task and installed binaries/config.
-  The dedicated service account is kept by default; use -RemoveAccount to delete it.
+  The dedicated service account is kept by default; use -RemoveAccount to delete
+  it. -RemoveAccount also removes the account's ProfileList registration and its
+  helper profile directories (best-effort; loaded/locked directories are skipped
+  and logged to %ProgramData%\relayup\install.log).
 #>
 [CmdletBinding()]
 param(
@@ -14,6 +17,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "relayup-helper-profile.ps1")
+
+$installLog = Join-Path $env:ProgramData "relayup\install.log"
+$helperProfileRoot = Join-Path $env:ProgramData "relayup-profile"
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"
 $bootTarget = Join-Path $Destination "relayup_boot.exe"
@@ -60,9 +67,41 @@ if (-not $KeepConfig -and (Test-Path -LiteralPath $configTarget)) {
 
 if ($RemoveAccount) {
   $user = Get-LocalUser -Name $ServiceAccount -ErrorAction SilentlyContinue
-  if ($null -ne $user) { Remove-LocalUser -Name $ServiceAccount }
+  $serviceAccountSid = ""
+  if ($null -ne $user) {
+    $serviceAccountSid = $user.SID.Value
+    Remove-LocalUser -Name $ServiceAccount
+  }
   $credentialFile = Join-Path $env:ProgramData "relayup\service.credential"
   if (Test-Path -LiteralPath $credentialFile) { Remove-Item -LiteralPath $credentialFile -Force }
+
+  # The account is gone, so every relayup-helper profile is now an orphan.
+  # Remove its profile registration and directories best-effort; a locked or
+  # loaded profile is skipped and logged instead of failing the uninstall.
+  if (-not [string]::IsNullOrWhiteSpace($serviceAccountSid)) {
+    Remove-RelayupHelperProfileRegistration -ServiceSid $serviceAccountSid -LogPath $installLog
+  }
+  try {
+    [void](Remove-RelayupHelperProfiles -Account $ServiceAccount -ComputerName $env:COMPUTERNAME `
+        -Keep 0 -ActiveProfilePath "" -LogPath $installLog)
+  } catch {
+    Write-RelayupHelperProfileLog -LogPath $installLog `
+      -Message "legacy profile cleanup skipped: $($_.Exception.Message)"
+  }
+  if (Test-Path -LiteralPath $helperProfileRoot) {
+    $profileItem = Get-Item -LiteralPath $helperProfileRoot -Force -ErrorAction SilentlyContinue
+    if ($null -ne $profileItem -and
+        ($profileItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+      try {
+        Remove-Item -LiteralPath $helperProfileRoot -Recurse -Force -ErrorAction Stop
+        Write-RelayupHelperProfileLog -LogPath $installLog `
+          -Message "removed helper profile root: $helperProfileRoot"
+      } catch {
+        Write-RelayupHelperProfileLog -LogPath $installLog `
+          -Message "could not remove helper profile root $helperProfileRoot: $($_.Exception.Message)"
+      }
+    }
+  }
 }
 
 Write-Host "relayup helper removed: $Destination"

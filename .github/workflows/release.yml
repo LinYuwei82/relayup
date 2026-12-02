@@ -342,7 +342,8 @@ jobs:
           $installerUi = New-Item -ItemType Directory -Force (Join-Path $stage "installer-ui")
           $windows = New-Item -ItemType Directory -Force (Join-Path $stage "windows")
           Copy-Item assets\installer\* -Destination $installerUi -Force
-          Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1 `
+          Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1, `
+            platform\windows\relayup-helper-profile.ps1 `
             -Destination $windows -Force
           @"
           relayup $env:VERSION

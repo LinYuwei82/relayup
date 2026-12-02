@@ -46,6 +46,10 @@ static_assert(static_cast<int>(relayup::ErrorCode::AlreadyRunning) ==
 static_assert(static_cast<int>(relayup::ErrorCode::Unsupported) == RELAYUP_ERROR_UNSUPPORTED);
 static_assert(static_cast<int>(relayup::ErrorCode::Internal) == RELAYUP_ERROR_INTERNAL);
 static_assert(static_cast<int>(relayup::ErrorCode::Security) == RELAYUP_ERROR_SECURITY);
+static_assert(static_cast<int>(relayup::ErrorCode::PinMismatch) ==
+              RELAYUP_ERROR_PIN_MISMATCH);
+static_assert(static_cast<int>(relayup::ErrorCode::ProxyAuthRequired) ==
+              RELAYUP_ERROR_PROXY_AUTH_REQUIRED);
 
 static_assert(static_cast<int>(relayup::UpdateState::Idle) == RELAYUP_STATE_IDLE);
 static_assert(static_cast<int>(relayup::UpdateState::Checking) == RELAYUP_STATE_CHECKING);
@@ -152,7 +156,7 @@ relayup_manager *create_manager(const relayup_options *options,
         return nullptr;
     }
     if (provider->abi_version != RELAYUP_ABI_VERSION ||
-        provider->struct_size < sizeof(relayup_provider_options)) {
+        provider->struct_size < offsetof(relayup_provider_options, spki_pins)) {
         fail(error, relayup::ErrorCode::Unsupported,
              "relayup_provider_options ABI 版本不匹配", "ffi");
         return nullptr;
@@ -248,6 +252,49 @@ relayup_manager *create_manager(const relayup_options *options,
             http.retry_delay = milliseconds_or(provider->retry_delay_ms, 500);
             http.connect_timeout = milliseconds_or(provider->connect_timeout_ms, 15000);
             http.request_timeout = milliseconds_or(provider->request_timeout_ms, 120000);
+
+            // ABI 5 追加字段：按 struct_size 判断调用方是否提供。
+            auto has_field = [&](std::size_t end_offset) {
+                return provider->struct_size >= end_offset;
+            };
+            if (has_field(offsetof(relayup_provider_options, spki_pins_len) +
+                          sizeof(provider->spki_pins_len))) {
+                if (provider->spki_pins && provider->spki_pins_len > 0) {
+                    http.spki_pins.reserve(provider->spki_pins_len);
+                    for (std::size_t i = 0; i < provider->spki_pins_len; ++i) {
+                        const char *pin = provider->spki_pins[i];
+                        if (pin && pin[0] != '\0')
+                            http.spki_pins.push_back(pin);
+                    }
+                }
+            }
+            if (has_field(offsetof(relayup_provider_options, proxy_mode) +
+                          sizeof(provider->proxy_mode))) {
+                switch (provider->proxy_mode) {
+                case 1:
+                    http.proxy.mode = relayup::ProxyConfig::Mode::Explicit;
+                    break;
+                case 2:
+                    http.proxy.mode = relayup::ProxyConfig::Mode::Direct;
+                    break;
+                default:
+                    http.proxy.mode = relayup::ProxyConfig::Mode::Auto;
+                    break;
+                }
+            }
+            if (has_field(offsetof(relayup_provider_options, use_system_proxy) +
+                          sizeof(provider->use_system_proxy)))
+                http.proxy.use_system_proxy = provider->use_system_proxy != 0;
+            if (has_field(offsetof(relayup_provider_options, http_proxy) +
+                          sizeof(provider->http_proxy)))
+                http.proxy.http_proxy = copy_string(provider->http_proxy);
+            if (has_field(offsetof(relayup_provider_options, https_proxy) +
+                          sizeof(provider->https_proxy)))
+                http.proxy.https_proxy = copy_string(provider->https_proxy);
+            if (has_field(offsetof(relayup_provider_options, no_proxy) +
+                          sizeof(provider->no_proxy)))
+                http.proxy.no_proxy = copy_string(provider->no_proxy);
+
             cpp_provider = std::make_unique<relayup::HttpProvider>(std::move(http));
         } else {
             fail(error, relayup::ErrorCode::Unsupported, "未知的 Provider 类型", "ffi");

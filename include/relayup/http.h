@@ -18,13 +18,28 @@ struct HttpHeader {
     std::string value;
 };
 
+// 代理配置。Auto 模式按“显式字段 > 环境变量 > 系统代理”解析；
+// Explicit 只使用显式字段（便于测试与严格部署）；Direct 强制直连。
+// Linux 没有系统代理概念，Auto 未命中环境变量时按直连处理。
+struct ProxyConfig {
+    enum class Mode { Auto, Explicit, Direct };
+
+    Mode mode = Mode::Auto;
+    std::string http_proxy;
+    std::string https_proxy;
+    std::string no_proxy;
+    // Auto 模式在既无显式字段也无环境变量时，是否回退到系统代理（macOS/Windows）。
+    bool use_system_proxy = true;
+};
+
 // 传输层契约：一次请求对应一个完整响应。
 // - output_path 为空：响应体写入 HttpResponse::body（适合小清单）。
 // - output_path 非空：响应体写入该文件（适合大产物）。
 // - 不跟随/不信任重定向之外的任何参数；重定向后的最终 URL 由 HttpProvider 复检。
-// - TLS 证书校验交给系统传输层，不允许调用方关闭。
+// - TLS 证书校验交给系统传输层，不允许调用方关闭；SPKI pin 是在此之上的附加校验。
 // - 瞬时故障必须把 Error::retryable 设为 true；证书校验失败等确定性错误用 Security
-//   错误码并设 retryable=false，HttpProvider 只按该字段决定是否重试。
+//   错误码并设 retryable=false；pin 不匹配用 PinMismatch，代理认证失败用
+//   ProxyAuthRequired。HttpProvider 只按该字段决定是否重试。
 struct HttpRequest {
     std::string url;
     std::string method = "GET";
@@ -36,6 +51,10 @@ struct HttpRequest {
     // 传输层在写入 body 前检查，避免未验签的远端响应耗尽内存。
     std::uint64_t max_body_bytes = 0;
     ProgressCallback progress;
+    ProxyConfig proxy;
+    // SPKI pin：base64(SHA-256(DER SubjectPublicKeyInfo))。支持多个 pin（轮换期
+    // 新旧并存），任一匹配即通过；空表示只依赖系统证书校验。仅对 https 生效。
+    std::vector<std::string> spki_pins;
 };
 
 struct HttpResponse {
@@ -85,6 +104,9 @@ struct HttpProviderOptions {
     // 清单和 detached 签名在验签前读取，必须设置上限。
     std::uint64_t max_manifest_bytes = kMaxManifestBytes;
     std::uint64_t max_signature_bytes = kMaxSignatureBytes;
+    // 代理与 SPKI pin；默认代理 Auto，pin 为空。
+    ProxyConfig proxy;
+    std::vector<std::string> spki_pins;
 };
 
 class HttpProvider final : public UpdateProvider {
@@ -108,6 +130,9 @@ private:
     std::unique_ptr<HttpTransport> transport_;
     // fetch_manifest 成功后记录实际使用的清单地址，供相对产物 URL 解析。
     std::string manifest_base_url_;
+    // 构造期发现 pin 配置非法时，所有请求立即返回该错误，避免静默忽略。
+    bool has_pin_config_error_ = false;
+    Error pin_config_error_;
 };
 
 } // namespace relayup

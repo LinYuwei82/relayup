@@ -1,6 +1,7 @@
 #include "relayup/http.h"
 
 #include "http_provider_internal.h"
+#include "http_security.h"
 
 #include <filesystem>
 #include <string>
@@ -54,10 +55,22 @@ HttpProvider::HttpProvider(HttpProviderOptions options,
     : options_(std::move(options)),
       transport_(transport ? std::move(transport) : make_system_http_transport())
 {
+    if (!options_.spki_pins.empty()) {
+        auto normalized = normalize_spki_pins(options_.spki_pins);
+        if (!normalized) {
+            has_pin_config_error_ = true;
+            pin_config_error_ = normalized.error();
+        } else {
+            options_.spki_pins = normalized.take();
+        }
+    }
 }
 
 Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
 {
+    if (has_pin_config_error_)
+        return pin_config_error_;
+
     // 主地址优先，其次按配置顺序尝试备用 CDN；相对 URL 统一以成功地址为基址。
     std::vector<std::string> candidates;
     append_unique(candidates, options_.manifest_url);
@@ -81,7 +94,8 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
         auto body = fetch_text(*transport_, options_, url, "check", token,
                                options_.max_manifest_bytes);
         if (!body) {
-            if (body.error().code == ErrorCode::Cancelled)
+            if (body.error().code == ErrorCode::Cancelled ||
+                terminal_error(body.error()))
                 return body.error();
             last_error = body.error();
             continue;
@@ -104,7 +118,8 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
             auto signature = fetch_text(*transport_, options_, signature_url, "check", token,
                                         options_.max_signature_bytes);
             if (!signature) {
-                if (signature.error().code == ErrorCode::Cancelled)
+                if (signature.error().code == ErrorCode::Cancelled ||
+                    terminal_error(signature.error()))
                     return signature.error();
                 last_error = signature.error();
                 continue;
@@ -128,6 +143,9 @@ Result<std::filesystem::path> HttpProvider::stage_artifact(
     const Artifact &artifact, const std::filesystem::path &staging_root,
     const ProgressCallback &progress, std::stop_token token)
 {
+    if (has_pin_config_error_)
+        return pin_config_error_;
+
     if (token.stop_requested())
         return make_error(ErrorCode::Cancelled, "已取消", "download");
     if (!is_sha256_hex(artifact.sha256))

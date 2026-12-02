@@ -54,6 +54,26 @@ ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体�
   仅在供应商没有 Windows 代码签名证书时显式开启；默认必须保持 `strict`。
 - 旧调用方的 `struct_size` 截止到 `max_payload_files` 时仍兼容；库只读取 `struct_size` 覆盖的字段。
 
+## 2.2 HTTP 代理与 SPKI pin（ABI 5 追加）
+
+以下字段追加在 `relayup_provider_options` 末尾，旧调用方 `struct_size` 截止到
+`request_timeout_ms` 时仍兼容；缺失字段按默认值处理。
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `spki_pins` / `spki_pins_len` | 空 | SPKI pin 列表；每项为 base64 或 64 位 hex 的 SHA-256(DER SubjectPublicKeyInfo)。任一匹配即通过，支持轮换期多 pin 并存 |
+| `proxy_mode` | 0 | 0=Auto（显式字段 > 环境变量 > 系统代理），1=Explicit（仅显式字段），2=Direct（强制直连） |
+| `use_system_proxy` | 1 | Auto 模式在无显式/环境代理时是否回退系统代理（macOS/Windows） |
+| `http_proxy` / `https_proxy` | 空 | 显式代理地址，格式 `http://host:port`，可内嵌 `user:password@` |
+| `no_proxy` | 空 | 逗号分隔的绕过列表，支持 `*`、精确主机、域名后缀、可选端口与 IPv4/IPv6 字面量 |
+
+失败语义：
+
+- pin 不匹配返回 `RELAYUP_ERROR_PIN_MISMATCH`，`retryable=0`；不重试、不换源。
+- 代理要求认证返回 `RELAYUP_ERROR_PROXY_AUTH_REQUIRED`，`retryable=0`；框架不做交互式认证。
+- 代理不可达为 `RELAYUP_ERROR_NETWORK`（`retryable=1`），按 provider 的重试参数处理。
+- 非法代理或非法 pin 配置为 `RELAYUP_ERROR_UNSUPPORTED`，不会静默直连/跳过 pin。
+
 ## 3. 错误码
 
 `relayup_error.code` 取值：
@@ -80,6 +100,8 @@ ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体�
 | 17 | `RELAYUP_ERROR_INTERNAL` | 内部错误 | 上报日志 |
 | 18 | `RELAYUP_ERROR_INVALID_PATCH` | 增量补丁无效 | 回退全量 |
 | 19 | `RELAYUP_ERROR_SECURITY` | TLS 证书校验失败（确定性错误） | 不重试，检查系统时间、CA 信任库与证书链 |
+| 20 | `RELAYUP_ERROR_PIN_MISMATCH` | SPKI pin 不匹配（确定性安全错误） | 不重试、不换源；检查 pin 配置与证书轮换 |
+| 21 | `RELAYUP_ERROR_PROXY_AUTH_REQUIRED` | 代理要求认证（407 / 登录失败） | 不重试；配置代理凭据或放行网络 |
 
 - `relayup_error.retryable != 0` 表示同一输入可安全重试。
 - `relayup_error.stage` 标识失败阶段（如 check/download/stage/apply），便于打点。

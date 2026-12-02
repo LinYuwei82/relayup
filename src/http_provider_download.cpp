@@ -100,6 +100,8 @@ HttpRequest build_download_request(const DownloadSession &session, const std::st
     request.output_path = session.paths.chunk;
     request.connect_timeout = options.connect_timeout;
     request.request_timeout = options.request_timeout;
+    request.proxy = options.proxy;
+    request.spki_pins = options.spki_pins;
     if (session.existing > 0) {
         request.headers.push_back({"Range", "bytes=" + std::to_string(session.existing) + "-"});
         if (!session.meta.etag.empty())
@@ -149,6 +151,10 @@ Result<NextStep> check_http_status(DownloadSession &session, const HttpResponse 
                                    const HttpProviderOptions &options)
 {
     const int max_attempts = std::max(1, options.max_attempts);
+    if (http.status_code == 407)
+        return make_error(ErrorCode::ProxyAuthRequired, "代理要求认证（HTTP 407）",
+                          "download", false);
+
     if (http.status_code == 416) {
         discard_partial(session);
         if (session.failures + 1 >= max_attempts)

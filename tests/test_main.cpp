@@ -44,6 +44,8 @@ int main()
         test_http_provider();
         test_http_delta_support();
         test_multi_cdn();
+        test_proxy_config();
+        test_spki_pinning();
         test_channel_rollout();
         test_rollout_bucket_vectors();
         test_tree_hash_vectors();

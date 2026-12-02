@@ -1,5 +1,7 @@
 #include "relayup/http.h"
 
+#include "http_security.h"
+
 #include <curl/curl.h>
 
 #include <cerrno>
@@ -53,6 +55,7 @@ struct CurlContext {
     bool cancelled = false;
     bool write_failed = false;
     bool body_too_large = false;
+    bool proxy_configured = false;
     int write_errno = 0;
 };
 
@@ -147,6 +150,20 @@ Error map_curl_error(CURLcode code, const CurlContext &context)
         // 握手期的瞬时断连按网络故障处理，保持可重试。
         return make_error(ErrorCode::Network, "TLS 握手失败：" + detail, "http", true,
                           static_cast<int>(code));
+#if LIBCURL_VERSION_NUM >= 0x072700
+    case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
+        return make_error(ErrorCode::PinMismatch, "SPKI pin 不匹配：" + detail, "http",
+                          false, static_cast<int>(code));
+#endif
+    case CURLE_LOGIN_DENIED:
+        if (context.proxy_configured)
+            return make_error(ErrorCode::ProxyAuthRequired, "代理要求认证：" + detail,
+                              "http", false, static_cast<int>(code));
+        return make_error(ErrorCode::Network, detail, "http", true,
+                          static_cast<int>(code));
+    case CURLE_NOT_BUILT_IN:
+        return make_error(ErrorCode::Unsupported, "当前 libcurl 不支持该能力：" + detail,
+                          "http", false, static_cast<int>(code));
     case CURLE_ABORTED_BY_CALLBACK:
         return make_error(ErrorCode::Internal, "下载被中止：" + detail, "http");
     default:
@@ -175,13 +192,81 @@ public:
         context.headers = &headers;
 
         SlistGuard header_guard;
+        auto cleanup = [&] {
+            if (context.file) {
+                std::fclose(context.file);
+                context.file = nullptr;
+            }
+            header_guard.reset();
+            curl_easy_cleanup(curl);
+        };
+
+        auto route_result = http_detail::resolve_proxy_route(request.proxy, request.url);
+        if (!route_result) {
+            cleanup();
+            return route_result.error();
+        }
+        const http_detail::ProxyRoute route = route_result.take();
+        context.proxy_configured = route.kind == http_detail::ProxyKind::Explicit;
+
+        std::string proxy_credentials;
+        switch (route.kind) {
+        case http_detail::ProxyKind::Explicit:
+            curl_easy_setopt(curl, CURLOPT_PROXY, route.url.c_str());
+            curl_easy_setopt(curl, CURLOPT_PROXYTYPE, static_cast<long>(CURLPROXY_HTTP));
+            if (!route.username.empty()) {
+                proxy_credentials = route.username + ":" + route.password;
+                curl_easy_setopt(curl, CURLOPT_PROXYUSERPWD,
+                                 proxy_credentials.c_str());
+                curl_easy_setopt(curl, CURLOPT_PROXYAUTH,
+                                 static_cast<long>(CURLAUTH_BASIC));
+            }
+            break;
+        case http_detail::ProxyKind::System:
+        case http_detail::ProxyKind::Direct:
+            // Linux 没有系统代理；同时显式清空 CURLOPT_PROXY，避免 libcurl 再次读取
+            // 环境变量而与共享解析结果不一致。
+            curl_easy_setopt(curl, CURLOPT_PROXY, "");
+            break;
+        }
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "");
+
+        std::string pinned_public_key;
+        if (!request.spki_pins.empty()) {
+#if LIBCURL_VERSION_NUM >= 0x072700
+            auto normalized = http_detail::normalize_spki_pins(request.spki_pins);
+            if (!normalized) {
+                cleanup();
+                return normalized.error();
+            }
+            for (const auto &pin : normalized.value()) {
+                if (!pinned_public_key.empty())
+                    pinned_public_key.push_back(';');
+                pinned_public_key += "sha256//";
+                pinned_public_key += pin;
+            }
+            const CURLcode set = curl_easy_setopt(
+                curl, CURLOPT_PINNEDPUBLICKEY, pinned_public_key.c_str());
+            if (set != CURLE_OK) {
+                cleanup();
+                return make_error(ErrorCode::Unsupported,
+                                  "当前 libcurl 不支持 SPKI pinning", "http", false,
+                                  static_cast<int>(set));
+            }
+#else
+            cleanup();
+            return make_error(ErrorCode::Unsupported,
+                              "libcurl 版本过低，不支持 SPKI pinning", "http");
+#endif
+        }
+
         if (!request.output_path.empty()) {
             std::error_code ec;
             if (!request.output_path.parent_path().empty())
                 std::filesystem::create_directories(request.output_path.parent_path(), ec);
             context.file = std::fopen(request.output_path.string().c_str(), "wb");
             if (!context.file) {
-                curl_easy_cleanup(curl);
+                cleanup();
                 return make_error(ErrorCode::PermissionDenied,
                                   "无法创建下载文件：" + request.output_path.string(), "http");
             }
@@ -220,10 +305,7 @@ public:
             const std::string line = header.name + ": " + header.value;
             struct curl_slist *next = curl_slist_append(header_guard.list, line.c_str());
             if (!next) {
-                if (context.file)
-                    std::fclose(context.file);
-                header_guard.reset();
-                curl_easy_cleanup(curl);
+                cleanup();
                 return make_error(ErrorCode::Internal, "无法设置 HTTP 头", "http");
             }
             header_guard.list = next;
@@ -241,17 +323,17 @@ public:
         if (effective)
             response.final_url = effective;
 
-        if (context.file) {
-            std::fclose(context.file);
-            context.file = nullptr;
-        }
-        header_guard.reset();
-        curl_easy_cleanup(curl);
+        cleanup();
 
         if (code != CURLE_OK)
             return map_curl_error(code, context);
         if (context.write_failed)
             return map_curl_error(CURLE_WRITE_ERROR, context);
+
+        if (status == 407)
+            return make_error(ErrorCode::ProxyAuthRequired,
+                              "代理要求认证（HTTP 407）", "http", false,
+                              static_cast<int>(status));
 
         response.status_code = static_cast<int>(status);
         response.headers = std::move(headers);

@@ -1,7 +1,10 @@
 #include "relayup/http.h"
 
+#include "http_security.h"
+
 #include <windows.h>
 #include <winhttp.h>
+#include <wincrypt.h>
 
 #include <algorithm>
 #include <charconv>
@@ -76,9 +79,26 @@ Error win_error(std::string message, std::string stage = "http", bool retryable 
         return make_error(ErrorCode::Security, "TLS 证书校验失败：" + message,
                           std::move(stage), false, static_cast<int>(code));
     }
+    if (code == ERROR_WINHTTP_LOGIN_FAILURE) {
+        return make_error(ErrorCode::ProxyAuthRequired, "代理要求认证：" + message,
+                          std::move(stage), false, static_cast<int>(code));
+    }
     return make_error(ErrorCode::Network, std::move(message), std::move(stage),
                       retryable, static_cast<int>(code));
 }
+
+struct CertContextGuard {
+    PCCERT_CONTEXT value = nullptr;
+
+    explicit CertContextGuard(PCCERT_CONTEXT context) : value(context) {}
+    ~CertContextGuard()
+    {
+        if (value)
+            CertFreeCertificateContext(value);
+    }
+    CertContextGuard(const CertContextGuard &) = delete;
+    CertContextGuard &operator=(const CertContextGuard &) = delete;
+};
 
 std::string query_raw_headers(HINTERNET request)
 {
@@ -167,9 +187,24 @@ public:
             return make_error(ErrorCode::InvalidManifest, "URL 无法解析", "http");
 
         const bool secure = components.nScheme == INTERNET_SCHEME_HTTPS;
-        WinHttpHandle session(WinHttpOpen(L"relayup/1.0",
-                                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                          WINHTTP_NO_PROXY_NAME,
+
+        auto route_result = relayup::http_detail::resolve_proxy_route(request.proxy, request.url);
+        if (!route_result)
+            return route_result.error();
+        const relayup::http_detail::ProxyRoute route = route_result.take();
+
+        DWORD access_type = WINHTTP_ACCESS_TYPE_NO_PROXY;
+        LPCWSTR proxy_name = WINHTTP_NO_PROXY_NAME;
+        std::wstring proxy_authority;
+        if (route.kind == relayup::http_detail::ProxyKind::System) {
+            access_type = WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
+        } else if (route.kind == relayup::http_detail::ProxyKind::Explicit) {
+            access_type = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+            proxy_authority = widen(route.authority);
+            proxy_name = proxy_authority.c_str();
+        }
+
+        WinHttpHandle session(WinHttpOpen(L"relayup/1.0", access_type, proxy_name,
                                           WINHTTP_NO_PROXY_BYPASS, 0));
         if (!session.value)
             return win_error("WinHttpOpen 失败");
@@ -193,6 +228,16 @@ public:
         DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
         WinHttpSetOption(http_request.value, WINHTTP_OPTION_REDIRECT_POLICY,
                          &redirect_policy, sizeof(redirect_policy));
+
+        if (route.kind == relayup::http_detail::ProxyKind::Explicit &&
+            !route.username.empty()) {
+            const std::wstring username = widen(route.username);
+            const std::wstring password = widen(route.password);
+            if (!WinHttpSetCredentials(http_request.value, WINHTTP_AUTH_TARGET_PROXY,
+                                       WINHTTP_AUTH_SCHEME_BASIC, username.c_str(),
+                                       password.c_str(), nullptr))
+                return win_error("设置代理认证失败");
+        }
 
         std::wstring header_block;
         for (const auto &header : request.headers) {
@@ -218,6 +263,28 @@ public:
                                  WINHTTP_NO_HEADER_INDEX))
             return win_error("读取 HTTP 状态失败");
         response.status_code = static_cast<int>(status);
+
+        if (status == 407)
+            return make_error(ErrorCode::ProxyAuthRequired, "代理要求认证（HTTP 407）",
+                              "http", false, static_cast<int>(status));
+
+        if (secure && !request.spki_pins.empty()) {
+            PCCERT_CONTEXT certificate = nullptr;
+            DWORD certificate_size = sizeof(certificate);
+            if (!WinHttpQueryOption(http_request.value,
+                                    WINHTTP_OPTION_SERVER_CERT_CONTEXT, &certificate,
+                                    &certificate_size) ||
+                !certificate)
+                return make_error(ErrorCode::PinMismatch,
+                                  "未获取到服务器证书，无法校验 SPKI pin", "http");
+            CertContextGuard guard(certificate);
+            const std::string der(
+                reinterpret_cast<const char *>(certificate->pbCertEncoded),
+                static_cast<std::size_t>(certificate->cbCertEncoded));
+            auto verified = relayup::http_detail::verify_spki_pins(der, request.spki_pins);
+            if (!verified)
+                return verified.error();
+        }
 
         DWORD url_size = 0;
         WinHttpQueryOption(http_request.value, WINHTTP_OPTION_URL, nullptr, &url_size);

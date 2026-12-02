@@ -1,7 +1,53 @@
 #include "test_support.h"
 #include "fake_http.h"
 
+#include "http_security.h"
+
+#include <map>
+
 namespace relayup_tests {
+
+namespace {
+
+bool run_tool(const std::filesystem::path &exe, const std::vector<std::string> &args)
+{
+    auto spawned = relayup::spawn_detached(exe, args);
+    if (!spawned)
+        return false;
+    return relayup::wait_for_exit(spawned.value(), std::chrono::seconds(30)).ok();
+}
+
+std::vector<unsigned char> decode_hex(const std::string &hex)
+{
+    std::vector<unsigned char> out;
+    out.reserve(hex.size() / 2);
+    auto digit = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+        const int high = digit(hex[i]);
+        const int low = digit(hex[i + 1]);
+        if (high < 0 || low < 0)
+            return {};
+        out.push_back(static_cast<unsigned char>((high << 4) | low));
+    }
+    return out;
+}
+
+void clear_proxy_environment()
+{
+    for (const char *name : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY",
+                             "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"})
+        clear_test_env(name);
+}
+
+} // namespace
 
 void test_http_provider()
 {
@@ -700,6 +746,324 @@ void test_multi_cdn()
             CHECK(mirror2_requests == 1);
         }
     }
+
+    // 非法 pin 配置：构造后立即失败，不发起任何请求，不静默退回系统证书校验。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-invalid-pin";
+        options.spki_pins = {"not-a-valid-pin"};
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Unsupported);
+        CHECK(raw->requests.empty());
+    }
+
+    // pin 不匹配：独立错误码、不可重试，并且不再尝试备用清单地址（不静默降级）。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources["https://backup.example.com/manifest.json"] =
+            FakeHttpTransport::Resource{manifest, "\"m2\"", "date", false};
+        fake->failure_mode = FakeHttpTransport::FailureMode::PinMismatch;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.manifest_urls = {"https://backup.example.com/manifest.json"};
+        options.cache_root = root / "cache-pin-manifest";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(200);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        const auto started = std::chrono::steady_clock::now();
+        auto bundle = provider.fetch_manifest({});
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::PinMismatch);
+        CHECK(!bundle.ok() && !bundle.error().retryable);
+        CHECK(raw->requests.size() == 1);
+        CHECK(elapsed < std::chrono::milliseconds(150));
+    }
+
+    // 产物下载的 pin 不匹配同样不换镜像，直接把安全错误交给调用方。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
+        fake->resources[mirror_url] = FakeHttpTransport::Resource{body};
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.cache_root = root / "cache-pin-artifact";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(200);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        auto bundle = provider.fetch_manifest({});
+        CHECK(bundle.ok());
+        if (bundle.ok()) {
+            raw->failure_mode = FakeHttpTransport::FailureMode::PinMismatch;
+            const auto started = std::chrono::steady_clock::now();
+            auto staged = provider.stage_artifact(bundle.value().info.artifact,
+                                                  root / "stage-pin-artifact", {}, {});
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            CHECK(!staged.ok() && staged.error().code == relayup::ErrorCode::PinMismatch);
+            std::size_t artifact_requests = 0;
+            std::size_t mirror_requests = 0;
+            for (const auto &request : raw->requests) {
+                if (request.url == artifact_url)
+                    ++artifact_requests;
+                if (request.url == mirror_url)
+                    ++mirror_requests;
+            }
+            CHECK(artifact_requests == 1);
+            CHECK(mirror_requests == 0);
+            CHECK(elapsed < std::chrono::milliseconds(150));
+        }
+    }
+
+    // 代理要求认证（407）：独立错误码、不重试、不尝试备用清单地址。
+    {
+        auto fake = std::make_unique<FakeHttpTransport>();
+        FakeHttpTransport *raw = fake.get();
+        fake->resources[manifest_url] =
+            FakeHttpTransport::Resource{manifest, "\"m\"", "date", false};
+        fake->resources["https://backup.example.com/manifest.json"] =
+            FakeHttpTransport::Resource{manifest, "\"m2\"", "date", false};
+        fake->forced_status = 407;
+        relayup::HttpProviderOptions options;
+        options.manifest_url = manifest_url;
+        options.manifest_urls = {"https://backup.example.com/manifest.json"};
+        options.cache_root = root / "cache-proxy-407";
+        options.max_attempts = 4;
+        options.retry_delay = std::chrono::milliseconds(200);
+        relayup::HttpProvider provider(options, std::move(fake));
+
+        const auto started = std::chrono::steady_clock::now();
+        auto bundle = provider.fetch_manifest({});
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        CHECK(!bundle.ok() &&
+              bundle.error().code == relayup::ErrorCode::ProxyAuthRequired);
+        CHECK(!bundle.ok() && !bundle.error().retryable);
+        CHECK(raw->requests.size() == 1);
+        CHECK(elapsed < std::chrono::milliseconds(150));
+    }
+
+    remove_tree(root);
+}
+
+// 代理解析：显式字段、环境变量、NO_PROXY 与系统代理回退。
+void test_proxy_config()
+{
+    using relayup::ErrorCode;
+    using relayup::ProxyConfig;
+    using relayup::http_detail::ProxyKind;
+    using relayup::http_detail::no_proxy_matches;
+    using relayup::http_detail::resolve_proxy_route;
+
+    std::map<std::string, std::string> saved;
+    for (const char *name : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY",
+                             "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"}) {
+        const char *value = std::getenv(name);
+        if (value)
+            saved[name] = value;
+    }
+    clear_proxy_environment();
+
+    // Explicit：http/https 按目标 scheme 选择，未配置时直连。
+    {
+        ProxyConfig config;
+        config.mode = ProxyConfig::Mode::Explicit;
+        config.http_proxy = "http://proxy.local:8080";
+        config.https_proxy = "http://secure-proxy.local:8443";
+
+        auto http = resolve_proxy_route(config, "http://example.com/manifest.json");
+        CHECK(http.ok());
+        CHECK(http.ok() && http.value().kind == ProxyKind::Explicit);
+        CHECK(http.ok() && http.value().host == "proxy.local");
+        CHECK(http.ok() && http.value().port == 8080);
+        CHECK(http.ok() && http.value().authority == "proxy.local:8080");
+        CHECK(http.ok() && http.value().url == "http://proxy.local:8080");
+
+        auto https = resolve_proxy_route(config, "https://example.com/manifest.json");
+        CHECK(https.ok());
+        CHECK(https.ok() && https.value().host == "secure-proxy.local");
+        CHECK(https.ok() && https.value().port == 8443);
+
+        ProxyConfig only_https;
+        only_https.mode = ProxyConfig::Mode::Explicit;
+        only_https.https_proxy = "http://secure-proxy.local:8443";
+        auto direct = resolve_proxy_route(only_https, "http://example.com/x");
+        CHECK(direct.ok() && direct.value().kind == ProxyKind::Direct);
+    }
+
+    // Direct 强制直连，即使配置了代理。
+    {
+        ProxyConfig config;
+        config.mode = ProxyConfig::Mode::Direct;
+        config.http_proxy = "http://proxy.local:8080";
+        auto route = resolve_proxy_route(config, "http://example.com/x");
+        CHECK(route.ok() && route.value().kind == ProxyKind::Direct);
+    }
+
+    // 凭据从 URL 中解析并做百分号解码；url 字段不包含凭据。
+    {
+        ProxyConfig config;
+        config.mode = ProxyConfig::Mode::Explicit;
+        config.http_proxy = "http://user%40name:p%3Ass@proxy.local:3128";
+        auto route = resolve_proxy_route(config, "http://example.com/x");
+        CHECK(route.ok());
+        CHECK(route.ok() && route.value().username == "user@name");
+        CHECK(route.ok() && route.value().password == "p:ss");
+        CHECK(route.ok() && route.value().url == "http://proxy.local:3128");
+    }
+
+    // NO_PROXY：精确主机、后缀、端口、通配符与 IPv4/IPv6 字面量。
+    CHECK(no_proxy_matches("example.com", "example.com", 443));
+    CHECK(no_proxy_matches("example.com", "api.example.com", 443));
+    CHECK(!no_proxy_matches("example.com", "notexample.com", 443));
+    CHECK(no_proxy_matches(".example.com", "api.example.com", 443));
+    CHECK(no_proxy_matches("*.example.com", "api.example.com", 443));
+    CHECK(no_proxy_matches("example.com:8443", "example.com", 8443));
+    CHECK(!no_proxy_matches("example.com:8443", "example.com", 443));
+    CHECK(no_proxy_matches("*", "anything.example", 443));
+    CHECK(no_proxy_matches("127.0.0.1,localhost", "localhost", 80));
+    CHECK(no_proxy_matches("[::1]:8443", "::1", 8443));
+
+    {
+        ProxyConfig config;
+        config.mode = ProxyConfig::Mode::Explicit;
+        config.http_proxy = "http://proxy.local:8080";
+        config.no_proxy = "example.com";
+        auto route = resolve_proxy_route(config, "http://api.example.com/x");
+        CHECK(route.ok() && route.value().kind == ProxyKind::Direct);
+    }
+
+    // Auto：显式字段 > 环境变量；小写优先；HTTPS 走 HTTPS_PROXY/ALL_PROXY。
+    set_test_env("HTTP_PROXY", "http://env-proxy:8888");
+    set_test_env("NO_PROXY", "127.0.0.1");
+    {
+        ProxyConfig config;
+        auto route = resolve_proxy_route(config, "http://example.com/x");
+        CHECK(route.ok() && route.value().kind == ProxyKind::Explicit);
+        CHECK(route.ok() && route.value().host == "env-proxy");
+
+        auto local = resolve_proxy_route(config, "http://127.0.0.1/x");
+        CHECK(local.ok() && local.value().kind == ProxyKind::Direct);
+    }
+    set_test_env("http_proxy", "http://lower:9999");
+    {
+        auto route = resolve_proxy_route(ProxyConfig{}, "http://example.com/x");
+        CHECK(route.ok() && route.value().host == "lower");
+    }
+    clear_test_env("HTTPS_PROXY");
+    clear_test_env("https_proxy");
+    set_test_env("ALL_PROXY", "http://all:7777");
+    {
+        auto route = resolve_proxy_route(ProxyConfig{}, "https://example.com/x");
+        CHECK(route.ok() && route.value().host == "all");
+    }
+
+    // Auto 且没有显式/环境代理：默认回退系统代理；关闭后直连。
+    clear_proxy_environment();
+    {
+        auto route = resolve_proxy_route(ProxyConfig{}, "https://example.com/x");
+        CHECK(route.ok() && route.value().kind == ProxyKind::System);
+
+        ProxyConfig direct;
+        direct.use_system_proxy = false;
+        auto direct_route = resolve_proxy_route(direct, "https://example.com/x");
+        CHECK(direct_route.ok() && direct_route.value().kind == ProxyKind::Direct);
+    }
+
+    // 非法代理配置必须显式失败，不能静默直连。
+    {
+        ProxyConfig config;
+        config.mode = ProxyConfig::Mode::Explicit;
+        config.http_proxy = "socks5://proxy.local:1080";
+        auto route = resolve_proxy_route(config, "http://example.com/x");
+        CHECK(!route.ok() && route.error().code == ErrorCode::Unsupported);
+    }
+
+    for (const auto &[name, value] : saved)
+        set_test_env(name.c_str(), value);
+    for (const char *name : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY",
+                             "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"}) {
+        if (saved.find(name) == saved.end())
+            clear_test_env(name);
+    }
+}
+
+// SPKI pin：用 openssl 独立提取 SPKI 作为基准，验证解析、哈希与多 pin 语义。
+void test_spki_pinning()
+{
+    const auto openssl = find_on_path("openssl");
+    if (openssl.empty()) {
+        std::cout << "skip spki test: openssl not found\n";
+        return;
+    }
+
+    const auto root = make_temp("spki-pinning");
+    const auto certificate = root / "cert.pem";
+    const auto key = root / "key.pem";
+    if (!generate_self_signed_certificate(openssl, certificate, key)) {
+        remove_tree(root);
+        return;
+    }
+
+    const auto certificate_der = root / "cert.der";
+    const auto public_pem = root / "pub.pem";
+    const auto spki_der = root / "spki.der";
+    if (!run_tool(openssl, {"x509", "-in", certificate.string(), "-outform", "DER",
+                            "-out", certificate_der.string()}) ||
+        !run_tool(openssl, {"x509", "-in", certificate.string(), "-pubkey", "-noout",
+                            "-out", public_pem.string()}) ||
+        !run_tool(openssl, {"pkey", "-pubin", "-in", public_pem.string(), "-outform",
+                            "DER", "-out", spki_der.string()})) {
+        remove_tree(root);
+        return;
+    }
+
+    const std::string cert_bytes = read_text(certificate_der);
+    const std::string spki_bytes = read_text(spki_der);
+    auto extracted = relayup::http_detail::extract_spki_der(cert_bytes);
+    CHECK(extracted.ok());
+    CHECK(extracted.ok() && extracted.value() == spki_bytes);
+
+    auto pin = relayup::http_detail::certificate_spki_pin(cert_bytes);
+    CHECK(pin.ok());
+
+    const std::string digest_hex = relayup::sha256_hex(spki_bytes);
+    const auto digest = decode_hex(digest_hex);
+    CHECK(digest.size() == 32);
+    auto expected = relayup::base64_encode(std::string_view(
+        reinterpret_cast<const char *>(digest.data()), digest.size()));
+    CHECK(expected.ok());
+    CHECK(pin.ok() && expected.ok() && pin.value() == expected.value());
+
+    CHECK(pin.ok() &&
+          relayup::http_detail::verify_spki_pins(cert_bytes, {pin.value()}).ok());
+    // 多 pin：轮换期旧 pin 失效、新 pin 命中仍然通过。
+    CHECK(pin.ok() && relayup::http_detail::verify_spki_pins(
+                          cert_bytes, {std::string(43, 'A'), pin.value()}).ok());
+    // 64 位 hex 形式等价于 base64；curl 风格的 sha256// 前缀也可直接使用。
+    CHECK(relayup::http_detail::verify_spki_pins(cert_bytes, {digest_hex}).ok());
+    CHECK(pin.ok() && relayup::http_detail::verify_spki_pins(
+                          cert_bytes, {"sha256//" + pin.value()}).ok());
+
+    auto mismatch =
+        relayup::http_detail::verify_spki_pins(cert_bytes, {std::string(43, 'A')});
+    CHECK(!mismatch.ok() && mismatch.error().code == relayup::ErrorCode::PinMismatch);
+
+    auto invalid =
+        relayup::http_detail::verify_spki_pins(cert_bytes, {"not-a-valid-pin"});
+    CHECK(!invalid.ok() && invalid.error().code == relayup::ErrorCode::Unsupported);
 
     remove_tree(root);
 }

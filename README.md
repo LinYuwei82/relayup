@@ -1045,6 +1045,13 @@ UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢�
 - 安装脚本创建专用本地低权账户（默认 `relayup-helper`，不在 Administrators），授予
   `SeServiceLogonRight`、`SeImpersonatePrivilege`、`SeAssignPrimaryTokenPrivilege`、
   `SeIncreaseQuotaPrivilege`；只对安装根与工作根授予写权限，helper 目录只读。
+- 账户按名称复用，重跑安装脚本不会删除重建账户；账户 SID 的首个 profile 路径会被固定注册
+  （无既有注册时使用 `%ProgramData%\relayup-profile`），因此多次更新复用同一个 profile 目录，
+  不再生成 `C:\Users\relayup-helper.<主机>.NNN`。
+- 旧版本遗留的 `C:\Users\relayup-helper*` profile 目录在安装提交（服务 Running 且管道自检
+  通过）后按 `-KeepLegacyProfiles`（默认 3）保留最近 N 个；被加载/占用、reparse point 或删除
+  失败的目录会跳过并写入 `%ProgramData%\relayup\install.log`，不阻断安装。可用
+  `-SkipLegacyProfileCleanup` 关闭该清理。
 - 服务启动类型 `auto`，失败动作 5s/10s/30s 自动重启；命名管道 DACL 只允许
   `Administrators` 与 `-ClientAccount`（默认当前用户），普通用户连接会被拒绝。
 - 服务收到请求后模拟管道客户端令牌，以该桌面用户身份完成替换并重启新版本；journal 边界与
@@ -1056,7 +1063,11 @@ UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢�
 - `-Mode Task` 为无服务控制权限环境的降级方案：同一低权账户的启动计划任务，功能等同但没有
   SCM 失败重启动作。
 - 生产必须用 Authenticode 签名（EV 或 Azure Trusted Signing 均可）；开发可用 `-AllowUnsigned`。
-- 卸载：`.\platform\windows\uninstall-helper.ps1`。
+- 卸载：`.\platform\windows\uninstall-helper.ps1`；账户与 profile 默认保留以便后续更新复用。
+  传 `-RemoveAccount` 时删除账户，并尽力移除其 ProfileList 注册与 profile 目录（占用/锁定项跳过并记录日志）。
+- 上述 ProfileList/CIM/ACL 行为在 macOS 开发机上无法真机验证；Windows 侧请运行
+  `tests/e2e/test_windows_helper_profile.ps1`（无需管理员）和 `tests/e2e/run_windows_uac_helper.ps1`
+  复核。
 
 **macOS**
 

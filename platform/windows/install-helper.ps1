@@ -15,6 +15,19 @@
   Helper self-update is done by re-running this script: it stops the service,
   replaces the binaries/config, and starts it again. The helper never replaces
   its own running image.
+
+  Account/profile lifecycle:
+    - the local account (default relayup-helper) is created once and reused by
+      name on every later run; the script never deletes it;
+    - the account SID keeps its existing ProfileList registration, or gets the
+      fixed %ProgramData%\relayup-profile path on first install. Re-running the
+      installer therefore reuses one profile directory instead of allocating
+      C:\Users\relayup-helper.<host>.NNN;
+    - after the install commits (service Running + pipe check), legacy profile
+      directories from older installers are pruned to the newest
+      -KeepLegacyProfiles (default 3). Loaded, locked, or reparse-point
+      directories are skipped; cleanup failures are written to
+      %ProgramData%\relayup\install.log and never block the install.
 #>
 [CmdletBinding()]
 param(
@@ -33,6 +46,8 @@ param(
   [string]$ClientAccount = $env:USERNAME,
   [ValidateSet("Service", "Task")][string]$Mode = "Service",
   [int]$KeepBackups = 1,
+  [int]$KeepLegacyProfiles = 3,
+  [switch]$SkipLegacyProfileCleanup,
   [int]$HealthTimeoutMs = 30000,
   [UInt64]$MaxPayloadBytes = 8589934592,
   [UInt64]$MaxPayloadFiles = 100000,
@@ -45,11 +60,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
+. (Join-Path $PSScriptRoot "relayup-helper-profile.ps1")
 
 $administratorsSid = "S-1-5-32-544"
 $systemSid = "S-1-5-18"
 $usersSid = "S-1-5-32-545"
 $credentialDir = Join-Path $env:ProgramData "relayup"
+$helperProfileRoot = Join-Path $env:ProgramData "relayup-profile"
+$installLog = Join-Path $credentialDir "install.log"
 
 function Resolve-Sid([string]$Account) {
   $identity = [Security.Principal.NTAccount]::new($Account)
@@ -83,6 +101,15 @@ function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$Service
     $icaclsArgs += "*${usersSid}:$UsersRights"
   }
   & icacls.exe @icaclsArgs | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
+}
+
+function Set-ProfileAcl([string]$Path, [string]$ServiceSid) {
+  # The service account must own the profile directory; Administrators/System keep
+  # full control so the installer can repair or remove it later.
+  & icacls.exe $Path "/inheritance:r" "/grant:r" `
+    "*${administratorsSid}:(OI)(CI)F" "*${systemSid}:(OI)(CI)F" `
+    "*${ServiceSid}:(OI)(CI)F" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
 
@@ -253,6 +280,31 @@ Grant-ServicePrivileges "$env:COMPUTERNAME\$ServiceAccount"
 $serviceAccountSid = Resolve-Sid "$env:COMPUTERNAME\$ServiceAccount"
 $clientSid = Resolve-Sid $ClientAccount
 
+# ------------------------------------------------------------------ profile
+
+# Reuse the profile path already registered for this SID. Windows records the
+# profile in ProfileList on first logon; keeping that value (and the account SID)
+# stable is what stops C:\Users\relayup-helper.<host>.NNN from growing.
+# Only a SID without a registration gets the fixed %ProgramData%\relayup-profile
+# path, so later updates never allocate another directory.
+$activeProfilePath = Get-RelayupHelperProfileRegistration -ServiceSid $serviceAccountSid
+if ([string]::IsNullOrWhiteSpace($activeProfilePath)) {
+  try {
+    New-Item -ItemType Directory -Force -Path $helperProfileRoot | Out-Null
+    Set-ProfileAcl $helperProfileRoot $serviceAccountSid
+    $activeProfilePath = Register-RelayupHelperProfile -ServiceSid $serviceAccountSid `
+      -ProfilePath $helperProfileRoot -LogPath $installLog
+  } catch {
+    Write-RelayupHelperProfileLog -LogPath $installLog `
+      -Message "helper profile setup failed: $($_.Exception.Message)"
+  }
+}
+if ([string]::IsNullOrWhiteSpace($activeProfilePath)) {
+  # Registration failed or is unavailable; fall back to the profile Windows is
+  # actually using so retention never deletes the live directory.
+  $activeProfilePath = Get-RelayupProfilePathForSid -ServiceSid $serviceAccountSid
+}
+
 # ------------------------------------------------------------------ files / ACL
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
@@ -353,6 +405,14 @@ if ($Mode -eq "Service") {
   & sc.exe failure $ServiceName reset= 86400 `
     actions= restart/5000/restart/10000/restart/30000 | Out-Null
   & sc.exe failureflag $ServiceName 1 | Out-Null
+  # The helper never reads HKCU. Keep LoadUserProfile explicit at 0 so SCM cannot
+  # create a C:\Users profile for the low-privilege account on hardened hosts.
+  try {
+    New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" `
+      -Name "LoadUserProfile" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+  } catch {
+    Write-Warning "could not set LoadUserProfile=0 for $ServiceName : $($_.Exception.Message)"
+  }
   & sc.exe start $ServiceName | Out-Null
   Wait-ServiceRunning
 } else {
@@ -401,10 +461,32 @@ Register-ScheduledTask -TaskName "relayup-recover-pending" -Action $bootAction `
 & $helperTarget --pipe-check $ServiceName --config $configTarget
 if ($LASTEXITCODE -ne 0) { throw "helper pipe check failed ($LASTEXITCODE)" }
 
+# ------------------------------------------------------------------ retention
+
+# Only after the helper is running and the pipe check passed (install committed)
+# apply bounded retention to profile directories left by older installs.
+# Failures are logged and never block the install.
+if (-not $SkipLegacyProfileCleanup) {
+  try {
+    $retention = Remove-RelayupHelperProfiles -Account $ServiceAccount `
+      -ComputerName $env:COMPUTERNAME -Keep $KeepLegacyProfiles `
+      -ActiveProfilePath $activeProfilePath -LogPath $installLog
+    if ($retention.Removed.Count -gt 0 -or $retention.Failed.Count -gt 0) {
+      Write-Host ("  profiles:      removed {0}, skipped {1}, failed {2} (keep {3})" -f
+        $retention.Removed.Count, $retention.Skipped.Count, $retention.Failed.Count,
+        $KeepLegacyProfiles)
+    }
+  } catch {
+    Write-RelayupHelperProfileLog -LogPath $installLog `
+      -Message "legacy profile retention skipped: $($_.Exception.Message)"
+  }
+}
+
 Write-Host "relayup helper installed"
 Write-Host "  mode:          $Mode"
 Write-Host "  service:       $ServiceName"
 Write-Host "  account:       .\$ServiceAccount (not in Administrators)"
+Write-Host "  profile:       $activeProfilePath"
 Write-Host "  pipe:          \\.\pipe\$ServiceName (Administrators + $ClientAccount)"
 Write-Host "  install root:  $resolvedInstallRoot (write: service account only)"
 Write-Host "  work root:     $resolvedWorkRoot"

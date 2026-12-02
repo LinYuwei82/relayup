@@ -141,16 +141,24 @@ inline bool retryable_status(int status)
 
 inline bool retryable_error(const Error &error)
 {
-    // 传输层负责区分「可恢复的网络故障」与「证书校验失败」等确定性错误，
-    // HttpProvider 只消费 Error::retryable；Security（证书）永不视为可重试，
-    // 防止传输层误标 retryable 时把确定性失败退避重试到 max_attempts。
-    if (error.code == ErrorCode::Security)
+    // 传输层负责区分「可恢复的网络故障」与「证书校验 / pin / 代理认证」等确定性错误，
+    // HttpProvider 只消费 Error::retryable；上述确定性错误即使被误标 retryable 也不重试。
+    if (error.code == ErrorCode::Security || error.code == ErrorCode::PinMismatch ||
+        error.code == ErrorCode::ProxyAuthRequired)
         return false;
     return error.retryable;
 }
 
+// 必须立即上报、不能被下一个清单地址或镜像掩盖的错误。
+inline bool terminal_error(const Error &error)
+{
+    return error.code == ErrorCode::PinMismatch ||
+           error.code == ErrorCode::ProxyAuthRequired;
+}
+
 // 哪些错误值得换一个 CDN 再试。本地错误（磁盘、权限）和取消不应故障转移；
-// 校验失败说明该源的内容不可信，换源是合理的。
+// 校验失败说明该源的内容不可信，换源是合理的。pin 不匹配与代理认证失败属于
+// 确定性安全/配置错误，换源不会改变结论，直接上报。
 inline bool can_failover(const Error &error)
 {
     switch (error.code) {
@@ -161,6 +169,9 @@ inline bool can_failover(const Error &error)
     case ErrorCode::HashMismatch:
     case ErrorCode::Security:
         return true;
+    case ErrorCode::PinMismatch:
+    case ErrorCode::ProxyAuthRequired:
+        return false;
     default:
         return false;
     }
@@ -190,6 +201,8 @@ inline Result<std::string> fetch_text(HttpTransport &transport, const HttpProvid
     request.connect_timeout = options.connect_timeout;
     request.request_timeout = options.request_timeout;
     request.max_body_bytes = max_body_bytes;
+    request.proxy = options.proxy;
+    request.spki_pins = options.spki_pins;
 
     for (int attempt = 0; attempt < std::max(1, options.max_attempts); ++attempt) {
         if (token.stop_requested())
@@ -211,6 +224,10 @@ inline Result<std::string> fetch_text(HttpTransport &transport, const HttpProvid
             http.final_url.empty() ? url : http.final_url, options.tls, stage);
         if (!final_ok)
             return final_ok.error();
+
+        if (http.status_code == 407)
+            return make_error(ErrorCode::ProxyAuthRequired, "代理要求认证（HTTP 407）",
+                              std::string(stage), false);
 
         if (http.status_code != 200) {
             if (attempt + 1 < options.max_attempts && retryable_status(http.status_code)) {

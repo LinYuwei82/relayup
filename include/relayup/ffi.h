@@ -41,6 +41,8 @@ typedef enum relayup_error_code {
     RELAYUP_ERROR_INTERNAL = 17,
     RELAYUP_ERROR_INVALID_PATCH = 18,
     RELAYUP_ERROR_SECURITY = 19,
+    RELAYUP_ERROR_PIN_MISMATCH = 20,
+    RELAYUP_ERROR_PROXY_AUTH_REQUIRED = 21,
 } relayup_error_code;
 
 // 与 C++ UpdateState 的值保持一致。
@@ -100,6 +102,25 @@ typedef struct relayup_provider_options {
     int32_t retry_delay_ms;            // <=0 用默认 500
     int32_t connect_timeout_ms;        // <=0 用默认 15000
     int32_t request_timeout_ms;        // <=0 用默认 120000
+
+    // 以下字段为 ABI 5 追加；旧调用方 struct_size 截止到 request_timeout_ms 仍兼容，
+    // 库只读取 struct_size 覆盖的部分，缺失字段按默认值处理。
+
+    // SPKI pin：base64 或 64 位 hex 的 SHA-256(DER SubjectPublicKeyInfo)。
+    // 可配置多个（轮换期新旧并存），任一匹配即通过；空数组表示只依赖系统证书校验。
+    // 校验失败返回 RELAYUP_ERROR_PIN_MISMATCH，不重试、不换源。
+    const char *const *spki_pins;
+    size_t spki_pins_len;
+
+    // 代理模式：0=Auto（显式字段 > 环境变量 > 系统代理），1=Explicit（仅字段），
+    // 2=Direct（强制直连）。缺失时按 0 处理。
+    int32_t proxy_mode;
+    // Auto 模式是否回退系统代理（macOS/Windows）；0/1，缺失时按 1 处理。
+    int32_t use_system_proxy;
+    // 显式代理地址（http://host:port，可含 user:password@）；空表示未配置。
+    const char *http_proxy;
+    const char *https_proxy;
+    const char *no_proxy;
 } relayup_provider_options;
 
 typedef struct relayup_options {

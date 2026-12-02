@@ -105,6 +105,8 @@ void test_self_signed_certificate_rejected()
         options.cache_root = root / "cache"; options.max_attempts = 1;
         options.connect_timeout = std::chrono::seconds(2);
         options.request_timeout = std::chrono::seconds(2);
+        // 本地自签证书测试必须直连，避免开发机/CI 上的代理环境变量改变失败路径。
+        options.proxy.mode = relayup::ProxyConfig::Mode::Direct;
         relayup::HttpProvider provider(options, nullptr);
         auto bundle = provider.fetch_manifest({});
         CHECK(!bundle.ok() && bundle.error().code == relayup::ErrorCode::Security);

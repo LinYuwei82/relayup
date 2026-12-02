@@ -21,7 +21,7 @@ public:
     // >0：每个响应的实际字节数被截断为该值，但 Content-Length 仍按完整切片声明。
     // 用于模拟「传输层把短于 Content-Length 的响应当成功返回」。
     std::uint64_t short_body_bytes = 0;
-    enum class FailureMode { None, TransientNetwork, Certificate };
+    enum class FailureMode { None, TransientNetwork, Certificate, PinMismatch, ProxyAuthRequired };
     FailureMode failure_mode = FailureMode::None;
     // >0：接下来 N 次请求返回可重试网络错误，用于验证「最后一次尝试成功」。
     int transient_failures = 0;
@@ -42,6 +42,12 @@ public:
         if (failure_mode == FailureMode::Certificate)
             return relayup::make_error(relayup::ErrorCode::Security, "TLS 证书校验失败", "http",
                                        false);
+        if (failure_mode == FailureMode::PinMismatch)
+            return relayup::make_error(relayup::ErrorCode::PinMismatch, "SPKI pin 不匹配",
+                                       "http", false);
+        if (failure_mode == FailureMode::ProxyAuthRequired)
+            return relayup::make_error(relayup::ErrorCode::ProxyAuthRequired,
+                                       "代理要求认证", "http", false);
         if (failure_mode == FailureMode::TransientNetwork)
             return relayup::make_error(relayup::ErrorCode::Network, "模拟网络错误", "http",
                                        true);

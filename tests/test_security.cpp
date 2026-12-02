@@ -468,6 +468,50 @@ void test_ffi()
     CHECK(create_error.code == RELAYUP_ERROR_INVALID_MANIFEST);
     relayup_error_free(&create_error);
 
+    // ABI 5 追加的 provider 字段：旧 struct_size 仍兼容，新字段被正确读取。
+    {
+        relayup_provider_options legacy_provider = provider;
+        legacy_provider.struct_size = offsetof(relayup_provider_options, spki_pins);
+        relayup_error legacy_provider_error{};
+        relayup_manager *legacy_provider_manager =
+            relayup_manager_create(&options, &legacy_provider, public_key.c_str(),
+                                   &legacy_provider_error);
+        CHECK(legacy_provider_manager != nullptr);
+        relayup_manager_destroy(legacy_provider_manager);
+        relayup_error_free(&legacy_provider_error);
+    }
+
+    // 非法 SPKI pin 通过 C ABI 传入后，check 返回 Unsupported，不能被静默忽略。
+    {
+        const char *pins[] = {"not-a-valid-pin"};
+        relayup_provider_options http_provider{};
+        http_provider.abi_version = RELAYUP_ABI_VERSION;
+        http_provider.struct_size = sizeof(http_provider);
+        http_provider.kind = RELAYUP_PROVIDER_HTTP;
+        http_provider.manifest_url = "https://example.com/manifest.json";
+        const std::string cache = (root / "http-cache").string();
+        http_provider.cache_root = cache.c_str();
+        http_provider.require_https = 1;
+        http_provider.spki_pins = pins;
+        http_provider.spki_pins_len = 1;
+        http_provider.proxy_mode = 2; // Direct
+        http_provider.use_system_proxy = 0;
+
+        relayup_error http_error{};
+        relayup_manager *http_manager = relayup_manager_create(
+            &options, &http_provider, public_key.c_str(), &http_error);
+        CHECK(http_manager != nullptr);
+        if (http_manager) {
+            relayup_check_result http_checked{};
+            const auto rc = relayup_manager_check(http_manager, "1.0.0", 1,
+                                                  &http_checked, &http_error);
+            CHECK(rc == RELAYUP_ERROR_UNSUPPORTED);
+            relayup_check_result_free(&http_checked);
+            relayup_manager_destroy(http_manager);
+        }
+        relayup_error_free(&http_error);
+    }
+
     remove_tree(root);
 }
 

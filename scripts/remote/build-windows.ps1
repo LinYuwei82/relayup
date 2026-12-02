@@ -30,7 +30,8 @@ foreach ($bin in $bins) {
     Copy-Item "build-release\Release\$bin.exe" -Destination $stage
 }
 Copy-Item assets\installer\* -Destination (Join-Path $stage "installer-ui") -Force
-Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1 `
+Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper.ps1, `
+    platform\windows\relayup-helper-profile.ps1 `
     -Destination (Join-Path $stage "windows") -Force
 
 @"

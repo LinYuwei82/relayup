@@ -69,6 +69,7 @@ add_library(relayup_core STATIC
   src/provider_file.cpp
   src/http_provider.cpp
   src/http_provider_download.cpp
+  src/http_security.cpp
   src/archive.cpp
   src/applier.cpp
   src/transaction.cpp
@@ -105,7 +106,9 @@ if(APPLE)
   set_source_files_properties(src/http_transport_mac.mm src/helper_client_mac.mm
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
-  target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK})
+  find_library(CFNETWORK_FRAMEWORK CFNetwork REQUIRED)
+  target_link_libraries(relayup_core PUBLIC ${FOUNDATION_FRAMEWORK}
+    ${SECURITY_FRAMEWORK} ${CFNETWORK_FRAMEWORK})
 elseif(WIN32)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
@@ -198,6 +201,8 @@ add_executable(relayup_tests
   tests/test_bootstrap.cpp
 )
 target_link_libraries(relayup_tests PRIVATE relayup_core)
+# 测试直接覆盖 http_security 的代理解析与 SPKI 提取逻辑。
+target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_dependencies(relayup_tests relayup_fake_worker)
 # 灰度分桶共享向量由 relayup-rs 维护，C++ 测试消费同一份 JSON 锁定两端算法一致。
 # 默认取同级 checkout；也可用 -DRELAYUP_ROLLOUT_VECTORS=<path> 或同名环境变量覆盖。
@@ -220,6 +225,10 @@ endif()
 if(WIN32)
   # 自签证书测试用 Winsock 探测本地端口。
   target_link_libraries(relayup_tests PRIVATE ws2_32 psapi)
+  # 安装脚本的 profile 复用/保留清理逻辑（临时目录模拟 C:\Users，不需要管理员）。
+  add_test(NAME relayup_windows_helper_profile
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_helper_profile.ps1")
 endif()
 add_test(NAME relayup_tests COMMAND relayup_tests)
 set_tests_properties(relayup_tests PROPERTIES
