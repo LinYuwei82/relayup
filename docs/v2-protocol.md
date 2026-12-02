@@ -1,6 +1,6 @@
 # relayup v2 协议与破坏性升级说明
 
-v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2；当前版本 0.3.5**。
+v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2；当前版本 0.3.8**。
 
 ## 1. 破坏性变更与升级顺序
 

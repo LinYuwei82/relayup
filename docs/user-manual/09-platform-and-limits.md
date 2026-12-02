@@ -135,7 +135,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册对应 0.3.1；C ABI 版本 4；journal schema 2；helper protocol 2；health protocol 2；
-  RLDP2。
+- 手册验证基线 0.3.1（当前仓库版本 0.3.8）；C ABI 版本 5（0.3.5 起；0.3.1 验证时为 4）；
+  journal schema 2；helper protocol 2；health protocol 2；RLDP2。
 - v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。
