@@ -77,8 +77,12 @@ try {
 
   $baseCandidates = @(Get-RelayupHelperProfileCandidates -UsersRoot $root -Account $account `
       -ComputerName $computerName -ActiveProfilePath $paths['base'])
-  Assert-True (($baseCandidates | Where-Object { $_.IsActive }).Path -eq $paths['base']) `
-    'active profile is marked'
+  # Compare by directory name: CI temp paths may use a differently cased or
+  # 8.3 form, which would make a raw Path string comparison unreliable.
+  $marked = @($baseCandidates | Where-Object { $_.IsActive })
+  Assert-True ($marked.Count -eq 1 -and $marked[0].Name -eq $account) `
+    ("active profile is marked (marked: {0}; base: {1})" -f `
+      (($marked | ForEach-Object { $_.Path }) -join ','), $paths['base'])
 
   # ------------------------------------------------------------- retention plan
 
@@ -94,7 +98,7 @@ try {
   $activePlan = Get-RelayupHelperProfileRetentionPlan -Candidates $baseCandidates -Keep 3
   $activeKeep = @($activePlan | Where-Object { $_.Action -eq 'Keep' })
   Assert-True ($activeKeep.Count -eq 3) 'active profile occupies one of the keep slots'
-  Assert-True ($null -ne ($activeKeep | Where-Object { $_.Name -eq $account })) `
+  Assert-True (@($activeKeep | Where-Object { $_.Name -eq $account }).Count -eq 1) `
     'oldest active profile is never removed'
   Assert-True (-not ($activePlan | Where-Object { $_.Name -eq "$account.$computerName.007" -and $_.Action -eq 'Remove' })) `
     'newest non-active profile still kept when active is old'
