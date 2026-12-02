@@ -2,7 +2,7 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.3.8。
+> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.3.9。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
 > Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
