@@ -7,26 +7,31 @@
 ### 1.1 状态图
 
 ```text
-Idle → Checking → UpToDate
-                → Available → Staging → Verifying → Staged
-                → Failed                         Staged → HandingOff → Exited
-Checking/Staging → Cancelled；任意状态调用 shutdown() → Closed
+Idle ─check()→ Checking ─┬→ UpToDate
+                         ├→ Available → Staging → Verifying → Staged
+                         ├→ Failed                      Staged → HandingOff → Exited
+                         └→ Cancelled
+
+Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
+任意未关闭状态 ─shutdown()→ Closed
 ```
 
 | 状态 | 含义 | 允许的下一步 |
 |---|---|---|
-| `Idle` | 构造完成 | `check()` |
+| `Idle` | 构造完成 | `check()` / `skip()` / `shutdown()` |
 | `Checking` | 拉取并验签清单，比较版本和过滤条件 | `UpToDate` / `Available` / `Failed` / `Cancelled` |
-| `UpToDate` | 没有可安装版本 | 再次 `check()` |
-| `Available` | 发现候选更新 | `download_and_stage(info)` |
+| `UpToDate` | 没有可安装版本，或 `skip()` 成功 | 再次 `check()` / `skip()` / `shutdown()` |
+| `Available` | 发现候选更新 | `download_and_stage(info)` / `check()` / `skip()` / `shutdown()` |
 | `Staging` | 复制/下载全量或增量产物 | `Verifying` / `Failed` / `Cancelled` |
 | `Verifying` | 校验大小、哈希和可选产物签名 | `Staged` / `Failed` |
-| `Staged` | payload 和 schema 2 交接 journal 已落盘 | `apply_and_relaunch(staged)` |
+| `Staged` | payload 和 schema 2 交接 journal 已落盘 | `apply_and_relaunch(staged)` / `shutdown()` |
 | `HandingOff` | 正在启动 updater 或 bootstrap | `Exited` / `Failed` |
 | `Exited` | 交接进程已启动 | 主程序必须退出 |
-| `Failed` | 操作失败，错误含 `stage` | 按错误类型重新 `check()` 或处理配置 |
-| `Cancelled` | stop token 或 shutdown 触发 | 清理并关闭 |
-| `Closed` | 管理器已关闭 | 无 |
+| `Failed` | 操作失败，错误含 `stage` | 重新 `check()` / `skip()` / `shutdown()` |
+| `Cancelled` | stop token 触发 | 重新 `check()` / `skip()` / `shutdown()` |
+| `Closed` | 管理器已关闭，所有 API 返回 `Cancelled` | 无 |
+
+`skip()` 与 `check()` 共用同一份防降级状态文件：跳过只屏蔽指定 build，更高 build 仍会进入 `Available`。
 
 ### 1.2 转换守卫
 
@@ -63,7 +68,7 @@ helper protocol 2 请求只携带 `Journal + payload_path`。helper 先把 paylo
 
 ## 3. 安装事务状态
 
-事务根默认为安装根旁的 `.relayup-<product>-<update_id>`，包含 `new`、`old`、`rejected` 和 `journal/journal.json`。交接 journal 与事务 journal 通过递增 `revision` 镜像，打开事务时采用较新的实体。
+事务根默认为安装根旁的 `.relayup-<safe-product>-<update_id>`，包含 `new`、`old`、`rejected` 和 `journal/journal.json`。`safe-product` 会把非字母数字/`-`/`_` 字符替换为 `-`，截断到 48 字节并追加 `-<sha256(product) 前 8 位>`，避免不同 product 规范化后撞名。交接 journal 与事务 journal 通过递增 `revision` 镜像，打开事务时采用较新的实体；进入未终态事务还会递增 `recovery_count`，`rolled_back` 之后的同一更新会重新开始事务。
 
 ```text
 prepared → materializing → ready → applying → applied
@@ -97,7 +102,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 
 ## 4. 健康握手
 
-新应用通过环境继承 endpoint、`update_id` 和 nonce，在真正可用后调用 `report_update_ready(build)` 并等待匹配 ack；明确失败可调用 `report_update_failure(build, reason)`。报告失败时宿主必须在提供服务前退出。
+新应用通过环境继承 endpoint、`update_id` 和 nonce，在真正可用后调用 `report_update_ready(build)` 并等待匹配 ack；明确失败可调用 `report_update_failure(build, reason)`。报告失败时宿主必须在提供服务前退出。客户端单次报告默认最多等 5s；POSIX 端点位于 `/tmp`（root supervisor 用 `/run/relayup`），Windows 使用带 ACL 的 named pipe，均按 `update_id` + nonce 派生。
 
 服务端校验 health protocol 2、nonce、update_id、build、PID 和进程启动标识。以下情况进入回滚：
 
@@ -122,8 +127,8 @@ SelfCheck → StagingUpdater → WaitAck → ExitOld
 
 1. 旧 worker 验签 updater 清单并比较 build；失败则继续用旧 worker。
 2. 新 worker 落到 `work_root/relayup-<version>/`，校验大小、SHA-256 和可选产物签名。
-3. 旧 worker 传递同一个 `journal-<update_id>.json`、可信 product/install/payload/relaunch 参数、公钥、锁、ack/abort 和 `--no-self-update`。
-4. 新 worker 先写 ack，再等待旧 worker 释放锁并退出，避免双重 apply。
+3. 旧 worker 传递同一个 `journal-<update_id>.json`、可信 product/install/payload/relaunch 参数、公钥、锁、ack/abort 和 `--no-self-update`，等待 ack 最多 10s。
+4. 新 worker 先读 journal 并校验，再写 ack，然后获取 `apply.lock`（ack 非空时最多等 30s）、二次检查 abort、等 `--wait-pid` 退出，最后执行 apply。先 ack 后等锁用于打破「旧 worker 等 ack、新 worker 等锁」的死锁。
 5. 旧 worker 等不到 ack 时写 abort 并继续自身安装；新 worker 发现 abort 后退出。
 
 `relayup_boot` 监督 worker、处理超时并在需要时复用 `apply_journal` 兜底。它本身不参与自更新。macOS LaunchDaemon、Linux systemd helper 和 Windows 安装脚本可触发 pending 恢复；用户级安装仍需宿主配置合适的登录/启动触发。

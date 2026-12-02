@@ -53,14 +53,14 @@ ctest --test-dir build-linux --output-on-failure
   journal-<update_id>.json    # 外部交接 journal
   update-state.json
   apply.lock
-/opt/.relayup-<product>-<update_id>/
+/opt/.relayup-<safe-product>-<update_id>/
   new                         # 安装卷内的新文件
   old                         # 旧文件备份
   rejected                    # 回滚时暂存被拒绝的新文件
   journal/journal.json        # 安装事务镜像
 ```
 
-更新器和 boot 建议放在被更新应用目录之外。事务根由可信策略按 `update_id` 派生，不从 journal 接受任意 backup/staging 路径。
+更新器和 boot 建议放在被更新应用目录之外。事务根由可信策略按 `update_id` 派生（`safe-product` 包含规范化与 product 哈希后缀，避免撞名），不从 journal 接受任意 backup/staging 路径。
 
 ## 4. 发布清单
 

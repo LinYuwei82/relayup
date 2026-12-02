@@ -26,7 +26,7 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 2. 校验 `ApplyPolicy`：安装根非根目录、父目录可写、relaunch 为安全相对路径，并拒绝链接/reparse point。
 3. helper 把 payload 复制到特权事务目录后再校验，避免把用户可写 staging 直接换入系统目录。
 4. 将任意工作卷的 payload 物化到安装卷 `new`，重算目录树/文件哈希后进入 `ready`。
-5. 开启平台策略时执行 codesign、可选 spctl 或 WinVerifyTrust，以及新旧签名身份比较；Linux 没有统一平台签名实现。
+5. 开启平台策略时执行 codesign（可选再比对公证 CDHash 记录）或 WinVerifyTrust，以及新旧签名身份比较；Linux 没有统一平台签名实现。
 6. 通过同卷 rename 换入并启动新程序，使用带 nonce/update_id/build/PID 的 ready/failure IPC 判断健康。
 7. 失败时把新实体改名为 `rejected`，再把 `old` rename 回去；无法立即完成时保持可重试 `rollback_pending`。
 

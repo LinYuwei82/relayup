@@ -95,7 +95,8 @@ relayup_delta --old old.bin --new new.bin --output demo.rdp \
 - `result_sha256` / `result_size` 填应用后的新文件信息。
 - `base_sha256` 填旧文件哈希。
 - 同一清单可放多个基线；`base_build` 重复会在解析阶段被拒绝。
-- 补丁应用失败或结果哈希不符时，本次增量更新整体失败，不会产生半成品。
+- 补丁应用失败或结果哈希不符时，先清理增量半成品；清单同时提供全量 `artifact.url` 时回退全量下载，
+  没有全量回退时才整体失败。
 
 ## 8.4 验证状态
 

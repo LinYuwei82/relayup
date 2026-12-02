@@ -8,13 +8,14 @@ usage() {
 用法: scripts/bump-version.sh <新版本号> [--dry-run]
 
 示例:
-  scripts/bump-version.sh 0.2.5
-  scripts/bump-version.sh v0.2.5 --dry-run
+  scripts/bump-version.sh 0.3.9
+  scripts/bump-version.sh v0.3.9 --dry-run
 
 同步文件:
   CMakeLists.txt
   README.md
   docs/v2-protocol.md
+  docs/user-manual/README.md
 
 不做: 创建 git tag、提交、推送、生成发行说明。
 EOF
@@ -67,6 +68,7 @@ FILES=(
   CMakeLists.txt
   README.md
   docs/v2-protocol.md
+  docs/user-manual/README.md
 )
 
 # 只替换已知的版本声明位置，避免误改正文中恰好相同的版本字符串。
@@ -77,16 +79,11 @@ apply_bump() {
       perl -pi -e "s/^(\s*VERSION\s+)\Q$CURRENT\E(\s*\$)/\${1}$NEW_VERSION\${2}/" "$file" ;;
     README.md)
       # 只替换版本声明位置；示例命令与历史锚点（如「vX.Y.Z 真实发布」）不随 bump 改写。
-      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
-        s/(relayup-)\Q$CURRENT\E(\.crate)/\${1}$NEW_VERSION\${2}/g;
-        s/(本次 )\Q$CURRENT\E( 采用)/\${1}$NEW_VERSION\${2}/g" "$file" ;;
+      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     docs/v2-protocol.md)
-      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
-        s/(Rust crate )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
-        s/(Rust )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
-        s/(crate 版本为 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
-    .github/workflows/ci.yml)
-      perl -pi -e "s/(relayup-)\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
+      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
+    docs/user-manual/README.md)
+      perl -pi -e "s/(当前仓库版本：)\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     *)
       echo "未知文件类型: $kind" >&2
       return 1 ;;

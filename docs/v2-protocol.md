@@ -34,19 +34,19 @@ SHA256(domain || len(product) || product ||
 <work_root>/journal-<update_id>.json
 ```
 
-schema 2 保存更新身份、签名清单及 key id、版本/build、产物摘要、`expanded_size`、事务状态、`revision`、健康 nonce、子进程身份和恢复计数。它不保存 `install_root`、staging/backup/relaunch 路径或启动参数；这些均来自可信 `ApplyPolicy` / `HelperConfig`，或按 `update_id` 派生。
+schema 2 保存更新身份、签名清单及 key id、from/to 版本与 build、产物摘要（`artifact_sha256` / `artifact_size`、`archive_sha256` / `archive_size` / `archive_expanded_size`）、`install_mode`（`tree` / `file`）与 `payload_file`、事务状态、`revision`、健康 nonce/`health_passed`、子进程身份、恢复计数，以及 `platform_signature_mode/status/code/reason` 审计字段。它不保存 `install_root`、staging/backup/relaunch 路径或启动参数；这些均来自可信 `ApplyPolicy` / `HelperConfig`，或按 `update_id` 派生。
 
 事务 journal 位于安装根旁的事务目录内：
 
 ```text
-.relayup-<product>-<update_id>/
+.relayup-<safe-product>-<update_id>/
   new/
   old/
   rejected/
   journal/journal.json
 ```
 
-product 会经过安全规范化。交接 journal 与事务 journal 互为镜像，恢复时使用 `revision` 较新的实体。payload 可以先位于任意工作卷；进入 `ready` 前会流式物化到安装卷的 `new` 并重新计算哈希，之后的换入、备份和回滚均只在同卷 rename。
+`<safe-product>` 会把非字母数字/`-`/`_` 字符替换为 `-`，截断到 48 字节并追加 `-<sha256(product) 前 8 位>`。交接 journal 与事务 journal 互为镜像，恢复时使用 `revision` 较新的实体；进入未终态事务会递增 `revision` 与 `recovery_count`。payload 可以先位于任意工作卷；进入 `ready` 前会流式物化到安装卷的 `new` 并重新计算哈希，之后的换入、备份和回滚均只在同卷 rename。
 
 `work_root/applied-build.json` 记录最近一次**成功提交**的 product/build/version/update_id。更新器与 helper 在处理 `prepared` journal 前读取它，目标 build 更低时返回 `DowngradeRejected`；文件损坏或属于其他产品时 fail closed。它只记录已提交安装，不会因为“仅检查到更高版本”而阻止当前 build 的更新。
 
@@ -57,9 +57,9 @@ product 会经过安全规范化。交接 journal 与事务 journal 互为镜像
 - `product`、`install_root`、`work_root`、可选 `staging_root` / `payload_path`；
 - 可选 `transaction_root`，但必须位于安装根旁；
 - `relaunch_exe`（安装根内安全相对路径）、`relaunch_args`；
-- 清单公钥、平台签名/公证/签名身份策略；
+- 清单公钥、平台签名/签名身份策略（含签名降级开关），以及 macOS 可选的公证 CDHash 记录路径；
 - 备份保留、健康超时、最大 payload 字节数和文件数；
-- 特权模式所需的降权 uid/gid 或 Windows token。
+- 特权模式所需的降权 uid/gid 或 Windows token、helper 边界校验开关与 Windows 服务账户 SID。
 
 安装根不能是文件系统根，安装根**父目录**必须可写。策略校验拒绝越界路径、符号链接/reparse point；helper 还校验配置和相关目录的所有者与权限。普通用户模式不承诺抵御同权限本地攻击者；需要该威胁模型时必须使用特权 helper。
 
@@ -86,9 +86,9 @@ if (!ready) {
 }
 ```
 
-明确知道初始化失败时可调用 `report_update_failure(build, reason)`，随后同样退出。Rust 用户通过 relayup-rs 调用同一语义的 ready/failure 接口。没有更新交接环境时，普通启动不需要报告。
+明确知道初始化失败时可调用 `report_update_failure(build, reason)`，随后同样退出。Rust 用户通过 relayup-rs 调用同一语义的 ready/failure 接口。没有更新交接环境时，普通启动不需要报告。客户端单次报告默认最多等 5s，服务端整体健康窗口由 `health_timeout`（默认 30s）控制。
 
-updater/boot 通过继承环境传递 IPC endpoint、`update_id` 和随机 nonce，不把 nonce 放到命令行。POSIX 使用私有 Unix domain socket，Windows 使用带 ACL 的 named pipe。服务端校验 protocol、nonce、update_id、build、PID 和进程启动标识，并在返回 ready ack 前持久化 `health_passed`。错误消息、显式 failure、提前退出、EOF 和超时都进入回滚。
+updater/boot 通过继承环境传递 IPC endpoint、`update_id` 和随机 nonce，不把 nonce 放到命令行。POSIX 使用私有 Unix domain socket（路径按 `update_id` + nonce 派生，root supervisor 落在 `/run/relayup`），Windows 使用带 ACL 的 named pipe。服务端校验 protocol、nonce、update_id、build、PID 和进程启动标识，并在返回 ready ack 前持久化 `health_passed`。错误消息、显式 failure、提前退出、EOF 和超时都进入回滚。
 
 supervisor 崩溃后会重建同一 endpoint：子进程仍存活时等待重连而不重复启动；已记录 `health_passed` 时直接 commit；子进程未通过健康检查就退出时回滚。无法与仍存活的新业务进程协作退出时保持 `rollback_pending`，等待下一次 `--recover` / `--recover-pending`。
 

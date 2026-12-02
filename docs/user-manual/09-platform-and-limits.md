@@ -9,12 +9,12 @@
 | 0.3.1 发布构建 | 已完成 | 已完成 | 已完成 |
 | 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
 | 系统级安装 | XPC + LaunchDaemon | UAC helper | 不在承诺范围（唯一支持形态是用户级安装） |
-| 平台签名 | codesign / notarization / spctl | Authenticode / WinVerifyTrust | 无统一系统签名 |
+| 平台签名 | codesign / 公证 CDHash 记录 | Authenticode / WinVerifyTrust | 无统一系统签名 |
 
 平台签名行为：
 
 - macOS：开启 `require_platform_signature` 后执行 `codesign --verify --deep --strict`；
-  开启 `require_notarization` 后再做 `spctl --assess --type execute`。ad-hoc 签名只适合本地验证。
+  开启 `require_notarization` 后要求载荷 CDHash 出现在发布时生成的公证记录清单中（不调用 `spctl`）。ad-hoc 签名只适合本地验证。
 - Windows：开启策略后在替换完成、重启前用 WinVerifyTrust 校验 `relaunch_exe` 的 Authenticode；
   未签名或损坏会回滚。
 - Linux：没有统一的系统级可执行文件签名校验；开启 `require_platform_signature` 会按失败处理。

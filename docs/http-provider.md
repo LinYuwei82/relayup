@@ -188,9 +188,9 @@ If-Range: <ETag 或 Last-Modified>
 
 - 默认 `require_https = true`：`http://` 直接拒绝。
 - 证书链、主机名、有效期由系统传输层校验：
-  - macOS：`NSURLSession`，证书错误映射为 `Network` 且 `retryable=false`，不重试；
-  - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`；
-  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Network` 且 `retryable=false`，不重试。
+  - macOS：`NSURLSession`，证书错误映射为 `Security` 且 `retryable=false`，不重试；
+  - Windows：`WinHTTP`，不设置任何 `SECURITY_FLAG_IGNORE_*`，证书错误映射为 `Security`；
+  - Linux：`libcurl`，使用系统 CA，证书错误映射为 `Security` 且 `retryable=false`，不重试。
 - 重定向后复检 `final_url`，避免 HTTPS 被重定向到 HTTP。
 - 本地测试可设置 `allow_insecure_localhost = true`，仅对 `localhost` / `127.0.0.1` / `[::1]` 放行 HTTP。
 - HTTPS 只保护传输；**产物签名仍然必须校验**，防止服务端被入侵后分发恶意包。
@@ -216,7 +216,7 @@ CI 的 `https-e2e` 作业即通过该域名上传带时间戳前缀的测试产�
 - 真正的信任根是清单签名与 payload 哈希：即使 TLS 被绕过，没有私钥也签不出合法清单。
 - Sparkle 默认同样只依赖系统证书校验，不内置 pin。
 - 重新评估的条件：更新通道成为定向攻击目标，且已具备双 pin / 备用 pin 的轮换运维能力。届时在 `HttpTransport` 的证书回调里比较 SPKI SHA-256，不在 `HttpProvider` 做。
-- 测试覆盖：本地 `openssl s_server` 加自签证书，`fetch_manifest` 必须返回 `Network` 错误（证书校验失败），不能被当作正常响应；环境没有 `openssl` 时该用例跳过。
+- 测试覆盖：本地 `openssl s_server` 加自签证书，`fetch_manifest` 必须返回 `Security` 错误（证书校验失败），不能被当作正常响应；环境没有 `openssl` 时该用例跳过。
 
 ## 6. 平台实现
 

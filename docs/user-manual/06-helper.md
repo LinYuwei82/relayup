@@ -133,9 +133,8 @@ Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCU
   helper 日志 `载荷 CDHash 不在公证记录中`；
   未配置记录 → 事务创建前拒绝（exit 7，日志 `未配置公证 CDHash 记录`）。
 - 清单由安装脚本以 `root:wheel 0644` 安装；缺失即失败，不会静默放行。
-- 发布侧的「生成清单 → 公证 Accepted → `ticketContents` 逐项核对」尚未端到端真跑，
-  将在下一次发版首次执行；任一 CDHash 对不上即中止发布。v0.3.2 产物与 Release 资产
-  不重发、不覆盖。
+- 发布侧的「生成清单 → 公证 Accepted → `ticketContents` 逐项核对」已在 v0.3.5 真实发布中
+  端到端执行；任一 CDHash 对不上即中止发布。v0.3.2 产物与 Release 资产不重发、不覆盖。
 - 公证凭据保存在 Keychain profile `relayup-notary`，App 专用密码未写入仓库或日志。
 
 查进程时注意：`ps -axo user,pid,comm | grep -F '[com.relayup.helper]'` 查不到属预期，

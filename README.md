@@ -4,13 +4,13 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 
 > 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.3.9。
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
-> 已验证：macOS 本机 C++ `ctest`；Ubuntu 22.04（GCC 12.3）与 Debian 13（GCC 14.2）本机构建与 `ctest`；
-> Windows 11（MSVC 2022 / CMake 4.4）本机 Debug 构建与 `ctest`；
-> macOS Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 真实发布）。
-> 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷、真实 HTTPS/CDN；CI 另覆盖
-> Linux systemd helper smoke（`.github/workflows/ci.yml`）。
+> 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
+> 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
+> 配置 OSS 凭据时另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
+> macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
+> 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
-> 最低系统/架构过滤、macOS codesign、Windows Authenticode 和三平台特权 helper。
+> 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
 
 ---
 
@@ -49,9 +49,11 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 ```
 include/relayup/
   result.h            Result<T> / ErrorCode / Error
+  base64.h            Base64 编解码
   mini_json.h         极简 JSON（清单与 journal）
   sha256.h            SHA-256、文件哈希、目录树哈希
   random.h            系统 CSPRNG 随机串（device-id）
+  path_utf8.h         path ↔ UTF-8 字符串边界（Windows 非 ASCII 路径）
   journal.h           主程序 ↔ 更新器的交接文件
   verifier.h          Ed25519 / 拒绝验签实现
   signer.h            Ed25519 密钥生成与签名
@@ -69,14 +71,19 @@ include/relayup/
   health.h            v2 ready/failure 认证 IPC 健康握手
   lock.h              单实例锁
   applier.h           ApplyPolicy、安装事务、回滚与 pending 恢复
-  platform_signature.h macOS codesign/spctl、Windows WinVerifyTrust（Linux 返回不支持）
+  platform_signature.h macOS codesign/公证 CDHash、Windows WinVerifyTrust（Linux 返回不支持）
   ffi.h               C ABI：供 relayup-rs 及其他语言调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
+  bootstrap.h         稳定 bootstrapper 选项与运行入口
 src/                  对应实现；process/health 按平台编译
   transaction.cpp     目录/单文件共享的物化、换入、回滚与恢复矩阵
+  transaction_apply.cpp 物化、换入、回滚与提交的实体操作
   applier.cpp         清单绑定、平台签名、健康与提交流程
-  health_*.cpp        Unix socket / Windows named pipe 健康握手
+  update_manager.cpp / update_manager_stage.cpp / update_manager_apply.cpp 主程序门面：check / stage / handoff
+  self_update.cpp     更新器自更新验签、stage 与 ack/abort 交接
+  bootstrap.cpp       supervisor 锁、worker 监督与 pending 恢复
+  health_common.cpp / health_posix.cpp / health_win.cpp  Unix socket / Windows named pipe 健康握手
   http_transport_mac.mm   macOS NSURLSession
   http_transport_win.cpp  Windows WinHTTP
   http_transport_linux.cpp Linux libcurl
@@ -92,26 +99,38 @@ app/
   delta_main.cpp      relayup_delta：生成 RLDP2 二进制补丁与清单元数据
 assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
 platform/macos/       LaunchDaemon plist 模板与特权助手安装/卸载脚本
-platform/windows/     UAC manifest、资源脚本与提权安装器安装/卸载脚本
+platform/windows/     SCM 服务/命名管道与提权安装器的安装/卸载脚本
 platform/linux/       systemd unit 与特权助手安装/卸载脚本
 tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
+  fake_worker.cpp     健康握手/回滚 E2E 的假业务进程
   test_main.cpp       用例调度入口
   test_core.cpp       SHA、JSON、journal、版本比较、锁、提交/回滚
   test_manager.cpp    状态机、Ed25519、detached 签名、防降级
   test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
   test_webview_ui.cpp WebView 安装器协议、页面状态与流程转换
   test_helper_protocol.cpp 特权助手协议、配置校验与 journal 边界
-  test_http.cpp       清单解析、多 CDN、续传、TLS 策略
-  test_archive_delta.cpp 归档、文件级/二进制增量、多基线
+  test_http.cpp       清单解析、多 CDN、续传、重试、TLS 策略
+  test_archive_delta.cpp / test_archive_security.cpp 归档、文件级/二进制增量与归档安全
+  test_delta_streaming.cpp  RLDP2 畸形输入、截断与资源边界
+  test_tree_hash_vectors.cpp 与 relayup-rs 共享的树哈希向量
   test_platform_isolation.cpp 平台过滤、沙盒/提权/助手边界
   test_security.cpp   journal 签名绑定、C ABI、自更新验签
   test_apply_recovery.cpp 安装根校验、幂等、崩溃恢复、备份清理
+  test_bootstrap.cpp  bootstrapper 监督、超时与 pending 恢复
   test_c_abi.c       纯 C 冒烟测试：仅含公开 ffi.h，校验 ABI 版本、check 与 stage
   c_abi_fixture.cpp  为 C 冒烟测试生成离线签名 feed
+  run_c_abi_smoke.cmake / run_sdk_c_consumer.cmake C ABI 与安装后 SDK 冒烟
+  e2e/                真实进程更新、HTTPS feed、Windows UAC helper 的端到端脚本
+scripts/
+  release-local.sh    本机三平台发布；package-macos.sh / package-sdk.* 打包
+  preflight-release.sh 发布前硬门禁；bump-version.sh 版本号同步
+  remote/             Linux/Windows 构建机与源码解包脚本
 .github/workflows/
-  ci.yml              macOS / Windows / Linux 构建与 ctest
+  ci.yml              macOS / Windows / Linux 构建、ctest 与 E2E
+  release.yml         tag 构建 + 手动 dispatch 发布
+  gitee-mirror.yml    GitHub → Gitee 镜像
 ```
 
 ---
@@ -159,7 +178,7 @@ options.manifest_public_key = kPublicKeyBase64; // 写入 journal 签名绑定�
 // 轮换期可改为多公钥（"id=base64" / "!id=base64" 表示吊销）：
 // options.manifest_public_keys = {kKey2025Spec, kKey2026Spec};
 options.require_platform_signature = true; // 更新器在替换后校验 codesign / Authenticode；Linux 请置 false
-options.require_notarization = true;       // 仅 macOS：追加 spctl 公证评估
+options.require_notarization = true;       // 仅 macOS：要求载荷 CDHash 出现在公证记录清单中
 options.require_signing_identity = true;   // 新包签名身份必须与旧版本一致（TeamID/证书指纹）
 // Linux 单文件：install_root 是安装目录，relaunch_exe 是要覆盖的文件名（如 "myapp"）；
 // 清单 artifact.archive=false 且产物是普通文件时自动进入单文件覆盖模式。
@@ -190,7 +209,7 @@ if (checked && checked.value().available) {
 
 - `check/download_and_stage` 接受 `std::stop_token`，取消后删除半成品。
 - `shutdown()` 幂等，析构兜底调用；接入后台线程后必须“停止接收 → request_stop → join → 释放”。
-- 错误统一映射为 `UpdateErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
+- 错误统一映射为 `ErrorCode`，区分可重试 / 永久失败 / 取消 / 需要用户操作。
 - `manager.state()` 返回 `UpdateState`；非法调用顺序返回 `InvalidState`，`shutdown()` 后返回 `Cancelled`。
 - `check()` 内置防降级：状态文件默认 `work_root/update-state.json`，可用 `UpdateOptions::state_file` 覆盖；
   清单 build 低于“已见最高 build”（取状态与当前 build 的较大值）时返回 `DowngradeRejected`。
@@ -201,7 +220,8 @@ if (checked && checked.value().available) {
   `files` 条目支持两种模式：完整文件替换，或带 `base_sha256`/`result_sha256` 的 RLDP2 二进制补丁。
   生成器通过 `memory_budget` 限定索引、窗口和 literal 缓冲（默认 16 MiB），应用固定使用 64 KiB I/O 缓冲。
 - `update_id` 由 product、签名清单原始字节和签名派生；交接文件为 `work_root/journal-<update_id>.json`，
-  事务根为安装根旁 `.relayup-<product>-<update_id>`。路径与启动参数只来自可信 `ApplyPolicy` / `HelperConfig`。
+  事务根为安装根旁 `.relayup-<safe-product>-<update_id>`（`safe-product` 含规范化与 product 哈希后缀）。
+  路径与启动参数只来自可信 `ApplyPolicy` / `HelperConfig`。
 - work 与 install 可以跨文件系统：payload 先物化到安装卷事务 `new` 并复核哈希，之后的换入和回滚均为同卷 rename。
 - 健康：新程序调用 `report_update_ready(build)` 并等待 ack，或调用 `report_update_failure(build, reason)`；
   nonce/update_id/build/PID 不匹配、早退、EOF 和超时均回滚。supervisor 重连不会重复启动存活应用。
@@ -495,7 +515,7 @@ Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑�
 
 ### 6.5 生产建议：bootstrapper + worker
 
-骨架实现的是“worker 自更新 + ack/abort/lock”。更稳的长期形态是：
+默认路径是“worker 自更新 + ack/abort/lock”；需要闭合“更新链整体死亡”窗口时，叠加稳定 bootstrapper：
 
 ```
 稳定 bootstrapper（几乎不更新）
@@ -687,7 +707,8 @@ C ABI 5 与纯 C 冒烟测试。
 ```
 
 发布时把 `patch_sha256`/`patch_size` 填到 `sha256`/`size`，`result_sha256`/`result_size` 照抄，
-`base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时整个增量更新失败，不会产生半成品。
+`base_sha256` 用旧版本文件哈希。补丁应用失败或结果哈希不符时先清理增量半成品；清单同时提供全量
+`artifact.url` 时回退全量下载，没有全量回退时才整体失败。
 
 ### 发布：tag 构建 + 手动 dispatch 发布
 
@@ -733,10 +754,10 @@ SSH 只走密钥（BatchMode），凭据只读 `GH_TOKEN` / `GITEE_TOKEN`。
 发布顺序：
 
 ```bash
-git tag -a v0.3.5 -m "relayup v0.3.5"
-git push origin v0.3.5 && git push github v0.3.5
+git tag -a v0.3.9 -m "relayup v0.3.9"
+git push origin v0.3.9 && git push github v0.3.9
 # 等待 release.yml 的 tag 构建 + 三平台 ctest 全绿
-# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.5
+# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.9
 ```
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
@@ -921,7 +942,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.3.5 --output dist/v0.3.5
+scripts/package-macos.sh --version v0.3.9 --output dist/v0.3.9
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，
@@ -1043,7 +1064,8 @@ UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢�
 - `.app`/framework 内的安全相对符号链接（如 `Versions/Current`）会被保留并计入目录树哈希，无需在打包时解引用；
   绝对路径、含反斜杠或逃逸安装根的目标仍会被拒绝。
 - 开启 `require_platform_signature` 后，更新器在替换后自动执行 `codesign --verify --deep --strict`；
-  再做公证评估需开启 `require_notarization`（`spctl --assess --type execute`）。ad-hoc 签名只适合本地验证。
+  再做公证校验需开启 `require_notarization`，并提供发布时由公证 `ticketContents` 生成的 CDHash 记录清单
+  （`notarized_cdhashes`；裸 Mach-O 没有可装订 ticket，因此不调用 `spctl`）。ad-hoc 签名只适合本地验证。
 - 替换前后都要处理 quarantine / App Translocation。
 - 更新器要放在 `.app` 之外，或先复制到临时目录再运行。
 

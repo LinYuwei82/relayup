@@ -133,6 +133,8 @@ ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体�
 | `relayup_manager_shutdown` | 释放后台资源，保留管理器对象 | 仅同一调用线程 |
 | `relayup_manager_journal_path` | 读取最近一次 stage 的 journal 路径 | 借用指针，manager 销毁或下次 stage 前有效 |
 | `relayup_version` | 返回库版本字符串 | 静态存储，与 CMake `project()` 的 `VERSION` 一致 |
+| `relayup_abi_version` | 返回编译进二进制的 ABI 版本 | 与头文件 `RELAYUP_ABI_VERSION` 比较 |
+| `relayup_build_info` | 返回版本/ABI/编译器/平台/架构构建标识 | 静态存储，供宿主校验 SDK 与目标平台 |
 | `relayup_report_update_ready` | 新版本可用后报告 ready 并等待 ack | 新版本进程主循环可用后调用一次 |
 | `relayup_report_update_failure` | 明确失败时报告并退出 | 同上 |
 | `relayup_check_result_free` | 释放 check 结果内字符串 | 只能释放库分配的结果 |

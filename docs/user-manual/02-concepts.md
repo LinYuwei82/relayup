@@ -55,9 +55,10 @@ feed/
   payload/              # 整个目录会成为 install_root
 ```
 
-清单中 `artifact.url` 指向 `payload`，`artifact.sha256` 是**目录树哈希**，不是单个文件哈希。
-如果使用压缩包，还要设置 `artifact.archive=true`，并在清单中加入精确的 `expanded_size`；
-缺少字段或解包后总字节不一致都会被拒绝。
+清单中 `artifact.url` 指向 `payload`。`artifact.sha256` 的含义随产物形态变化：目录产物是
+**目录树哈希**，单文件产物是文件哈希，压缩包是压缩包本身的哈希。使用压缩包时还要设置
+`artifact.archive=true`，并加入精确的 `expanded_size`；缺少字段或解包后总字节不一致都会被拒绝。
+归档参与增量时另需 `artifact.tree_sha256`，用于复核解包/打补丁后的目标目录树。
 
 ## 2.4 清单字段
 
@@ -66,14 +67,15 @@ feed/
 | `version` | 是 | 面向用户的版本号，如 `1.1.0` |
 | `build` | 是 | 单调递增的整数，用于比较新旧和增量基线 |
 | `channel` | 否 | 渠道名，如 `stable` |
-| `rollout` | 否 | 灰度比例，具体策略由接入方使用 |
+| `rollout` | 否 | 灰度比例 0–100；客户端按 device_id、version、build 计算 sha256 稳定分桶过滤，100 表示全量 |
 | `minimum_os` | 否 | 最低系统版本 |
 | `architectures` | 否 | 允许的架构列表，如 `["arm64", "x86_64"]` |
 | `release_notes` | 否 | 展示给用户的更新说明 |
 | `release_notes_url` | 否 | 完整说明链接 |
-| `signature_url` | 是 | detached 签名文件，通常为 `manifest.sig` |
-| `artifact.url` | 是 | 产物相对路径或 URL；增量清单可省略表示没有全量回退 |
-| `artifact.size` | 是 | 产物字节数 |
+| `signature_url` | 条件 | detached 签名文件（通常为 `manifest.sig`）；与内联 `signature` 二选一 |
+| `signature` | 条件 | 清单内联的 Base64 detached 签名 |
+| `artifact.url` | 条件 | 产物相对路径或 URL；纯增量清单可省略，表示没有全量回退 |
+| `artifact.size` | 否 | 产物字节数；0 表示不单独校验大小（哈希仍必校验） |
 | `artifact.sha256` | 是 | 文件哈希或目录树哈希 |
 | `artifact.archive` | 否 | 是否为压缩包；为真时必须提供 `expanded_size` |
 | `artifact.expanded_size` | 条件 | 解包后普通文件总字节 |
@@ -92,20 +94,26 @@ work/
   journal-<update_id>.json    # 主程序与更新器的交接文件
   stage-1.1.0/                # 暂存后的产物
   apply.lock                  # 更新器单实例锁（更新时）
+  update-state.json           # 防降级/跳过版本的持久化状态
+  applied-build.json          # 最近一次成功提交的 product/build/version/update_id
+  device-id                   # 未显式配置时自动生成的灰度分桶标识
+  supervisor.lock             # 使用 relayup_boot 时的监督锁
 ```
 
 `update_id` 绑定 product、清单原始字节和签名。更新器不会把 journal 里的本地路径当作权限来源，
 而是重新校验清单、产物和安装根策略。
 
-更新器写入的主要状态值（源码中的 state 字符串）：
+事务 journal 的 state 字符串完整序列为：
 
 ```text
-ready / materializing / applying / health_wait / health_passed
-committed / rollback_pending / rolled_back
+prepared → materializing → ready → applying → applied
+         → health_wait → health_passed → committed
+
+applied/health_wait 失败 → rollback_pending → rolled_back
 ```
 
-成功路径大致为 `applying → health_wait → health_passed → committed`；失败进入
-`rollback_pending → rolled_back`。失败时旧版本保留在事务目录中，更新器不会强杀业务进程；
+成功路径为 `prepared → materializing → ready → applying → applied → health_wait → health_passed → committed`；
+失败进入 `rollback_pending → rolled_back`。失败时旧版本保留在事务目录中，更新器不会强杀业务进程；
 需要登录、服务启动或 `relayup_boot --recover-pending` 等后续触发来继续恢复（自恢复流程本手册未验证）。
 
 ## 2.6 安全边界
