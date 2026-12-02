@@ -76,8 +76,8 @@ apply_bump() {
     CMakeLists.txt)
       perl -pi -e "s/^(\s*VERSION\s+)\Q$CURRENT\E(\s*\$)/\${1}$NEW_VERSION\${2}/" "$file" ;;
     README.md)
-      perl -pi -e "s/v\Q$CURRENT\E/v$NEW_VERSION/g;
-        s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
+      # 只替换版本声明位置；示例命令与历史锚点（如「vX.Y.Z 真实发布」）不随 bump 改写。
+      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g;
         s/(relayup-)\Q$CURRENT\E(\.crate)/\${1}$NEW_VERSION\${2}/g;
         s/(本次 )\Q$CURRENT\E( 采用)/\${1}$NEW_VERSION\${2}/g" "$file" ;;
     docs/v2-protocol.md)

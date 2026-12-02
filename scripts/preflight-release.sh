@@ -109,7 +109,7 @@ if [ -n "$VERSION" ]; then
     fi
     for v in $refs; do
       if [ "$v" != "$VERSION" ]; then
-        fail "$file 的${label}包含 $v，与 CMakeLists.txt 的 $VERSION 不一致"
+        fail "$file 的${label}包含 ${v}，与 CMakeLists.txt 的 ${VERSION} 不一致"
         bad=1
       fi
     done
@@ -119,7 +119,7 @@ if [ -n "$VERSION" ]; then
   }
 
   check_version_refs README.md \
-    'v[0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
+    '当前版本 [0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
     '版本声明'
   # ci.yml 只要求出现的版本引用与 VERSION 一致，允许没有版本引用。
   check_version_refs .github/workflows/ci.yml \
