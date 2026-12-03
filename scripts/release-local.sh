@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本地发布编排（唯一发布入口）：
 #   预检 → Windows/Linux 远程并行构建 + 本机 macOS 签名公证打包
-#   → 回拉产物到 dist/<tag>/ → 校验和 → 发行说明
+#   → 回拉产物到 dist/<tag>/ → 三平台 SDK 打包（package-sdk）→ 校验和 → 发行说明
 #   → GitHub draft 上传校验后 publish → Gitee 删同名后上传 → 发布后校验
 #
 # 硬门禁：macOS 必须签名 + 公证 + 装订，复用 scripts/package-macos.sh，无降级路径。
@@ -17,7 +17,7 @@ usage() {
   --notes FILE       指定发行说明文件（默认 docs/release-notes/<tag>.md，缺失时由 git log 生成）
   --dist DIR         产物目录（默认 dist/<tag>）
   --dry-run          只打印将执行的远程命令与发布请求，不构建、不写产物、不调用 API
-  --build-only       只做预检、三平台构建、校验和与发行说明，不发布（用于先构建后打 tag）
+  --build-only       只做预检、三平台构建、SDK 打包、校验和与发行说明，不发布（用于先构建后打 tag）
   --resume           断点续跑：跳过已完成的阶段，按名称覆盖已上传资产
   --skip-build       跳过构建与回拉，直接使用 --dist 中已有产物
   --win-host HOST    Windows 构建机（默认 $RELAYUP_WIN_HOST 或 pc@192.168.2.200）
@@ -118,9 +118,17 @@ MAC_DMG="relayup-${TAG}-macos-${MAC_ARCH}.dmg"
 WIN_ZIP="relayup-${TAG}-windows-x64.zip"
 LINUX_TAR="relayup-${TAG}-linux-${LINUX_ARCH}.tar.gz"
 SOURCE_TAR="relayup-${TAG}-source.tar.gz"
+MAC_SDK="relayup-${TAG}-sdk-macos-${MAC_ARCH}.tar.gz"
+LINUX_SDK="relayup-${TAG}-sdk-linux-${LINUX_ARCH}.tar.gz"
+WIN_SDK="relayup-${TAG}-sdk-windows-x64.zip"
+SDK_SUM_MAC="SHA256SUMS-sdk-macos.txt"
+SDK_SUM_LINUX="SHA256SUMS-sdk-linux.txt"
+SDK_SUM_WIN="SHA256SUMS-sdk-windows.txt"
 ASSETS=("$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
+        "$MAC_SDK" "$LINUX_SDK" "$WIN_SDK" \
         "SHA256SUMS-macos.txt" "SHA256SUMS-windows.txt" "SHA256SUMS-linux.txt" \
-        "SHA256SUMS-source.txt" "SHA256SUMS-all.txt")
+        "SHA256SUMS-source.txt" "$SDK_SUM_MAC" "$SDK_SUM_LINUX" "$SDK_SUM_WIN" \
+        "SHA256SUMS-all.txt")
 
 REF="$TAG"
 if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
@@ -181,8 +189,10 @@ if [ -f "$STATE/build.done" ]; then
     log "已有构建状态对应 commit ${RECORDED_COMMIT:-<未知>}，与本次 ${SHORT_COMMIT} 不一致；重新构建"
     REBUILD=1
     if [ "$DRY_RUN" = 0 ]; then
-      rm -f "$STATE/build.done" "$STATE/checksums.done" "$STATE/source.done" \
-        "$DIST/$SOURCE_TAR" "$DIST/SHA256SUMS-source.txt" "$DIST/SHA256SUMS-all.txt"
+      rm -f "$STATE/build.done" "$STATE/checksums.done" "$STATE/source.done" "$STATE/sdk.done" \
+        "$DIST/$SOURCE_TAR" "$DIST/SHA256SUMS-source.txt" "$DIST/SHA256SUMS-all.txt" \
+        "$DIST/$MAC_SDK" "$DIST/$LINUX_SDK" "$DIST/$WIN_SDK" \
+        "$DIST/$SDK_SUM_MAC" "$DIST/$SDK_SUM_LINUX" "$DIST/$SDK_SUM_WIN"
     fi
   fi
 fi
@@ -333,6 +343,93 @@ stage_build() {
   record_build_commit
 }
 
+# ---------- SDK 打包 ----------
+# 三平台 SDK 统一调用 scripts/package-sdk.sh / package-sdk.ps1（与 CI 同一入口），
+# 本地发布路径不再遗漏 SDK。macOS 复用 package-macos.sh 的 build-release；
+# Linux/Windows 复用在构建机上完成的 build-release，仅执行 install + 归档。
+stage_sdk() {
+  local mac_ready=0 win_ready=0 linux_ready=0
+  if [ "$REBUILD" = 0 ]; then
+    if [ -f "$DIST/$MAC_SDK" ] && [ -f "$DIST/$SDK_SUM_MAC" ]; then mac_ready=1; fi
+    if [ -f "$DIST/$WIN_SDK" ] && [ -f "$DIST/$SDK_SUM_WIN" ]; then win_ready=1; fi
+    if [ -f "$DIST/$LINUX_SDK" ] && [ -f "$DIST/$SDK_SUM_LINUX" ]; then linux_ready=1; fi
+  fi
+
+  if [ "$REBUILD" = 0 ] && stage_done sdk && [ "$mac_ready" = 1 ] && [ "$win_ready" = 1 ] && [ "$linux_ready" = 1 ]; then
+    log "三平台 SDK 已存在，跳过"
+    return
+  fi
+  if [ "$SKIP_BUILD" = 1 ]; then
+    if [ "$DRY_RUN" = 1 ]; then mark_done sdk; return; fi
+    [ "$mac_ready" = 1 ] && [ "$win_ready" = 1 ] && [ "$linux_ready" = 1 ] \
+      || die "--skip-build 但 SDK 产物不完整"
+    mark_done sdk
+    return
+  fi
+
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] scripts/package-sdk.sh --no-build --build-dir build-release --output $DIST --version $TAG --platform macos --arch $MAC_ARCH --commit $COMMIT"
+    echo "[dry-run] ssh $LINUX_HOST: bash scripts/package-sdk.sh --no-build --build-dir build-release --output out --version $TAG --platform linux --arch $LINUX_ARCH --commit $COMMIT"
+    echo "[dry-run] ssh $WIN_HOST: powershell -File scripts\\package-sdk.ps1 -NoBuild -BuildDir build-release -Output out -Version $TAG -Arch x64 -Commit $COMMIT"
+    echo "[dry-run] 回拉 SDK 三个包与 SHA256SUMS-sdk-*.txt"
+    mark_done sdk
+    return
+  fi
+
+  log "打包 SDK：macOS（本机）/ Linux / Windows（远程，统一调用 package-sdk）"
+  if [ "$mac_ready" = 0 ]; then
+    local mac_sdk_args=(--build-dir build-release --output "$DIST" --version "$TAG" \
+      --platform macos --arch "$MAC_ARCH" --commit "$COMMIT")
+    if [ -d "build-release" ]; then mac_sdk_args=(--no-build "${mac_sdk_args[@]}"); fi
+    scripts/package-sdk.sh "${mac_sdk_args[@]}" >"$LOGS/sdk-macos.log" 2>&1 || {
+      tail -30 "$LOGS/sdk-macos.log" >&2 || true
+      die "macOS SDK 打包失败"
+    }
+  else
+    log "macOS SDK 已存在，跳过"
+  fi
+
+  local win_pid="" linux_pid="" win_rc=0 linux_rc=0
+  if [ "$win_ready" = 0 ]; then
+    ssh "${SSH_OPTS[@]}" "$WIN_HOST" \
+      "cd /d D:\\build\\relayup-$TAG && powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\package-sdk.ps1 -NoBuild -BuildDir build-release -Output out -Version $TAG -Arch x64 -Commit $COMMIT" \
+      >"$LOGS/sdk-windows.log" 2>&1 &
+    win_pid=$!
+  else
+    log "Windows SDK 已存在，跳过"
+  fi
+  if [ "$linux_ready" = 0 ]; then
+    ssh "${SSH_OPTS[@]}" "$LINUX_HOST" \
+      "cd ~/build/relayup-$TAG && bash scripts/package-sdk.sh --no-build --build-dir build-release --output out --version $TAG --platform linux --arch $LINUX_ARCH --commit $COMMIT" \
+      >"$LOGS/sdk-linux.log" 2>&1 &
+    linux_pid=$!
+  else
+    log "Linux SDK 已存在，跳过"
+  fi
+  if [ -n "$win_pid" ] && ! wait "$win_pid"; then win_rc=$?; fi
+  if [ -n "$linux_pid" ] && ! wait "$linux_pid"; then linux_rc=$?; fi
+  if [ "$win_rc" != 0 ] || [ "$linux_rc" != 0 ]; then
+    echo "--- sdk-windows.log ---" >&2; tail -30 "$LOGS/sdk-windows.log" >&2 || true
+    echo "--- sdk-linux.log ---" >&2; tail -30 "$LOGS/sdk-linux.log" >&2 || true
+    die "SDK 打包失败（windows=$win_rc linux=$linux_rc）"
+  fi
+
+  if [ "$win_ready" = 0 ]; then
+    scp -q "${SCP_OPTS[@]}" \
+      "$WIN_HOST:D:/build/relayup-$TAG/out/$WIN_SDK" \
+      "$WIN_HOST:D:/build/relayup-$TAG/out/$SDK_SUM_WIN" "$DIST"
+  fi
+  if [ "$linux_ready" = 0 ]; then
+    scp -q "${SCP_OPTS[@]}" \
+      "$LINUX_HOST:build/relayup-$TAG/out/$LINUX_SDK" \
+      "$LINUX_HOST:build/relayup-$TAG/out/$SDK_SUM_LINUX" "$DIST"
+  fi
+
+  need_assets "$MAC_SDK" "$LINUX_SDK" "$WIN_SDK" \
+    "$SDK_SUM_MAC" "$SDK_SUM_LINUX" "$SDK_SUM_WIN" || die "SDK 回拉后产物不完整"
+  mark_done sdk
+}
+
 stage_checksums() {
   if [ "$REBUILD" = 0 ] && stage_done checksums && [ -f "$DIST/SHA256SUMS-all.txt" ]; then
     log "汇总校验和已存在，跳过"
@@ -340,14 +437,15 @@ stage_checksums() {
   fi
   log "生成汇总校验和"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] sha256 $MAC_TAR $MAC_DMG $WIN_ZIP $LINUX_TAR $SOURCE_TAR > SHA256SUMS-all.txt"
+    echo "[dry-run] sha256 $MAC_TAR $MAC_DMG $WIN_ZIP $LINUX_TAR $SOURCE_TAR $MAC_SDK $LINUX_SDK $WIN_SDK > SHA256SUMS-all.txt"
     mark_done checksums
     return
   fi
   (
     cd "$DIST"
     tmp_sum="$(mktemp "${TMPDIR:-/tmp}/relayup-sums.XXXXXX")"
-    for sums in SHA256SUMS-macos.txt SHA256SUMS-windows.txt SHA256SUMS-linux.txt SHA256SUMS-source.txt; do
+    for sums in SHA256SUMS-macos.txt SHA256SUMS-windows.txt SHA256SUMS-linux.txt SHA256SUMS-source.txt \
+                "$SDK_SUM_MAC" "$SDK_SUM_LINUX" "$SDK_SUM_WIN"; do
       tr -d '\r' < "$sums" > "$tmp_sum"
       if ! shasum -a 256 -c "$tmp_sum"; then
         rm -f "$tmp_sum"
@@ -355,11 +453,14 @@ stage_checksums() {
       fi
     done
     rm -f "$tmp_sum"
-    shasum -a 256 "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" > SHA256SUMS-all.txt
+    shasum -a 256 "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
+      "$MAC_SDK" "$LINUX_SDK" "$WIN_SDK" > SHA256SUMS-all.txt
   ) || die "平台校验和校验失败；产物可能损坏或被替换"
   need_assets "$MAC_TAR" "$MAC_DMG" "$WIN_ZIP" "$LINUX_TAR" "$SOURCE_TAR" \
+    "$MAC_SDK" "$LINUX_SDK" "$WIN_SDK" \
     "SHA256SUMS-macos.txt" "SHA256SUMS-windows.txt" "SHA256SUMS-linux.txt" \
-    "SHA256SUMS-source.txt" "SHA256SUMS-all.txt" || die "校验和生成后资产不完整"
+    "SHA256SUMS-source.txt" "$SDK_SUM_MAC" "$SDK_SUM_LINUX" "$SDK_SUM_WIN" \
+    "SHA256SUMS-all.txt" || die "校验和生成后资产不完整"
   mark_done checksums
 }
 
@@ -648,6 +749,7 @@ stage_verify() {
 
 stage_source
 stage_build
+stage_sdk
 stage_checksums
 stage_notes
 

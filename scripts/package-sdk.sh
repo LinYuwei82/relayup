@@ -13,6 +13,7 @@ usage() {
   --version NAME    产物文件名版本（默认 v<CMake project VERSION>）
   --platform NAME   平台名（默认按 uname 推断：macos/linux）
   --arch NAME       架构名（默认 uname -m）
+  --commit SHA      写入 SOURCE.txt 的源码提交（默认取 git HEAD）
   --no-build        复用已有构建，不重新编译
   --keep-stage      保留临时暂存目录
   -h, --help        显示帮助
@@ -29,6 +30,7 @@ PLATFORM=""
 ARCH=""
 NO_BUILD=0
 KEEP_STAGE=0
+COMMIT_ARG="${RELAYUP_BUILD_COMMIT:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-dir) BUILD_DIR="${2:?--build-dir 缺少参数}"; shift ;;
@@ -36,6 +38,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION_ARG="${2:?--version 缺少参数}"; shift ;;
     --platform) PLATFORM="${2:?--platform 缺少参数}"; shift ;;
     --arch) ARCH="${2:?--arch 缺少参数}"; shift ;;
+    --commit) COMMIT_ARG="${2:?--commit 缺少参数}"; shift ;;
     --no-build) NO_BUILD=1 ;;
     --keep-stage) KEEP_STAGE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -44,10 +47,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
-  echo "请在 git 仓库内运行" >&2
-  exit 2
-}
+# 发布流程会把源码用 git archive 解包到构建机（没有 .git）。此时回退到脚本
+# 所在仓库根，并依赖 --commit 记录源码提交，避免打包步骤只能在 git 工作区运行。
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$ROOT" ]; then
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 cd "$ROOT"
 
 VERSION="$(awk '/^project\(relayup([[:space:]]|$)/{f=1} f && /^[[:space:]]*VERSION[[:space:]]/{print $2; exit}' CMakeLists.txt)"
@@ -98,7 +103,7 @@ for required in \
   [ -e "$STAGE/$required" ] || { echo "SDK 缺少 $required" >&2; exit 1; }
 done
 
-COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+COMMIT="${COMMIT_ARG:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 cat > "$STAGE/SOURCE.txt" <<EOF
 relayup $RELEASE_VERSION SDK
 Commit: $COMMIT

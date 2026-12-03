@@ -6,13 +6,18 @@ param(
   [string]$Output = "dist",
   [string]$Version = "",
   [string]$Arch = "x64",
+  [string]$Commit = "",
   [switch]$NoBuild,
   [switch]$KeepStage
 )
 
 $ErrorActionPreference = "Stop"
-$root = (git rev-parse --show-toplevel).Trim()
-if (-not $root) { throw "请在 git 仓库内运行" }
+# 发布流程用 git archive 解包源码到构建机（没有 .git）。此时回退到脚本所在
+# 仓库根，并用 -Commit 记录源码提交，避免打包步骤只能在 git 工作区运行。
+$root = $null
+try { $root = (git rev-parse --show-toplevel 2>$null) } catch { $root = $null }
+if (-not $root) { $root = Split-Path -Parent $PSScriptRoot }
+$root = $root.Trim()
 Set-Location $root
 
 if (-not $Version) {
@@ -53,11 +58,14 @@ try {
     if (-not (Test-Path (Join-Path $stage $item))) { throw "SDK 缺少 $item" }
   }
 
-  $commit = (git rev-parse HEAD 2>$null)
-  if (-not $commit) { $commit = $env:GITHUB_SHA }
+  if (-not $Commit) {
+    $Commit = (git rev-parse HEAD 2>$null)
+    if (-not $Commit) { $Commit = $env:GITHUB_SHA }
+    if (-not $Commit) { $Commit = "unknown" }
+  }
   @"
 relayup $Version SDK
-Commit: $commit
+Commit: $Commit
 License: AGPL-3.0-only
 Primary C ABI: include/relayup/ffi.h
 Complete corresponding source: relayup-$Version-source.tar.gz
@@ -65,7 +73,8 @@ The source archive is published in the same release batch as this SDK.
 "@ | Set-Content -Encoding utf8 (Join-Path $stage "SOURCE.txt")
 
   $archive = Join-Path $outDir "$stageName.zip"
-  Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
+  # 与 tar SDK 及其它 Windows 产物一致：zip 内保留顶层目录，避免解包时散落到当前目录。
+  Compress-Archive -Path $stage -DestinationPath $archive -Force
   $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
   # Set-Content 在 Windows 写 CRLF，Linux/macOS 的 sha256sum -c 会把 \r 当作
   # 文件名的一部分而失败；显式用 LF 写入。
