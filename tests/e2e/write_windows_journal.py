@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""为 Windows 提权安装器 E2E 生成 v2 journal（清单签名 + 交接文件）。
+"""为 Windows 提权安装器 E2E 生成 v3 journal（统一信封清单 + 交接文件）。
 
 用法: write_windows_journal.py <root> <product> <signer> <public_key_spec>
 root 下需存在 payload/、feed/ 与 signing-key.secret。
 """
+import base64
 import hashlib
 import json
 import os
@@ -38,8 +39,9 @@ def main() -> int:
         },
         separators=(",", ":"),
     )
-    manifest_path = os.path.join(feed, "manifest.json")
-    with open(manifest_path, "wb") as handle:
+    # v3：清单以统一信封发布。签名覆盖 payload 原始字节，信封内 base64 需规范。
+    payload_path = os.path.join(feed, "manifest.payload.json")
+    with open(payload_path, "wb") as handle:
         handle.write(manifest.encode("utf-8"))
     signature_path = os.path.join(feed, "manifest.sig")
     subprocess.run(
@@ -49,7 +51,7 @@ def main() -> int:
             "--key",
             os.path.join(root, "signing-key.secret"),
             "--input",
-            manifest_path,
+            payload_path,
             "--output",
             signature_path,
         ],
@@ -58,12 +60,22 @@ def main() -> int:
     )
     with open(signature_path, encoding="utf-8") as handle:
         signature = handle.read().strip()
+    envelope = {
+        "relayup": 1,
+        "payload_b64": base64.b64encode(manifest.encode("utf-8")).decode("ascii"),
+        "signature_b64": signature,
+        "key_id": "ci",
+    }
+    manifest_path = os.path.join(feed, "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as handle:
+        json.dump(envelope, handle)
+    os.remove(signature_path)
     identity = b"relayup-update-v2\0"
     for value in (product, manifest, signature):
         encoded = value.encode("utf-8")
         identity += struct.pack(">Q", len(encoded)) + encoded
     journal = {
-        "schema": 2,
+        "schema": 3,
         "product": product,
         "update_id": hashlib.sha256(identity).hexdigest(),
         "from_version": "1.0.0",
@@ -74,7 +86,7 @@ def main() -> int:
         "artifact_size": 0,
         "install_mode": "tree",
         "payload_file": "",
-        "manifest_raw": manifest,
+        "manifest_payload_b64": envelope["payload_b64"],
         "manifest_signature": signature,
         "manifest_key_id": "ci",
         "state": "prepared",

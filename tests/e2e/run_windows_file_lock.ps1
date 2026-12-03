@@ -145,18 +145,16 @@ function New-SignedFeed([string]$CaseDir, [string]$Mode) {
     $size = 0
     $url = 'payload'
   }
-  $manifest = '{"version":"2.0.0","build":2,"signature_url":"manifest.sig","artifact":{"url":"' +
+  # v3：先写未签名 payload，再 seal 成统一信封 manifest.json（无 detached manifest.sig）。
+  $payloadManifest = '{"version":"2.0.0","build":2,"artifact":{"url":"' +
     $url + '","size":' + $size + ',"sha256":"' + $digest + '"}}'
+  $payloadPath = Join-Path $feed 'manifest.payload.json'
   $manifestPath = Join-Path $feed 'manifest.json'
   $utf8 = New-Object Text.UTF8Encoding($false)
-  [IO.File]::WriteAllText($manifestPath, $manifest, $utf8)
-  if ((Invoke-Tool $signer @('sign', '--key', (Join-Path $Root 'signing-key.secret'),
-        '--input', $manifestPath, '--output', (Join-Path $feed 'manifest.sig')) (Join-Path $evidence 'sign.log')) -ne 0) {
-    throw 'sign failed'
-  }
-  if ((Invoke-Tool $signer @('verify', '--public-key', $script:publicKey,
-        '--input', $manifestPath, '--signature', (Join-Path $feed 'manifest.sig')) (Join-Path $evidence 'verify.log')) -ne 0) {
-    throw 'verify failed'
+  [IO.File]::WriteAllText($payloadPath, $payloadManifest, $utf8)
+  if ((Invoke-Tool $signer @('seal', '--key', (Join-Path $Root 'signing-key.secret'),
+        '--input', $payloadPath, '--output', $manifestPath) (Join-Path $evidence 'seal.log')) -ne 0) {
+    throw 'seal failed'
   }
   return [pscustomobject]@{ Digest = $digest; Size = $size; Url = $url }
 }

@@ -10,10 +10,12 @@
 
 namespace relayup {
 
-inline constexpr int kJournalSchemaVersion = 2;
+inline constexpr int kJournalSchemaVersion = 3;
 
-// v2 交接只描述已签名的更新和恢复状态。安装路径、启动参数和权限全部来自
+// v3 交接只描述已签名的更新和恢复状态。安装路径、启动参数和权限全部来自
 // 调用方的 ApplyPolicy / HelperConfig，journal 不再是本地执行授权。
+// schema 3 相对 2 的唯一变化：清单原始字节以 manifest_payload_b64（规范 base64）
+// 落盘，杜绝把任意 JSON 字节直接塞进字符串字段带来的转义歧义。
 struct Journal {
     int schema = kJournalSchemaVersion;
     std::string product;

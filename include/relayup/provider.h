@@ -28,6 +28,8 @@ bool is_sha256_hex(std::string_view value);
 // 这两个上限同时用于 HTTP 响应体和本地文件。
 inline constexpr std::uint64_t kMaxManifestBytes = 8ull * 1024 * 1024;
 inline constexpr std::uint64_t kMaxSignatureBytes = 64ull * 1024;
+// v3 统一信封是 JSON + base64（约 4/3 膨胀），文本尺寸上限单独放宽。
+inline constexpr std::uint64_t kMaxEnvelopeBytes = 16ull * 1024 * 1024;
 
 struct DeltaFile {
     std::string path; // 相对 install_root 的目标路径
@@ -90,21 +92,22 @@ struct UpdateInfo {
     int rollout = 100;
     Artifact artifact;
     std::optional<UpdaterInfo> updater;
-    std::string signature; // 覆盖清单原始字节
+    std::string signature; // 信封携带的 base64 签名，覆盖清单原始字节
     // 签名密钥 id（可选）：声明后验签只接受同 id 的可信公钥。
     std::string key_id;
 };
 
 struct ManifestBundle {
-    std::string raw;
-    UpdateInfo info;
-    // 清单里的 signature_url：签名放在独立文件，签名覆盖 manifest 原始字节。
-    // 为空表示沿用清单内嵌的 signature 字段。
-    std::string signature_url;
+    std::string raw;  // 签名覆盖的清单原始字节（信封 payload 解码结果）
+    UpdateInfo info;  // info.signature / info.key_id 由信封解析填入
 };
 
-// 解析签过名的清单原始字节；FileSystemProvider 与 HttpProvider 共用。
+// 解析 payload 内的清单 JSON。payload 不得携带 signature / signature_url 字段：
+// 签名只存在于信封层，二者是不同的字节域。
 Result<ManifestBundle> parse_manifest(std::string_view raw);
+
+// 解析 v3 统一信封：校验规范 base64，解码 payload，再解析清单并绑定签名。
+Result<ManifestBundle> parse_manifest_envelope(std::string_view envelope_text);
 
 using ProgressCallback = std::function<void(std::uint64_t done, std::uint64_t total)>;
 

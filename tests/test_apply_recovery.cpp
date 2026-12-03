@@ -725,17 +725,18 @@ void test_manager_single_file_stage()
     const std::string content = "single-binary-payload";
     write_text(feed / "app.bin", content);
     write_text(install / "app", "old");
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"app.bin","size":)" + std::to_string(content.size()) +
         R"(,"sha256":")" + relayup::sha256_hex(content) + R"(","signature":"test-signature"}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, feed_key));
     relayup::UpdateOptions options;
     options.product = "test"; options.work_root = root / "work";
     options.install_root = install; options.updater_exe = noop_executable();
     options.relaunch_exe = "app";
     relayup::UpdateManager manager(options, std::make_unique<relayup::FileSystemProvider>(feed),
-                                   std::make_shared<TestSignatureVerifier>());
+                                   make_feed_verifier(feed_key));
     auto checked = manager.check("1.0.0", 1);
     CHECK(checked.ok());
     if (!checked.ok()) { remove_tree(root); return; }
@@ -747,6 +748,8 @@ void test_manager_single_file_stage()
         CHECK(staged.value().journal.payload_file == "app.bin");
         CHECK(staged.value().journal.update_id.size() == 64);
         CHECK(!staged.value().journal.manifest_signature.empty());
+        // journal 落盘的是信封解出的 payload，而不是信封本身。
+        CHECK(staged.value().journal.manifest_raw == manifest_payload);
     }
     remove_tree(root);
 }

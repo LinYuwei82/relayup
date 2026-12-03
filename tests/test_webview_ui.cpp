@@ -140,12 +140,13 @@ void test_installer_flow()
         return;
     }
 
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature",)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,)"
         R"("release_notes":"修复崩溃","channel":"stable",)"
         R"("artifact":{"url":"payload","size":0,"sha256":")" +
         tree_hash.value() + R"(","signature":"test-signature"}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, feed_key));
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -154,7 +155,7 @@ void test_installer_flow()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     auto make_manager = [&](const std::filesystem::path &source) {
         return std::make_unique<relayup::UpdateManager>(
             options, std::make_unique<relayup::FileSystemProvider>(source), verifier);
@@ -218,7 +219,8 @@ void test_installer_flow()
         CHECK(ui.snapshot().page == relayup::InstallerPage::Failed);
         CHECK(!ui.snapshot().error_code.empty());
 
-        write_text(empty_feed / "manifest.json", manifest);
+        write_text(empty_feed / "manifest.json",
+                   make_sealed_manifest(manifest_payload, feed_key));
         flow.dispatch(action(relayup::InstallerAction::Retry));
         CHECK(ui.snapshot().page == relayup::InstallerPage::Available);
         CHECK(ui.snapshot().version == "1.1.0");

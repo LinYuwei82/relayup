@@ -4,6 +4,7 @@
 #include "relayup/auto_check.h"
 #include "relayup/base64.h"
 #include "relayup/binary_delta.h"
+#include "relayup/envelope.h"
 #include "relayup/ffi.h"
 #include "relayup/helper_protocol.h"
 #include "relayup/health.h"
@@ -565,6 +566,77 @@ struct TestJournalBinding {
     relayup::Journal journal;
 };
 
+// 把未签名的清单 payload 封进 v3 统一信封，返回信封文本。
+// 只有显式传入 key_id 时才声明；缺省不声明 = 验签接受任一可信公钥。
+inline std::string make_sealed_manifest(const std::string &payload,
+                                        const relayup::Ed25519KeyPair &key,
+                                        std::string key_id = {})
+{
+    auto signature = relayup::ed25519_sign(key, payload);
+    CHECK(signature.ok());
+    if (!signature.ok())
+        return {};
+    auto envelope = relayup::serialize_envelope(payload, signature.value(), key_id);
+    CHECK(envelope.ok());
+    return envelope.ok() ? envelope.take() : std::string{};
+}
+
+// v3 feed 夹具：一把签名密钥，以及与之配对（携带同一 key_id）的验签器。
+// 信封声明 key_id 后，UpdateManager 只接受同 id 的可信公钥，所以测试里
+// 生成 feed 与构造 verifier 必须共用同一把密钥。
+inline relayup::Ed25519KeyPair make_feed_key()
+{
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (key.ok())
+        return key.take();
+    return {};
+}
+
+// 可信公钥规格 "key_id=base64"：供显式传入 key_id 的 seal 用例（如密钥轮换）
+// 构造 ApplyPolicy / UpdateOptions / HelperConfig 的 manifest_public_key(s)。
+inline std::string make_feed_key_spec(const relayup::Ed25519KeyPair &key)
+{
+    return relayup::ed25519_key_id(key.public_key) + "=" + key.public_key_base64();
+}
+
+// 清单域严格走真实 Ed25519 验签（信封签名不可能是占位串）；产物签名在纯流程
+// 用例里仍允许 "test-signature" 占位，其他情况回落到真实验签。
+// 缺省不给验签器配 key_id：信封也不声明，于是 journal.manifest_key_id 为空，
+// 后续 apply/bootstrap 继续用裸 base64 公钥即可；需要密钥 pinning 的用例显式
+// 传 with_key_id=true 并配套 make_feed_key_spec。
+class FeedVerifier final : public relayup::SignatureVerifier {
+public:
+    explicit FeedVerifier(const relayup::Ed25519KeyPair &key, bool with_key_id = false)
+        : inner_(key.public_key, with_key_id ? relayup::ed25519_key_id(key.public_key)
+                                             : std::string{})
+    {
+    }
+
+    relayup::Result<void> verify(std::string_view message,
+                                 std::string_view signature) const override
+    {
+        if (signature == "test-signature")
+            return {};
+        return inner_.verify(message, signature);
+    }
+
+    relayup::Result<std::string> verify_with_key_id(std::string_view declared_key_id,
+                                                    std::string_view message,
+                                                    std::string_view signature) const override
+    {
+        return inner_.verify_with_key_id(declared_key_id, message, signature);
+    }
+
+private:
+    relayup::Ed25519Verifier inner_;
+};
+
+inline std::shared_ptr<FeedVerifier> make_feed_verifier(const relayup::Ed25519KeyPair &key)
+{
+    return std::make_shared<FeedVerifier>(key);
+}
+
 inline TestJournalBinding make_test_journal(std::string product, const std::string &artifact_hash,
                                             std::int64_t build = 2)
 {
@@ -580,7 +652,7 @@ inline TestJournalBinding make_test_journal(std::string product, const std::stri
     journal.to_build = build;
     journal.artifact_sha256 = artifact_hash;
     journal.manifest_raw = std::string(R"({"version":"2.0.0","build":)") +
-                           std::to_string(build) + R"(,"signature":"bound","artifact":{)" +
+                           std::to_string(build) + R"(,"artifact":{)" +
                            R"("url":"payload","size":0,"sha256":")" + artifact_hash + R"("}})";
     auto signature = relayup::ed25519_sign(binding.key, journal.manifest_raw);
     CHECK(signature.ok());
@@ -688,7 +760,7 @@ void test_manager_state_machine();
 void test_missing_manifest();
 void test_ed25519();
 void test_ed25519_signing();
-void test_manifest_detached_signature();
+void test_manifest_envelope_signature();
 void test_downgrade_protection();
 void test_revocation_semantics();
 void test_release_notes();

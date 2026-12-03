@@ -1,5 +1,6 @@
 #include "relayup/self_update.h"
 
+#include "relayup/envelope.h"
 #include "relayup/mini_json.h"
 #include "relayup/path_utf8.h"
 #include "relayup/process.h"
@@ -24,13 +25,6 @@ std::string read_all(const std::filesystem::path &path)
     return buffer.str();
 }
 
-std::string trim_trailing(std::string text)
-{
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' ||
-                             text.back() == ' ' || text.back() == '\t'))
-        text.pop_back();
-    return text;
-}
 
 std::filesystem::path executable_name(const std::string &version)
 {
@@ -57,49 +51,35 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
     if (!verifier_)
         return make_error(ErrorCode::Internal, "verifier 未初始化", "self-update-check");
 
-    std::ifstream input(manifest_path, std::ios::binary);
-    if (!input)
+    std::error_code size_ec;
+    const auto manifest_size = std::filesystem::file_size(manifest_path, size_ec);
+    if (size_ec)
         return make_error(ErrorCode::NotFound,
                           "找不到更新器清单：" + path_to_utf8(manifest_path),
                           "self-update-check");
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    const std::string raw = buffer.str();
+    if (manifest_size > kMaxEnvelopeBytes)
+        return make_error(ErrorCode::InvalidManifest, "更新器清单信封超过大小上限",
+                          "self-update-check");
+    const std::string text = read_all(manifest_path);
 
-    auto parsed = json::parse(raw);
+    // v3：更新器清单是统一信封；验签域是解码后的 payload 原始字节。
+    auto envelope = parse_envelope(text);
+    if (!envelope)
+        return envelope.error();
+    auto parsed = json::parse(envelope.value().payload);
     if (!parsed)
         return parsed.error();
     const json::Value &root = parsed.value();
+    if (!root.is_object())
+        return make_error(ErrorCode::InvalidManifest, "更新器清单根节点必须是对象",
+                          "self-update-check");
 
     UpdaterRelease release;
     release.version = root.find("version") ? root.find("version")->as_string() : "";
     release.build = root.find("build") ? static_cast<std::int64_t>(root.find("build")->as_u64(0)) : 0;
-    release.manifest_signature =
-        root.find("signature") ? root.find("signature")->as_string() : "";
-    release.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";
+    release.manifest_signature = envelope.value().signature_b64;
+    release.key_id = envelope.value().key_id;
     release.source_dir = manifest_path.parent_path();
-
-    // detached 签名：签名文件覆盖更新器清单的原始字节。
-    const std::string signature_url =
-        root.find("signature_url") ? root.find("signature_url")->as_string() : "";
-    if (!signature_url.empty()) {
-        if (!is_safe_artifact_url(signature_url))
-            return make_error(ErrorCode::InvalidManifest,
-                              "更新器清单 signature_url 不是安全的相对路径",
-                              "self-update-check");
-        const std::filesystem::path signature_path = release.source_dir / signature_url;
-        std::ifstream signature_input(signature_path, std::ios::binary);
-        if (!signature_input)
-            return make_error(ErrorCode::NotFound,
-                              "找不到更新器清单签名：" + path_to_utf8(signature_path),
-                              "self-update-check");
-        std::ostringstream signature_buffer;
-        signature_buffer << signature_input.rdbuf();
-        release.manifest_signature = trim_trailing(signature_buffer.str());
-        if (release.manifest_signature.empty())
-            return make_error(ErrorCode::InvalidManifest, "更新器清单签名为空",
-                              "self-update-check");
-    }
 
     if (release.version.empty() || release.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "更新器清单缺少 version/build",
@@ -124,7 +104,8 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
         return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不是安全的相对路径",
                           "self-update-check");
 
-    auto verified = verifier_->verify_with_key_id(release.key_id, raw, release.manifest_signature);
+    auto verified = verifier_->verify_with_key_id(release.key_id, envelope.value().payload,
+                                                  release.manifest_signature);
     if (!verified)
         return verified.error();
 

@@ -159,20 +159,17 @@ function New-SignedFeed([string]$CaseDir) {
   $payload = Join-Path $CaseDir 'feed\payload'
   $feed = Join-Path $CaseDir 'feed'
   $digest = Get-TreeSha256 $payload
-  $manifest = '{"version":"2.0.0","build":2,"signature_url":"manifest.sig","artifact":{"url":"payload","size":0,"sha256":"' + $digest + '"}}'
+  # v3：先写未签名 payload，再 seal 成统一信封 manifest.json（无 detached manifest.sig）。
+  $payloadManifest = '{"version":"2.0.0","build":2,"artifact":{"url":"payload","size":0,"sha256":"' + $digest + '"}}'
+  $payloadPath = Join-Path $feed 'manifest.payload.json'
   $manifestPath = Join-Path $feed 'manifest.json'
   $utf8 = New-Object Text.UTF8Encoding($false)
-  [IO.File]::WriteAllText($manifestPath, $manifest, $utf8)
-  $signCode = Invoke-Tool $signer @(
-    'sign', '--key', (Join-Path $Root 'signing-key.secret'),
-    '--input', $manifestPath, '--output', (Join-Path $feed 'manifest.sig')
-  ) (Join-Path $evidence 'sign.log')
-  if ($signCode -ne 0) { throw "sign failed ($signCode)" }
-  $verifyCode = Invoke-Tool $signer @(
-    'verify', '--public-key', $script:publicKey,
-    '--input', $manifestPath, '--signature', (Join-Path $feed 'manifest.sig')
-  ) (Join-Path $evidence 'verify.log')
-  if ($verifyCode -ne 0) { throw "verify failed ($verifyCode)" }
+  [IO.File]::WriteAllText($payloadPath, $payloadManifest, $utf8)
+  $sealCode = Invoke-Tool $signer @(
+    'seal', '--key', (Join-Path $Root 'signing-key.secret'),
+    '--input', $payloadPath, '--output', $manifestPath
+  ) (Join-Path $evidence 'seal.log')
+  if ($sealCode -ne 0) { throw "seal failed ($sealCode)" }
   return $digest
 }
 

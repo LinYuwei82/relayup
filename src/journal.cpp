@@ -1,8 +1,10 @@
 #include "relayup/journal.h"
 
 #include "fault.h"
+#include "relayup/base64.h"
 #include "relayup/mini_json.h"
 #include "relayup/path_utf8.h"
+#include "relayup/provider.h"
 #include "relayup/sha256.h"
 
 #include <array>
@@ -141,7 +143,7 @@ std::string derive_update_id(std::string_view product, std::string_view manifest
 Result<void> validate_journal_identity(const Journal &journal)
 {
     if (journal.schema != kJournalSchemaVersion)
-        return make_error(ErrorCode::Unsupported, "仅支持 journal schema 2", "journal");
+        return make_error(ErrorCode::Unsupported, "仅支持 journal schema 3", "journal");
     if (journal.product.empty() || journal.to_version.empty() || journal.to_build <= 0)
         return make_error(ErrorCode::InvalidJournal, "journal 缺少 product/version/build", "journal");
     if (!is_sha256(journal.artifact_sha256))
@@ -151,7 +153,7 @@ Result<void> validate_journal_identity(const Journal &journal)
         return make_error(ErrorCode::InvalidJournal,
                           "归档 journal 必须成对携带 SHA-256 和展开大小", "journal");
     if (journal.manifest_raw.empty() || journal.manifest_signature.empty())
-        return make_error(ErrorCode::InvalidJournal, "v2 更新必须绑定签名清单", "journal");
+        return make_error(ErrorCode::InvalidJournal, "v3 更新必须绑定签名清单", "journal");
     const std::string expected =
         derive_update_id(journal.product, journal.manifest_raw, journal.manifest_signature);
     if (journal.update_id != expected)
@@ -206,8 +208,12 @@ Result<Journal> parse_journal(std::string_view json_text)
     for (const char *name : forbidden) {
         if (root.find(name))
             return make_error(ErrorCode::InvalidJournal,
-                              "v2 journal 不得包含执行路径字段：" + std::string(name), "journal");
+                              "journal 不得包含执行路径字段：" + std::string(name), "journal");
     }
+    // schema 3 用 manifest_payload_b64 承载清单原始字节；旧的 JSON 字符串拼写直接拒绝。
+    if (root.find("manifest_raw"))
+        return make_error(ErrorCode::InvalidJournal,
+                          "v3 journal 必须使用 manifest_payload_b64，不得携带 manifest_raw", "journal");
 
     Journal journal;
     journal.product = string_member(root, "product");
@@ -219,9 +225,17 @@ Result<Journal> parse_journal(std::string_view json_text)
     journal.install_mode = string_member(root, "install_mode").empty()
                                ? "tree" : string_member(root, "install_mode");
     journal.payload_file = string_member(root, "payload_file");
-    journal.manifest_raw = string_member(root, "manifest_raw");
     journal.manifest_signature = string_member(root, "manifest_signature");
     journal.manifest_key_id = string_member(root, "manifest_key_id");
+    if (const auto *payload = root.find("manifest_payload_b64"); payload && payload->is_string()) {
+        auto decoded = base64_decode(payload->string);
+        if (!decoded)
+            return decoded.error();
+        if (decoded.value().size() > kMaxManifestBytes)
+            return make_error(ErrorCode::InvalidJournal, "清单载荷超过大小上限", "journal");
+        journal.manifest_raw.assign(reinterpret_cast<const char *>(decoded.value().data()),
+                                    decoded.value().size());
+    }
     journal.state = string_member(root, "state").empty() ? "prepared" : string_member(root, "state");
     journal.health_nonce = string_member(root, "health_nonce");
     journal.child_start_id = string_member(root, "child_start_id");
@@ -265,7 +279,10 @@ std::string serialize_journal(const Journal &journal)
                  json::Value::make_number(static_cast<double>(*journal.archive_expanded_size)));
     root.set("install_mode", json::Value::make_string(journal.install_mode));
     root.set("payload_file", json::Value::make_string(journal.payload_file));
-    root.set("manifest_raw", json::Value::make_string(journal.manifest_raw));
+    if (auto encoded = base64_encode(journal.manifest_raw); encoded)
+        root.set("manifest_payload_b64", json::Value::make_string(encoded.take()));
+    else
+        root.set("manifest_payload_b64", json::Value::make_string(""));
     root.set("manifest_signature", json::Value::make_string(journal.manifest_signature));
     root.set("manifest_key_id", json::Value::make_string(journal.manifest_key_id));
     root.set("state", json::Value::make_string(journal.state));

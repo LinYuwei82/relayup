@@ -39,12 +39,13 @@ void test_manager_state_machine()
 
     auto tree_hash = relayup::sha256_tree(payload);
     CHECK(tree_hash.ok());
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+    const auto key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
         tree_hash.value() +
         R"(","signature":"test-signature"}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, key));
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -53,7 +54,7 @@ void test_manager_state_machine()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(key);
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
                                    verifier);
@@ -132,11 +133,12 @@ void test_manager_handoff_policy()
         remove_tree(root);
         return;
     }
-    const std::string manifest =
-        std::string(R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)") +
+    const auto key = make_feed_key();
+    const std::string manifest_payload =
+        std::string(R"({"version":"1.1.0","build":2,"artifact":{)") +
         R"("url":"payload","size":0,"sha256":")" + tree_hash.value() +
         R"(","signature":"test-signature"}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, key));
 
     relayup::UpdateOptions options;
     options.product = "handoff-test";
@@ -160,7 +162,7 @@ void test_manager_handoff_policy()
 
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
-                                   std::make_shared<TestSignatureVerifier>());
+                                   make_feed_verifier(key));
     auto checked = manager.check("1.0.0", 1);
     CHECK(checked.ok());
     if (!checked.ok()) {
@@ -207,7 +209,7 @@ void test_manager_handoff_policy()
     blocked_options.install_root = root / "missing-parent" / "install";
     relayup::UpdateManager blocked(blocked_options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
-                                   std::make_shared<TestSignatureVerifier>());
+                                   make_feed_verifier(key));
     auto blocked_check = blocked.check("1.0.0", 1);
     CHECK(blocked_check.ok());
     if (!blocked_check.ok()) {
@@ -290,9 +292,9 @@ void test_ed25519_signing()
     }
 }
 
-void test_manifest_detached_signature()
+void test_manifest_envelope_signature()
 {
-    const auto root = make_temp("manifest-detached");
+    const auto root = make_temp("manifest-envelope");
     const auto feed = root / "feed";
     const auto payload = feed / "payload";
     const auto install = root / "install";
@@ -308,17 +310,18 @@ void test_manifest_detached_signature()
         return;
     }
 
+    // v3：清单 payload 不再携带 signature/signature_url，签名只存在于信封层。
     const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"payload","size":0,"sha256":")" + tree_hash.value() + R"("}})";
-    write_text(feed / "manifest.json", manifest);
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key.value());
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value() + "\n");
+    write_text(feed / "manifest.json", envelope + "\n");
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -327,8 +330,7 @@ void test_manifest_detached_signature()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier =
-        std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
+    auto verifier = make_feed_verifier(key.value());
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
                                    verifier);
@@ -336,19 +338,79 @@ void test_manifest_detached_signature()
     CHECK(checked.ok());
     CHECK(checked.ok() && checked.value().available);
 
-    // 改动清单但保留旧签名：必须验签失败。
-    write_text(feed / "manifest.json", manifest + " ");
+    // 信封解析层：签名从信封绑定到 ManifestBundle；未声明 key_id 时保持为空。
+    auto bundle = relayup::parse_manifest_envelope(envelope);
+    CHECK(bundle.ok());
+    CHECK(bundle.ok() && bundle.value().raw == manifest);
+    CHECK(bundle.ok() && bundle.value().info.signature == signature.value());
+    CHECK(bundle.ok() && bundle.value().info.key_id.empty());
+
+    // 显式声明 key_id：解析后原样带上，验签只接受同 id 的可信公钥。
+    const std::string key_id = relayup::ed25519_key_id(key.value().public_key);
+    const std::string pinned = make_sealed_manifest(manifest, key.value(), key_id);
+    auto pinned_bundle = relayup::parse_manifest_envelope(pinned);
+    CHECK(pinned_bundle.ok());
+    CHECK(pinned_bundle.ok() && pinned_bundle.value().info.key_id == key_id);
+    CHECK(pinned_bundle.ok() && pinned_bundle.value().info.signature == signature.value());
+    CHECK(relayup::Ed25519Verifier(key.value().public_key, key_id)
+              .verify_with_key_id(key_id, manifest, signature.value())
+              .ok());
+    CHECK(!relayup::Ed25519Verifier(key.value().public_key, "other-key")
+               .verify_with_key_id(key_id, manifest, signature.value())
+               .ok());
+
+    // 裸清单（旧 v2 形态）不再是合法信封：必须拒绝，绝不回退到分离签名文件。
+    write_text(feed / "manifest.json", manifest);
+    auto detached = manager.check("1.0.0", 1);
+    CHECK(!detached.ok());
+    write_text(feed / "manifest.json", envelope + "\n");
+
+    // 改动 payload 但保留旧签名：必须验签失败。
+    const std::string other =
+        R"({"version":"1.1.0","build":3,"artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" + tree_hash.value() + R"("}})";
+    auto tampered_bundle = relayup::parse_manifest(other);
+    CHECK(tampered_bundle.ok());
+    auto tampered_envelope = relayup::json::parse(envelope);
+    CHECK(tampered_envelope.ok());
+    std::string tampered_text = envelope;
+    if (tampered_envelope.ok() && tampered_bundle.ok()) {
+        auto encoded = relayup::base64_encode(other);
+        CHECK(encoded.ok());
+        if (encoded.ok()) {
+            tampered_envelope.value().set(
+                "payload_b64", relayup::json::Value::make_string(encoded.take()));
+            tampered_text = relayup::json::dump(tampered_envelope.value());
+        }
+    }
+    write_text(feed / "manifest.json", tampered_text);
     auto tampered = manager.check("1.0.0", 1);
     CHECK(!tampered.ok());
     CHECK(!tampered.ok() &&
           tampered.error().code == relayup::ErrorCode::SignatureInvalid);
 
-    // 签名文件缺失：必须拒绝，而不是回退到空签名。
-    write_text(feed / "manifest.json", manifest);
-    std::filesystem::remove(feed / "manifest.sig");
-    auto missing = manager.check("1.0.0", 1);
-    CHECK(!missing.ok());
-    CHECK(!missing.ok() && missing.error().code == relayup::ErrorCode::NotFound);
+    // 缺少 signature_b64：必须拒绝，而不是回退到空签名。
+    auto no_signature = relayup::json::parse(envelope);
+    CHECK(no_signature.ok());
+    if (no_signature.ok()) {
+        no_signature.value().set("signature_b64", relayup::json::Value::make_string(""));
+        write_text(feed / "manifest.json", relayup::json::dump(no_signature.value()));
+        auto missing = manager.check("1.0.0", 1);
+        CHECK(!missing.ok());
+    }
+
+    // 非规范 base64（填充位残留）：拒绝，杜绝同一份 payload 的多种拼写。
+    CHECK(!relayup::parse_envelope(R"({"relayup":1,"payload_b64":"QB==",)"
+                                   R"("signature_b64":")" + signature.value() + R"("})")
+               .ok());
+    // 签名不是 64 字节：拒绝。
+    CHECK(!relayup::parse_envelope(R"({"relayup":1,"payload_b64":"QQ==",)"
+                                   R"("signature_b64":"AAAA"})")
+               .ok());
+    // 信封版本必须匹配。
+    CHECK(!relayup::parse_envelope(R"({"relayup":2,"payload_b64":"QQ==",)"
+                                   R"("signature_b64":")" + signature.value() + R"("})")
+               .ok());
 
     remove_tree(root);
 }
@@ -359,12 +421,13 @@ void test_downgrade_protection()
     const auto feed = root / "feed";
     const auto work = root / "work";
 
+    const auto feed_key = make_feed_key();
     auto write_manifest = [&](int build) {
-        write_text(feed / "manifest.json",
-                   R"({"version":"1.2.0","build":)" + std::to_string(build) +
-                       R"(,"signature":"test-signature","artifact":{)"
-                       R"("url":"payload","size":0,"sha256":")" +
-                       std::string(64, 'a') + R"(","signature":"test-signature"}})");
+        const std::string payload =
+            R"({"version":"1.2.0","build":)" + std::to_string(build) +
+            R"(,"artifact":{"url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
     };
 
     relayup::UpdateOptions options;
@@ -374,7 +437,7 @@ void test_downgrade_protection()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     auto make_manager = [&] {
         return std::make_unique<relayup::UpdateManager>(
             options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
@@ -452,13 +515,13 @@ void test_revocation_semantics()
     auto tree_hash = relayup::sha256_tree(feed / "payload");
     CHECK(tree_hash.ok());
 
+    const auto feed_key = make_feed_key();
     auto write_manifest = [&](const std::string &version, int build) {
-        write_text(feed / "manifest.json",
-                   R"({"version":")" + version + R"(","build":)" + std::to_string(build) +
-                       R"(,"signature":"test-signature","artifact":{)"
-                       R"("url":"payload","size":0,"sha256":")" +
-                       tree_hash.value() +
-                       R"(","signature":"test-signature"}})");
+        const std::string payload =
+            R"({"version":")" + version + R"(","build":)" + std::to_string(build) +
+            R"(,"artifact":{"url":"payload","size":0,"sha256":")" +
+            tree_hash.value() + R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
     };
 
     relayup::UpdateOptions options;
@@ -468,7 +531,7 @@ void test_revocation_semantics()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     auto make_manager = [&] {
         return std::make_unique<relayup::UpdateManager>(
             options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);

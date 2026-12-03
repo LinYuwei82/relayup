@@ -236,11 +236,12 @@ prepare_case() {
 sign_manifest() {
   local case_dir="$1" digest
   digest="$(tree_sha256 "$case_dir/feed/payload")"
-  cat > "$case_dir/feed/manifest.json" <<JSON
+  # v3：先写未签名的清单 payload，再用 relayup_sign seal 封成统一信封 manifest.json。
+  # 信封内 signature 覆盖 payload 原始字节，不再需要 detached manifest.sig。
+  cat > "$case_dir/feed/manifest.payload.json" <<JSON
 {
   "version": "2.0.0",
   "build": 2,
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
     "size": 0,
@@ -248,11 +249,9 @@ sign_manifest() {
   }
 }
 JSON
-  "$(bin relayup_sign)" sign --key "$ROOT/signing-key.secret" \
-    --input "$case_dir/feed/manifest.json" --output "$case_dir/feed/manifest.sig" \
-    >> "$ROOT/logs/sign.log" 2>&1
-  "$(bin relayup_sign)" verify --public-key "$PUBLIC_KEY" \
-    --input "$case_dir/feed/manifest.json" --signature "$case_dir/feed/manifest.sig" \
+  "$(bin relayup_sign)" seal --key "$ROOT/signing-key.secret" \
+    --input "$case_dir/feed/manifest.payload.json" \
+    --output "$case_dir/feed/manifest.json" \
     >> "$ROOT/logs/sign.log" 2>&1
 }
 
@@ -330,11 +329,20 @@ recover_pending "$TIMEOUT_DIR"
 [ ! -f "$TIMEOUT_DIR/install/new.txt" ] || fail "timeout 用例新版本残留"
 printf 'E2E health timeout -> rollback_pending -> recover: ok\n'
 
-# 5) 清单签名后被篡改：检查阶段必须拒绝，不产生任何暂存。
+# 5) 清单封存后被篡改：改动信封内 payload，签名不再覆盖新字节，检查阶段必须拒绝。
 TAMPER_DIR="$ROOT/tamper"
 prepare_case "$TAMPER_DIR"
 sign_manifest "$TAMPER_DIR"
-printf ' ' >> "$TAMPER_DIR/feed/manifest.json"
+# 把 payload_b64 开头（`{\n ` 的 base64 前缀 ewog）改一个字符：仍是规范 base64、
+# 信封可正常解析，但解码出的清单字节与签名不一致，验签必然失败。
+sed 's/ewog/ewoh/' \
+  "$TAMPER_DIR/feed/manifest.json" > "$TAMPER_DIR/feed/manifest.tampered" ||
+  fail "篡改脚本执行失败"
+if ! cmp -s "$TAMPER_DIR/feed/manifest.json" "$TAMPER_DIR/feed/manifest.tampered"; then
+  mv "$TAMPER_DIR/feed/manifest.tampered" "$TAMPER_DIR/feed/manifest.json"
+else
+  fail "篡改未生效（payload 前缀未命中）"
+fi
 if run_demo "$TAMPER_DIR" > "$ROOT/logs/tamper.log" 2>&1; then
   fail "篡改后的清单未被拒绝"
 fi

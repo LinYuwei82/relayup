@@ -52,13 +52,15 @@ void test_manager_archive_journal()
     CHECK(archive_hash.ok());
     const std::uint64_t archive_size =
         static_cast<std::uint64_t>(std::filesystem::file_size(archive));
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"app.zip","size":)" + std::to_string(archive_size) +
         R"(,"sha256":")" + archive_hash.value() +
         R"(","signature":"test-signature","archive":true,"expanded_size":)" +
         std::to_string(content.size()) + "}}";
-    write_text(source_root / "manifest.json", manifest);
+    write_text(source_root / "manifest.json",
+               make_sealed_manifest(manifest_payload, feed_key));
 
     std::filesystem::create_directories(root / "install");
     relayup::UpdateOptions options;
@@ -68,7 +70,7 @@ void test_manager_archive_journal()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(source_root),
                                    verifier);
@@ -130,6 +132,11 @@ void test_delta_update()
                added_hash + R"("}],"deletes":["gone.txt"]}})";
     };
 
+    const auto feed_key = make_feed_key();
+    auto sealed = [&](const std::string &payload) {
+        return make_sealed_manifest(payload, feed_key);
+    };
+
     auto make_options = [&](const std::string &name) {
         relayup::UpdateOptions options;
         options.product = "test";
@@ -143,12 +150,12 @@ void test_delta_update()
     // 1. base_build 匹配：只下载增量文件，结果为完整目标树。
     {
         write_text(feed / "manifest.json",
-                   R"({"version":"1.3.0","build":3,"signature":"test-signature",)" +
-                       artifact_json("payload", 2) + "}");
+                   sealed(R"({"version":"1.3.0","build":3,)" + artifact_json("payload", 2) +
+                          "}"));
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-delta"),
             std::make_unique<relayup::FileSystemProvider>(feed),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.2.0", 2);
         if (!checked.ok())
             std::cerr << "delta check error: " << checked.error().message << "\n";
@@ -172,7 +179,7 @@ void test_delta_update()
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-fallback"),
             std::make_unique<relayup::FileSystemProvider>(feed),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.2.0", 1);
         CHECK(checked.ok());
         if (checked.ok()) {
@@ -189,12 +196,11 @@ void test_delta_update()
     {
         const auto feed2 = root / "feed-delta-only";
         write_text(feed2 / "manifest.json",
-                   R"({"version":"1.4.0","build":4,"signature":"test-signature",)" +
-                       artifact_json("", 2) + "}");
+                   sealed(R"({"version":"1.4.0","build":4,)" + artifact_json("", 2) + "}"));
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-no-fallback"),
             std::make_unique<relayup::FileSystemProvider>(feed2),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.2.0", 1);
         CHECK(checked.ok());
         if (checked.ok()) {
@@ -232,12 +238,14 @@ void test_delta_unicode_paths()
     // 下载 URL 保持 ASCII，专门覆盖 files[].path 与 deletes 的目标路径编码。
     write_text(feed / "delta" / "blob-1.bin", "new");
     const std::string hash = relayup::sha256_hex("new");
-    write_text(feed / "manifest.json",
-               R"({"version":"1.5.0","build":5,"signature":"test-signature","artifact":{)"
-               R"("url":"payload","size":0,"sha256":")" + target_hash.value() +
-               R"(","signature":"test-signature","delta":{"base_build":2,"files":[)"
-               R"({"path":"中文.txt","url":"delta/blob-1.bin","size":3,"sha256":")" + hash +
-               R"("}],"deletes":["旧文件.txt"]}}})");
+    const auto feed_key = make_feed_key();
+    const std::string unicode_payload =
+        R"({"version":"1.5.0","build":5,"artifact":{)"
+        R"("url":"payload","size":0,"sha256":")" + target_hash.value() +
+        R"(","signature":"test-signature","delta":{"base_build":2,"files":[)"
+        R"({"path":"中文.txt","url":"delta/blob-1.bin","size":3,"sha256":")" + hash +
+        R"("}],"deletes":["旧文件.txt"]}}})";
+    write_text(feed / "manifest.json", make_sealed_manifest(unicode_payload, feed_key));
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -248,7 +256,7 @@ void test_delta_unicode_paths()
 
     auto manager = std::make_unique<relayup::UpdateManager>(
         options, std::make_unique<relayup::FileSystemProvider>(feed),
-        std::make_shared<TestSignatureVerifier>());
+        make_feed_verifier(feed_key));
     auto checked = manager->check("1.2.0", 2);
     CHECK(checked.ok());
     if (checked.ok()) {
@@ -393,15 +401,16 @@ void test_multi_baseline_delta()
                std::to_string(std::filesystem::file_size(target / "app.bin")) + "}";
     };
 
-    const std::string manifest =
-        R"({"version":"1.2.0","build":11,"signature":"test-signature","artifact":{)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.2.0","build":11,"artifact":{)"
         R"("sha256":")" + target_hash.value() + R"(","signature":"test-signature",)"
         R"("deltas":[{"base_build":9,"files":[)" +
         patch_entry("patches/app-9.rdp", patch_hash9.value(), base_hash9.value()) + "," +
         added_entry + R"(]},{"base_build":10,"files":[)" +
         patch_entry("patches/app-10.rdp", patch_hash10.value(), base_hash10.value()) + "," +
         added_entry + R"(]}]}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, feed_key));
 
     auto make_options = [&](const std::string &name,
                             const std::filesystem::path &install_root) {
@@ -418,7 +427,7 @@ void test_multi_baseline_delta()
     {
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work10", old10), std::make_unique<relayup::FileSystemProvider>(feed),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.1.0", 10);
         CHECK(checked.ok());
         CHECK(checked.ok() && checked.value().available);
@@ -437,7 +446,7 @@ void test_multi_baseline_delta()
     {
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work9", old9), std::make_unique<relayup::FileSystemProvider>(feed),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.0.0", 9);
         CHECK(checked.ok());
         if (checked.ok()) {
@@ -454,7 +463,7 @@ void test_multi_baseline_delta()
         write_text(bad10 / "keep.txt", "keep");
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-bad", bad10), std::make_unique<relayup::FileSystemProvider>(feed),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.1.0", 10);
         CHECK(checked.ok());
         if (checked.ok()) {
@@ -468,7 +477,7 @@ void test_multi_baseline_delta()
     // 重复 base_build 的清单必须被拒绝。
     {
         const std::string duplicate =
-            R"({"version":"1.2.0","build":11,"signature":"sig","artifact":{)"
+            R"({"version":"1.2.0","build":11,"artifact":{)"
             R"("sha256":")" + std::string(64, 'a') + R"(","deltas":[)"
             R"({"base_build":10,"files":[{"path":"app.bin","url":"p","size":1,"sha256":")" +
             std::string(64, 'b') +
@@ -482,7 +491,7 @@ void test_multi_baseline_delta()
     // 补丁条目缺少 result_sha256：清单解析失败。
     {
         const std::string missing =
-            R"({"version":"1.2.0","build":11,"signature":"sig","artifact":{)"
+            R"({"version":"1.2.0","build":11,"artifact":{)"
             R"("sha256":")" + std::string(64, 'a') +
             R"(","delta":{"base_build":10,"files":[)"
             R"({"path":"app.bin","url":"p","size":1,"sha256":")" + std::string(64, 'b') +

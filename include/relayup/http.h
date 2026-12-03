@@ -95,15 +95,15 @@ struct HttpProviderOptions {
     std::vector<std::string> manifest_urls;
     std::filesystem::path cache_root; // 断点续传的 .part/.meta 存放目录
     TlsPolicy tls;
-    // 附加到每个请求（清单、签名、产物）的头，例如 Authorization。
+    // 附加到每个请求（清单、产物）的头，例如 Authorization。
     std::vector<HttpHeader> extra_headers;
     int max_attempts = 4;
     std::chrono::milliseconds retry_delay{500};
     std::chrono::milliseconds connect_timeout{15000};
     std::chrono::milliseconds request_timeout{120000};
-    // 清单和 detached 签名在验签前读取，必须设置上限。
-    std::uint64_t max_manifest_bytes = kMaxManifestBytes;
-    std::uint64_t max_signature_bytes = kMaxSignatureBytes;
+    // v3 清单响应体是统一信封（base64 有膨胀），默认用信封上限；
+    // 解码后的 payload/签名仍受 provider.h 中 kMaxManifestBytes/kMaxSignatureBytes 约束。
+    std::uint64_t max_manifest_bytes = kMaxEnvelopeBytes;
     // 代理与 SPKI pin；默认代理 Auto，pin 为空。
     ProxyConfig proxy;
     std::vector<std::string> spki_pins;

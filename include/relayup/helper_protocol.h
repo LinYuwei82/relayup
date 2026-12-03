@@ -14,7 +14,7 @@
 
 namespace relayup {
 
-inline constexpr int kHelperProtocolVersion = 2;
+inline constexpr int kHelperProtocolVersion = 3;
 
 struct HelperConfig {
     std::string product;

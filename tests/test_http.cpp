@@ -56,11 +56,14 @@ void test_http_provider()
     const std::string artifact_hash = relayup::sha256_hex(body);
     const std::string manifest_url = "https://example.com/manifest.json";
     const std::string artifact_url = "https://example.com/pkg.bin";
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"pkg.bin","size":10,"sha256":")" +
         artifact_hash +
         R"(","signature":"test-signature"}})";
+    // v3：HTTP 清单响应体就是统一信封（签名内联，不再有 signature_url 资源）。
+    const std::string manifest = make_sealed_manifest(manifest_payload, feed_key);
 
     auto make_fake = [&] {
         auto fake = std::make_unique<FakeHttpTransport>();
@@ -107,12 +110,14 @@ void test_http_provider()
         CHECK(archive_hash.ok());
         const std::uint64_t archive_size = archive_bytes.size();
         const std::string archive_url = "https://example.com/pkg.zip";
-        const std::string archive_manifest =
-            R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+        const std::string archive_manifest_payload =
+            R"({"version":"1.1.0","build":2,"artifact":{)"
             R"("url":"pkg.zip","size":)" + std::to_string(archive_size) +
             R"(,"sha256":")" + archive_hash.value() +
             R"(","signature":"test-signature","archive":true,"expanded_size":)" +
             std::to_string(archived.size()) + "}}";
+        const std::string archive_manifest =
+            make_sealed_manifest(archive_manifest_payload, feed_key);
 
         auto fake = std::make_unique<FakeHttpTransport>();
         fake->resources[manifest_url] =
@@ -134,40 +139,46 @@ void test_http_provider()
         }
     }
 
-    // detached 签名：签名资源由 signature_url 指向，内容覆盖 manifest 原始字节
+    // v3 统一信封：签名内联在响应体里，覆盖 payload 原始字节；不再有 signature_url。
     {
-        const std::string detached_manifest =
-            R"({"version":"1.2.0","build":3,"signature_url":"manifest.sig","artifact":{)"
+        const std::string inline_payload =
+            R"({"version":"1.2.0","build":3,"artifact":{)"
             R"("url":"pkg.bin","size":10,"sha256":")" + artifact_hash +
             R"(","signature":"ignored"}})";
+        const std::string inline_envelope =
+            make_sealed_manifest(inline_payload, feed_key, "k-inline");
         auto fake = std::make_unique<FakeHttpTransport>();
         FakeHttpTransport *raw = fake.get();
         fake->resources[manifest_url] =
-            FakeHttpTransport::Resource{detached_manifest, "\"m\"", "date", false};
-        fake->resources["https://example.com/manifest.sig"] =
-            FakeHttpTransport::Resource{"c2lnbmF0dXJl\n"};
+            FakeHttpTransport::Resource{inline_envelope, "\"m\"", "date", false};
         fake->resources[artifact_url] = FakeHttpTransport::Resource{body};
 
         relayup::HttpProviderOptions options;
         options.manifest_url = manifest_url;
-        options.cache_root = root / "cache-detached";
+        options.cache_root = root / "cache-envelope";
         options.extra_headers = {{"Authorization", "Bearer test-token"},
                                  {"X-Client", "relayup"}};
         relayup::HttpProvider provider(options, std::move(fake));
 
         auto bundle = provider.fetch_manifest({});
         CHECK(bundle.ok());
-        CHECK(bundle.ok() && bundle.value().info.signature == "c2lnbmF0dXJl");
+        CHECK(bundle.ok() && bundle.value().raw == inline_payload);
+        CHECK(bundle.ok() && bundle.value().info.key_id == "k-inline");
+        relayup::Ed25519Verifier verifier(feed_key.public_key, "k-inline");
+        CHECK(bundle.ok() &&
+              verifier.verify_with_key_id(bundle.value().info.key_id, bundle.value().raw,
+                                          bundle.value().info.signature)
+                  .ok());
         if (bundle.ok()) {
             auto staged = provider.stage_artifact(bundle.value().info.artifact,
-                                                  root / "stage-detached", {}, {});
+                                                  root / "stage-envelope", {}, {});
             CHECK(staged.ok());
         }
 
         bool saw_signature_request = false;
         bool saw_artifact_request = false;
         for (const auto &request : raw->requests) {
-            // 附加头必须出现在清单、签名、产物三类请求里。
+            // 附加头必须出现在清单、产物两类请求里。
             CHECK(request_header(request, "Authorization") == "Bearer test-token");
             CHECK(request_header(request, "X-Client") == "relayup");
             if (request.url == "https://example.com/manifest.sig")
@@ -175,9 +186,10 @@ void test_http_provider()
             if (request.url == artifact_url)
                 saw_artifact_request = true;
         }
-        CHECK(saw_signature_request);
+        // 统一信封下不存在独立的签名请求。
+        CHECK(!saw_signature_request);
         CHECK(saw_artifact_request);
-        CHECK(raw->requests.size() >= 3);
+        CHECK(raw->requests.size() >= 2);
     }
 
     // 206 分块续传：manifest + 3 段 range
@@ -328,21 +340,23 @@ void test_multi_cdn()
     const std::string artifact_url = "https://example.com/pkg.bin";
     const std::string mirror_url = "https://mirror.example.com/pkg.bin";
 
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"pkg.bin","size":10,"sha256":")" +
         artifact_hash + R"(","signature":"test-signature","mirrors":[")" + mirror_url +
         R"("]}})";
+    const std::string manifest = make_sealed_manifest(manifest_payload, feed_key);
 
-    // 清单解析：mirrors 与 urls 都按顺序进入 Artifact::mirrors。
+    // 清单 payload 解析：mirrors 与 urls 都按顺序进入 Artifact::mirrors。
     {
-        auto parsed = relayup::parse_manifest(manifest);
+        auto parsed = relayup::parse_manifest(manifest_payload);
         CHECK(parsed.ok());
         CHECK(parsed.ok() && parsed.value().info.artifact.mirrors.size() == 1);
         CHECK(parsed.ok() && parsed.value().info.artifact.mirrors[0] == mirror_url);
 
         auto parsed_urls = relayup::parse_manifest(
-            R"({"version":"1.1.0","build":2,"signature":"test-signature","artifact":{)"
+            R"({"version":"1.1.0","build":2,"artifact":{)"
             R"("url":"pkg.bin","urls":["https://a/pkg.bin","https://b/pkg.bin"],)"
             R"("size":10,"sha256":")" +
             artifact_hash + R"("}})");
@@ -418,10 +432,12 @@ void test_multi_cdn()
     // 清单主地址不可用：回退到备用清单地址，并以其为相对产物基址。
     {
         const std::string backup_manifest_url = "https://cdn2.example.com/feed/manifest.json";
-        const std::string backup_manifest =
-            R"({"version":"1.2.0","build":3,"signature":"test-signature","artifact":{)"
+        const std::string backup_manifest_payload =
+            R"({"version":"1.2.0","build":3,"artifact":{)"
             R"("url":"payload.bin","size":10,"sha256":")" +
             artifact_hash + R"(","signature":"test-signature"}})";
+        const std::string backup_manifest =
+            make_sealed_manifest(backup_manifest_payload, feed_key);
 
         auto fake = std::make_unique<FakeHttpTransport>();
         FakeHttpTransport *raw = fake.get();
@@ -1102,17 +1118,20 @@ void test_http_delta_support()
     const std::string app_hash = relayup::sha256_hex("new");
     const std::string added_hash = relayup::sha256_hex("added");
 
+    const auto feed_key = make_feed_key();
     auto manifest_json = [&](const std::string &delta_app_sha) {
-        return R"({"version":"1.3.0","build":3,"signature":"test-signature","artifact":{)"
-               R"("url":"payload.zip","size":)" +
-               std::to_string(archive_size) + R"(,"sha256":")" + archive_hash.value() +
-               R"(","signature":"test-signature","archive":true,"expanded_size":)" +
-               std::to_string(expanded_size) + R"(,"tree_sha256":")" + target_hash.value() +
-               R"(","delta":{"base_build":2,"files":[)"
-               R"({"path":"app.txt","url":"delta/app.txt","size":3,"sha256":")" +
-               delta_app_sha + R"("},)"
-               R"({"path":"added.txt","url":"delta/added.txt","size":5,"sha256":")" +
-               added_hash + R"("}],"deletes":["gone.txt"]}}})";
+        const std::string payload =
+            R"({"version":"1.3.0","build":3,"artifact":{)"
+            R"("url":"payload.zip","size":)" +
+            std::to_string(archive_size) + R"(,"sha256":")" + archive_hash.value() +
+            R"(","signature":"test-signature","archive":true,"expanded_size":)" +
+            std::to_string(expanded_size) + R"(,"tree_sha256":")" + target_hash.value() +
+            R"(","delta":{"base_build":2,"files":[)"
+            R"({"path":"app.txt","url":"delta/app.txt","size":3,"sha256":")" +
+            delta_app_sha + R"("},)"
+            R"({"path":"added.txt","url":"delta/added.txt","size":5,"sha256":")" +
+            added_hash + R"("}],"deletes":["gone.txt"]}}})";
+        return make_sealed_manifest(payload, feed_key);
     };
 
     auto make_options = [&](const std::string &name) {
@@ -1144,7 +1163,7 @@ void test_http_delta_support()
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-http-delta"),
             std::make_unique<relayup::HttpProvider>(http_options, std::move(fake)),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.2.0", 2);
         CHECK(checked.ok());
         if (checked.ok()) {
@@ -1190,7 +1209,7 @@ void test_http_delta_support()
         auto manager = std::make_unique<relayup::UpdateManager>(
             make_options("work-http-fallback"),
             std::make_unique<relayup::HttpProvider>(http_options, std::move(fake)),
-            std::make_shared<TestSignatureVerifier>());
+            make_feed_verifier(feed_key));
         auto checked = manager->check("1.2.0", 2);
         CHECK(checked.ok());
         if (checked.ok()) {

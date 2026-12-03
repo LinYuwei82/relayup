@@ -18,7 +18,7 @@ int main()
         test_missing_manifest();
         test_ed25519();
         test_ed25519_signing();
-        test_manifest_detached_signature();
+        test_manifest_envelope_signature();
         test_downgrade_protection();
         test_revocation_semantics();
         test_release_notes();

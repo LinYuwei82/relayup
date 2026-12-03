@@ -3,6 +3,8 @@
 #include "http_provider_internal.h"
 #include "http_security.h"
 
+#include "relayup/envelope.h"
+
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -101,35 +103,11 @@ Result<ManifestBundle> HttpProvider::fetch_manifest(std::stop_token token)
             continue;
         }
 
-        auto bundle = parse_manifest(body.value());
-        if (!bundle)
-            return bundle.error();
-
-        // detached 签名：签名覆盖 manifest 的原始字节，放在 signature_url 指向的资源里。
-        if (!bundle.value().signature_url.empty()) {
-            const std::string signature_url =
-                resolve_url(url, bundle.value().signature_url);
-            auto signature_url_ok = validate_http_url(signature_url, options_.tls, "check");
-            if (!signature_url_ok) {
-                last_error = signature_url_ok.error();
-                continue;
-            }
-
-            auto signature = fetch_text(*transport_, options_, signature_url, "check", token,
-                                        options_.max_signature_bytes);
-            if (!signature) {
-                if (signature.error().code == ErrorCode::Cancelled ||
-                    terminal_error(signature.error()))
-                    return signature.error();
-                last_error = signature.error();
-                continue;
-            }
-            const std::string trimmed = trim(signature.value());
-            if (trimmed.empty()) {
-                last_error = make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
-                continue;
-            }
-            bundle.value().info.signature = trimmed;
+        // v3：响应体即统一信封，验签由 UpdateManager 对 bundle.raw 进行。
+        auto bundle = parse_manifest_envelope(body.value());
+        if (!bundle) {
+            last_error = bundle.error();
+            continue;
         }
 
         manifest_base_url_ = url;

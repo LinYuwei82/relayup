@@ -1,5 +1,6 @@
 #include "test_support.h"
 
+#include <cstring>
 #include <locale>
 
 namespace relayup_tests {
@@ -118,7 +119,7 @@ void test_journal()
     auto parsed = relayup::parse_journal(relayup::serialize_journal(journal));
     CHECK(parsed.ok());
     if (parsed.ok()) {
-        CHECK(parsed.value().schema == 2);
+        CHECK(parsed.value().schema == 3);
         CHECK(parsed.value().to_build == 31);
         CHECK(parsed.value().update_id == journal.update_id);
         CHECK(parsed.value().install_mode == "file");
@@ -130,6 +131,16 @@ void test_journal()
         CHECK(parsed.value().platform_signature_reason == journal.platform_signature_reason);
     }
     CHECK(!relayup::parse_journal(R"({"schema":1,"install_root":"/tmp/x"})").ok());
+    // schema 2（manifest_raw 明文承载）与携带 manifest_raw 的 v3 journal 都要拒绝。
+    CHECK(!relayup::parse_journal(R"({"schema":2,"product":"demo","manifest_raw":"{}"})").ok());
+    auto legacy_text = relayup::serialize_journal(journal);
+    const auto payload_key = legacy_text.find("\"manifest_payload_b64\"");
+    CHECK(payload_key != std::string::npos);
+    if (payload_key != std::string::npos) {
+        legacy_text.replace(payload_key, std::strlen("\"manifest_payload_b64\""),
+                            "\"manifest_raw\"");
+        CHECK(!relayup::parse_journal(legacy_text).ok());
+    }
 
     // 64 位 build：日期式大数（yyyymmddHHMM）不得被截断成 int32。
     constexpr std::int64_t kLargeBuild = 202612011501LL;
@@ -144,13 +155,29 @@ void test_journal()
         CHECK(large_parsed.value().from_build == kLargeBuild - 1);
     }
 
+    // v3 清单 payload 不得内嵌签名字段，签名只存在于信封层。
     auto large_manifest = relayup::parse_manifest(
         std::string(R"({"version":"2.0.0","build":)") + std::to_string(kLargeBuild) +
-        R"(,"signature":"bound","artifact":{"url":"payload","size":0,"sha256":")" +
+        R"(,"artifact":{"url":"payload","size":0,"sha256":")" +
         std::string(64, 'a') + R"("}})");
     CHECK(large_manifest.ok());
     if (large_manifest.ok())
         CHECK(large_manifest.value().info.build == kLargeBuild);
+    const std::string embedded_signature =
+        std::string(R"({"version":"2.0.0","build":)") + std::to_string(kLargeBuild) +
+        R"(,"signature":"bound","artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})";
+    CHECK(!relayup::parse_manifest(embedded_signature).ok());
+    const std::string embedded_url =
+        std::string(R"({"version":"2.0.0","build":)") + std::to_string(kLargeBuild) +
+        R"(,"signature_url":"manifest.sig","artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})";
+    CHECK(!relayup::parse_manifest(embedded_url).ok());
+    const std::string embedded_key_id =
+        std::string(R"({"version":"2.0.0","build":)") + std::to_string(kLargeBuild) +
+        R"(,"key_id":"k1","artifact":{"url":"payload","size":0,"sha256":")" +
+        std::string(64, 'a') + R"("}})";
+    CHECK(!relayup::parse_manifest(embedded_key_id).ok());
     auto with_path = relayup::json::parse(relayup::serialize_journal(journal));
     with_path.value().set("install_root", relayup::json::Value::make_string("/tmp/evil"));
     CHECK(!relayup::parse_journal(relayup::json::dump(with_path.value())).ok());

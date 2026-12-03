@@ -5,7 +5,7 @@ namespace relayup_tests {
 void test_release_notes()
 {
     const std::string manifest =
-        R"({"version":"1.2.0","build":7,"signature":"sig",)"
+        R"({"version":"1.2.0","build":7,)"
         R"("release_notes":"修复崩溃并提升启动速度",)"
         R"("release_notes_url":"https://example.com/notes/1.2.0",)"
         R"("artifact":{"url":"payload","size":0,"sha256":")" +
@@ -18,7 +18,7 @@ void test_release_notes()
 
     // notes 是 release_notes 的别名。
     const std::string alias =
-        R"({"version":"1.2.0","build":7,"signature":"sig","notes":"仅修复文本别名",)"
+        R"({"version":"1.2.0","build":7,"notes":"仅修复文本别名",)"
         R"("artifact":{"url":"payload","size":0,"sha256":")" +
         std::string(64, 'a') + R"("}})";
     auto aliased = relayup::parse_manifest(alias);
@@ -44,12 +44,13 @@ void test_skip_version()
     const auto install = root / "install";
     std::filesystem::create_directories(install);
 
+    const auto feed_key = make_feed_key();
     auto write_manifest = [&](int build) {
-        write_text(feed / "manifest.json",
-                   R"({"version":"1.2.0","build":)" + std::to_string(build) +
-                       R"(,"signature":"test-signature","artifact":{)"
-                       R"("url":"payload","size":0,"sha256":")" +
-                       std::string(64, 'a') + R"(","signature":"test-signature"}})");
+        const std::string payload =
+            R"({"version":"1.2.0","build":)" + std::to_string(build) +
+            R"(,"artifact":{"url":"payload","size":0,"sha256":")" +
+            std::string(64, 'a') + R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
     };
 
     relayup::UpdateOptions options;
@@ -59,7 +60,7 @@ void test_skip_version()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     auto make_manager = [&] {
         return std::make_unique<relayup::UpdateManager>(
             options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
@@ -169,12 +170,13 @@ void test_update_flow()
         return;
     }
 
-    const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature":"test-signature",)"
+    const auto feed_key = make_feed_key();
+    const std::string manifest_payload =
+        R"({"version":"1.1.0","build":2,)"
         R"("release_notes":"修复崩溃",)"
         R"("artifact":{"url":"payload","size":0,"sha256":")" +
         tree_hash.value() + R"(","signature":"test-signature"}})";
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, feed_key));
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -183,7 +185,7 @@ void test_update_flow()
     options.updater_exe = noop_executable();
     options.relaunch_exe = options.updater_exe.string();
 
-    auto verifier = std::make_shared<TestSignatureVerifier>();
+    auto verifier = make_feed_verifier(feed_key);
     auto make_manager = [&] {
         return std::make_unique<relayup::UpdateManager>(
             options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);
@@ -255,12 +257,12 @@ void test_channel_rollout()
                           bool expect_available) {
         const auto case_root = root / name;
         const auto feed = case_root / "feed";
-        const std::string manifest =
-            R"({"version":"1.1.0","build":)" + std::to_string(build) +
-            R"(,"signature":"test-signature",)" + extra + R"("artifact":{)"
-            R"("url":"payload","size":0,"sha256":")" +
+        const auto feed_key = make_feed_key();
+        const std::string payload =
+            R"({"version":"1.1.0","build":)" + std::to_string(build) + R"(,)" + extra +
+            R"("artifact":{"url":"payload","size":0,"sha256":")" +
             std::string(64, 'a') + R"(","signature":"test-signature"}})";
-        write_text(feed / "manifest.json", manifest);
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
 
         relayup::UpdateOptions options;
         options.product = "test";
@@ -271,7 +273,7 @@ void test_channel_rollout()
         options.channel = channel;
         options.device_id = device_id;
 
-        auto verifier = std::make_shared<TestSignatureVerifier>();
+        auto verifier = make_feed_verifier(feed_key);
         relayup::UpdateManager manager(options,
                                        std::make_unique<relayup::FileSystemProvider>(feed),
                                        verifier);
@@ -285,8 +287,7 @@ void test_channel_rollout()
     {
         auto parsed = relayup::parse_manifest(
             R"({"version":"1.1.0","build":2,"channel":"beta","rollout":25,)"
-            R"("signature":"test-signature","artifact":{)"
-            R"("url":"payload","size":0,"sha256":")" +
+            R"("artifact":{"url":"payload","size":0,"sha256":")" +
             std::string(64, 'a') + R"(","signature":"test-signature"}})");
         CHECK(parsed.ok());
         CHECK(parsed.ok() && parsed.value().info.channel == "beta");
@@ -294,8 +295,7 @@ void test_channel_rollout()
 
         auto object = relayup::parse_manifest(
             R"({"version":"1.1.0","build":2,"rollout":{"percentage":0},)"
-            R"("signature":"test-signature","artifact":{)"
-            R"("url":"payload","size":0,"sha256":")" +
+            R"("artifact":{"url":"payload","size":0,"sha256":")" +
             std::string(64, 'a') + R"(","signature":"test-signature"}})");
         CHECK(object.ok());
         CHECK(object.ok() && object.value().info.rollout == 0);
@@ -320,12 +320,12 @@ void test_channel_rollout()
     {
         const auto case_root = root / "device-persist";
         const auto feed = case_root / "feed";
-        const std::string manifest =
+        const auto feed_key = make_feed_key();
+        const std::string payload =
             R"({"version":"1.1.0","build":2,"channel":"beta","rollout":50,)"
-            R"("signature":"test-signature","artifact":{)"
-            R"("url":"payload","size":0,"sha256":")" +
+            R"("artifact":{"url":"payload","size":0,"sha256":")" +
             std::string(64, 'a') + R"(","signature":"test-signature"}})";
-        write_text(feed / "manifest.json", manifest);
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
 
         relayup::UpdateOptions options;
         options.product = "test";
@@ -335,7 +335,7 @@ void test_channel_rollout()
         options.relaunch_exe = options.updater_exe.string();
         options.channel = "beta";
 
-        auto verifier = std::make_shared<TestSignatureVerifier>();
+        auto verifier = make_feed_verifier(feed_key);
         auto make_manager = [&] {
             return std::make_unique<relayup::UpdateManager>(
                 options, std::make_unique<relayup::FileSystemProvider>(feed), verifier);

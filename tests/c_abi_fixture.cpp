@@ -1,5 +1,6 @@
 // 为纯 C ABI 冒烟测试准备离线 feed：生成 Ed25519 密钥、payload 目录、
 // 签名清单位于 <root>/feed，公钥写入 <root>/public_key.txt。
+#include "relayup/envelope.h"
 #include "relayup/sha256.h"
 #include "relayup/signer.h"
 
@@ -56,7 +57,7 @@ int main(int argc, char **argv)
     }
 
     const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig",)"
+        R"({"version":"1.1.0","build":2,)"
         R"("artifact":{"url":"payload","size":0,"sha256":")" +
         tree_hash.value() + R"("}})";
     auto signature = relayup::ed25519_sign(key.value(), manifest);
@@ -64,8 +65,12 @@ int main(int argc, char **argv)
         std::cerr << "sign manifest failed: " << signature.error().message << "\n";
         return 1;
     }
-    if (!write_file(feed / "manifest.json", manifest) ||
-        !write_file(feed / "manifest.sig", signature.value()) ||
+    auto envelope = relayup::serialize_envelope(manifest, signature.value());
+    if (!envelope.ok()) {
+        std::cerr << "seal manifest failed: " << envelope.error().message << "\n";
+        return 1;
+    }
+    if (!write_file(feed / "manifest.json", envelope.value() + "\n") ||
         !write_file(root / "public_key.txt", key.value().public_key_base64() + "\n")) {
         std::cerr << "write fixture output failed\n";
         return 1;

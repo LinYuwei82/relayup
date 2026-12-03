@@ -1,4 +1,5 @@
 #include "relayup/path_utf8.h"
+#include "relayup/envelope.h"
 #include "relayup/signer.h"
 #include "relayup/verifier.h"
 
@@ -44,7 +45,9 @@ int usage()
                  "  relayup_sign keyid --public-key <base64>\n"
                  "  relayup_sign sign --key <secret-file> --input <file> [--output <file>]\n"
                  "  relayup_sign verify --public-key <base64> --input <file> "
-                 "--signature <file>\n";
+                 "--signature <file>\n"
+                 "  relayup_sign seal --key <secret-file> --input <payload-file> "
+                 "[--key-id <id>] [--output <envelope-file>]\n";
     return 2;
 }
 
@@ -144,6 +147,7 @@ struct SignArgs {
     std::filesystem::path output_path;
     std::string public_key;
     std::filesystem::path signature_path;
+    std::string key_id;
 };
 
 bool parse_sign_args(int argc, char **argv, SignArgs &args)
@@ -172,6 +176,10 @@ bool parse_sign_args(int argc, char **argv, SignArgs &args)
             if (i + 1 >= argc)
                 return false;
             args.public_key = argv[++i];
+        } else if (flag == "--key-id") {
+            if (i + 1 >= argc)
+                return false;
+            args.key_id = argv[++i];
         } else {
             return false;
         }
@@ -199,6 +207,38 @@ int sign_command(const SignArgs &args)
         std::cout << signature.value() << "\n";
     } else if (!write_text(args.output_path, signature.value() + "\n")) {
         std::cerr << "failed to write signature\n";
+        return 1;
+    }
+    return 0;
+}
+
+int seal_command(const SignArgs &args)
+{
+    if (args.key_path.empty() || args.input_path.empty())
+        return usage();
+
+    const std::string payload = read_text(args.input_path);
+    auto key = relayup::ed25519_keypair_from_secret_base64(trim(read_text(args.key_path)));
+    if (!key) {
+        std::cerr << "invalid secret key: " << key.error().message << "\n";
+        return 1;
+    }
+    auto signature = relayup::ed25519_sign(key.value(), payload);
+    if (!signature) {
+        std::cerr << "sign failed: " << signature.error().message << "\n";
+        return 1;
+    }
+    // key_id 仅在显式 --key-id 时写入。缺省不声明 = 验签接受任一可信公钥，
+    // 与旧签名清单语义一致；需要按 id 绑定时由调用方显式指定。
+    auto envelope = relayup::serialize_envelope(payload, signature.value(), args.key_id);
+    if (!envelope) {
+        std::cerr << "seal failed: " << envelope.error().message << "\n";
+        return 1;
+    }
+    if (args.output_path.empty()) {
+        std::cout << envelope.value() << "\n";
+    } else if (!write_text(args.output_path, envelope.value() + "\n")) {
+        std::cerr << "failed to write envelope\n";
         return 1;
     }
     return 0;
@@ -257,7 +297,7 @@ int main(int argc, char **argv)
     const std::string command = argv[1];
     if (command == "keygen")
         return keygen_command(argc, argv);
-    if (command != "sign" && command != "verify" && command != "keyid")
+    if (command != "sign" && command != "verify" && command != "keyid" && command != "seal")
         return usage();
 
     SignArgs args;
@@ -265,6 +305,8 @@ int main(int argc, char **argv)
         return usage();
     if (command == "keyid")
         return keyid_command(args);
+    if (command == "seal")
+        return seal_command(args);
     if (args.input_path.empty())
         return usage();
     return command == "sign" ? sign_command(args) : verify_command(args);

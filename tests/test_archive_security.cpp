@@ -202,13 +202,14 @@ void check_manifest_expanded_size(const std::filesystem::path &root)
     if (!hash.ok())
         return;
     const std::string prefix =
-        R"({"version":"2.0.0","build":2,"signature":"test-signature","artifact":{"url":"app.zip")";
+        R"({"version":"2.0.0","build":2,"artifact":{"url":"app.zip")";
     const std::string suffix = R"(,"sha256":")" + hash.value() + R"(","archive":true)";
     auto missing = relayup::parse_manifest(prefix + suffix + "}}");
     CHECK(!missing.ok());
 
-    const std::string manifest = prefix + suffix + R"(,"expanded_size":6}})";
-    write_text(feed / "manifest.json", manifest);
+    const std::string manifest_payload = prefix + suffix + R"(,"expanded_size":6}})";
+    const auto feed_key = make_feed_key();
+    write_text(feed / "manifest.json", make_sealed_manifest(manifest_payload, feed_key));
     relayup::UpdateOptions options;
     options.product = "archive-size";
     options.work_root = root / "work";
@@ -217,10 +218,11 @@ void check_manifest_expanded_size(const std::filesystem::path &root)
     options.relaunch_exe = options.updater_exe.string();
     relayup::UpdateManager manager(options,
                                    std::make_unique<relayup::FileSystemProvider>(feed),
-                                   std::make_shared<TestSignatureVerifier>());
+                                   make_feed_verifier(feed_key));
     auto checked = manager.check("1.0.0", 1);
     if (!checked.ok())
-        std::cerr << "expanded-size check error: " << checked.error().message << '\n' << manifest << '\n';
+        std::cerr << "expanded-size check error: " << checked.error().message << '\n'
+                  << manifest_payload << '\n';
     CHECK(checked.ok());
     if (checked.ok()) {
         auto staged = manager.download_and_stage(checked.value().info);

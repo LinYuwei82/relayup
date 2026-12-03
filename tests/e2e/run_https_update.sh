@@ -53,11 +53,10 @@ PK="$(sed -n 's/^public_key=//p' "$WORK/keys/key.out" | head -n 1)"
 [ -n "$PK" ] || { echo "keygen 失败" >&2; exit 1; }
 KEY="$(ls "$WORK"/keys/*.secret | head -1)"
 
-cat >"$WORK/feed/manifest.json" <<JSON
+cat >"$WORK/feed/manifest.payload.json" <<JSON
 {
   "version": "2.0.0",
   "build": 2,
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload.zip",
     "size": $ZIP_SIZE,
@@ -68,10 +67,9 @@ cat >"$WORK/feed/manifest.json" <<JSON
   }
 }
 JSON
-"$BIN/relayup_sign" sign --key "$KEY" --input "$WORK/feed/manifest.json" \
-  --output "$WORK/feed/manifest.sig"
-"$BIN/relayup_sign" verify --public-key "$PK" --input "$WORK/feed/manifest.json" \
-  --signature "$WORK/feed/manifest.sig"
+# v3：清单以统一信封发布，签名覆盖 payload 原始字节，无 detached manifest.sig。
+"$BIN/relayup_sign" seal --key "$KEY" --input "$WORK/feed/manifest.payload.json" \
+  --output "$WORK/feed/manifest.json"
 
 cat >"$CFG" <<EOF
 [Credentials]
@@ -81,7 +79,7 @@ accessKeyID=$OSS_ACCESS_KEY_ID
 accessKeySecret=$OSS_ACCESS_KEY_SECRET
 EOF
 
-for name in payload.zip manifest.json manifest.sig; do
+for name in payload.zip manifest.json; do
   "$OSSUTIL" cp -f -c "$CFG" "$WORK/feed/$name" "oss://$OSS_BUCKET/$PFX/$name"
   "$OSSUTIL" set-acl -c "$CFG" "oss://$OSS_BUCKET/$PFX/$name" public-read
 done

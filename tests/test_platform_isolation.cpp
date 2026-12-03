@@ -10,10 +10,11 @@ void test_platform_filter()
     CHECK(relayup::compare_platform_versions("14.5", "14.4") > 0);
     CHECK(relayup::compare_platform_versions("10.0.19041", "10.0.22621") < 0);
     const std::string manifest =
-        R"({"version":"2.0.0","build":2,"signature":"sig","minimum_system_version":"13.0",)"
+        R"({"version":"2.0.0","build":2,"minimum_system_version":"13.0",)"
         R"("supported_architectures":["arm64","amd64"],"artifact":{"url":"payload","size":0,)"
         R"("sha256":")" + std::string(64, 'a') + R"(","signature":"sig"}})";
     auto parsed = relayup::parse_manifest(manifest);
+    CHECK(parsed.ok());
     CHECK(parsed.ok() && parsed.value().info.minimum_os == "13.0");
     CHECK(parsed.ok() && parsed.value().info.architectures.size() == 2);
 
@@ -24,15 +25,17 @@ void test_platform_filter()
     options.install_root = root / "install"; options.updater_exe = noop_executable();
     options.relaunch_exe = "app";
     std::filesystem::create_directories(options.install_root);
+    const auto feed_key = make_feed_key();
     auto write_manifest = [&](const std::string &extra) {
-        write_text(feed / "manifest.json",
-            R"({"version":"2.0.0","build":2,"signature":"test-signature",)" + extra +
+        const std::string payload =
+            R"({"version":"2.0.0","build":2,)" + extra +
             R"("artifact":{"url":"payload","size":0,"sha256":")" + std::string(64, 'a') +
-            R"(","signature":"test-signature"}})");
+            R"(","signature":"test-signature"}})";
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, feed_key));
     };
     auto check = [&] {
         relayup::UpdateManager manager(options, std::make_unique<relayup::FileSystemProvider>(feed),
-                                       std::make_shared<TestSignatureVerifier>());
+                                       make_feed_verifier(feed_key));
         return manager.check("1.0.0", 1);
     };
     write_manifest(R"("minimum_os":"999.0",)");

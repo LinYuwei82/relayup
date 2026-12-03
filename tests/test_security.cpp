@@ -26,17 +26,18 @@ void test_journal_manifest_binding()
     }
 
     const std::string manifest =
-        R"({"version":"1.1.0","build":2,"signature_url":"manifest.sig","artifact":{)"
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
         tree_hash.value() + R"("}})";
-    write_text(feed / "manifest.json", manifest);
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key.value());
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value() + "\n");
+    // v3：manifest.json 就是统一信封，签名域是 payload 原始字节。
+    write_text(feed / "manifest.json", envelope + "\n");
 
     relayup::UpdateOptions options;
     options.product = "test";
@@ -180,19 +181,21 @@ void test_key_rotation()
         CHECK(!relayup::parse_ed25519_public_key("id=").ok());
     }
 
+    // key_id 只在信封层声明；payload 里再出现就是旧协议。
     const std::string manifest =
-        R"({"version":"1.1.0","build":2,"key_id":")" + old_id +
-        R"(","signature_url":"manifest.sig","artifact":{)"
+        R"({"version":"1.1.0","build":2,"artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
         tree_hash.value() + R"("}})";
-    write_text(feed / "manifest.json", manifest);
     auto signature = relayup::ed25519_sign(key_old.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key_old.value(), old_id);
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value() + "\n");
+    write_text(feed / "manifest.json", envelope + "\n");
+    // 裸 payload 形态的清单：v3 解析器直接拒绝。
+    CHECK(!relayup::parse_manifest_envelope(manifest).ok());
 
     // 轮换重叠期：新旧两把密钥都可信。
     auto ring = relayup::Ed25519Keyring::from_specs({old_spec, new_spec});
@@ -346,18 +349,18 @@ void test_ffi()
 
     const std::string manifest =
         R"({"version":"1.1.0","build":2,"release_notes":"修复若干问题",)"
-        R"("release_notes_url":"https://example.com/notes","signature_url":"manifest.sig",)"
+        R"("release_notes_url":"https://example.com/notes",)"
         R"("artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
-        tree_hash.value() + R"("}})" ;
-    write_text(feed / "manifest.json", manifest);
+        tree_hash.value() + R"("}})";
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key.value());
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value());
+    write_text(feed / "manifest.json", envelope + "\n");
 
     const std::string feed_root = feed.string();
     const std::string work = (root / "work").string();
@@ -535,18 +538,18 @@ void test_ffi_skip_and_notes()
 
     const std::string manifest =
         R"({"version":"1.1.0","build":2,"release_notes":"notes",)"
-        R"("release_notes_url":"https://example.com/n","signature_url":"manifest.sig",)"
+        R"("release_notes_url":"https://example.com/n",)"
         R"("artifact":{)"
         R"("url":"payload","size":0,"sha256":")" +
-        tree_hash.value() + R"("}})" ;
-    write_text(feed / "manifest.json", manifest);
+        tree_hash.value() + R"("}})";
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key.value());
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value());
+    write_text(feed / "manifest.json", envelope + "\n");
 
     const std::string feed_root = feed.string();
     const std::string work = (root / "work").string();
@@ -682,17 +685,18 @@ void test_self_update_ed25519()
     }
 
     const std::string manifest =
-        R"({"version":"1.2.0","build":5,"signature_url":"manifest.sig","artifact":{)"
+        R"({"version":"1.2.0","build":5,"artifact":{)"
         R"("url":"relayup-1.2.0","size":)" + std::to_string(artifact_bytes.size()) +
         R"(,"sha256":")" + relayup::sha256_hex(artifact_bytes) + R"("}})";
-    write_text(feed / "manifest.json", manifest);
     auto signature = relayup::ed25519_sign(key.value(), manifest);
     CHECK(signature.ok());
-    if (!signature.ok()) {
+    const std::string envelope = make_sealed_manifest(manifest, key.value());
+    if (!signature.ok() || envelope.empty()) {
         remove_tree(root);
         return;
     }
-    write_text(feed / "manifest.sig", signature.value() + "\n");
+    // v3：更新器清单同样是统一信封，不再有 signature_url 分支。
+    write_text(feed / "manifest.json", envelope + "\n");
 
     auto verifier = std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
     relayup::SelfUpdater self(work, verifier);
@@ -714,14 +718,31 @@ void test_self_update_ed25519()
     CHECK(up_to_date.ok());
     CHECK(up_to_date.ok() && !up_to_date.value().has_value());
 
-    // 篡改清单但保留旧签名：必须验签失败。
-    write_text(feed / "manifest.json", manifest + " ");
-    auto tampered = self.check(feed / "manifest.json", 4);
-    CHECK(!tampered.ok());
-    CHECK(!tampered.ok() && tampered.error().code == relayup::ErrorCode::SignatureInvalid);
+    // 篡改 payload 但保留旧签名：必须验签失败。
+    const std::string other_payload =
+        R"({"version":"1.3.0","build":6,"artifact":{)"
+        R"("url":"relayup-1.2.0","size":)" + std::to_string(artifact_bytes.size()) +
+        R"(,"sha256":")" + relayup::sha256_hex(artifact_bytes) + R"("}})";
+    auto swapped = relayup::json::parse(envelope);
+    auto swapped_b64 = relayup::base64_encode(other_payload);
+    CHECK(swapped.ok());
+    CHECK(swapped_b64.ok());
+    if (swapped.ok() && swapped_b64.ok()) {
+        swapped.value().set("payload_b64",
+                            relayup::json::Value::make_string(swapped_b64.take()));
+        write_text(feed / "manifest.json", relayup::json::dump(swapped.value()));
+        auto tampered = self.check(feed / "manifest.json", 4);
+        CHECK(!tampered.ok());
+        CHECK(!tampered.ok() &&
+              tampered.error().code == relayup::ErrorCode::SignatureInvalid);
+    }
+
+    // 裸清单（无信封）：必须拒绝，不能当作“未签名可放行”。
+    write_text(feed / "manifest.json", manifest + "\n");
+    CHECK(!self.check(feed / "manifest.json", 4).ok());
 
     // 篡改产物：stage 阶段必须哈希校验失败。
-    write_text(feed / "manifest.json", manifest);
+    write_text(feed / "manifest.json", envelope + "\n");
     write_text(feed / "relayup-1.2.0", "tampered-binary");
     auto tampered_stage = self.stage(*release.value());
     CHECK(!tampered_stage.ok());

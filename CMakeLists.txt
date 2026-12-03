@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(relayup
-  VERSION 0.3.9
+  VERSION 0.4.0
   LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -57,6 +57,7 @@ set_target_properties(archive_static PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
 add_library(relayup_core STATIC
   src/mini_json.cpp
   src/base64.cpp
+  src/envelope.cpp
   src/sha256.cpp
   src/binary_delta.cpp
   src/binary_delta_create.cpp

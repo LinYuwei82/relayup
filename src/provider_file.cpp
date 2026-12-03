@@ -1,6 +1,7 @@
 #include "relayup/provider.h"
 
 #include "relayup/archive.h"
+#include "relayup/envelope.h"
 #include "relayup/mini_json.h"
 #include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
@@ -330,16 +331,17 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
 
     ManifestBundle bundle;
     bundle.raw = std::string(raw);
+    // v3：签名与密钥声明只存在于信封层。清单里再出现这些字段就是旧协议或
+    // 伪造残留，拒绝。
+    if (root.find("signature") || root.find("signature_url") || root.find("key_id"))
+        return make_error(ErrorCode::InvalidManifest,
+                          "v3 清单不得内嵌 signature/signature_url/key_id 字段", "check");
     bundle.info.version = root.find("version") ? root.find("version")->as_string() : "";
     bundle.info.build = root.find("build") ? static_cast<std::int64_t>(root.find("build")->as_u64(0)) : 0;
-    bundle.info.signature = root.find("signature") ? root.find("signature")->as_string() : "";
-    bundle.info.key_id = root.find("key_id") ? root.find("key_id")->as_string() : "";
     bundle.info.channel = root.find("channel") ? root.find("channel")->as_string() : "";
     fill_release_notes(bundle.info, root);
     fill_platform_filter(bundle.info, root);
     fill_rollout(bundle.info, root);
-    bundle.signature_url =
-        root.find("signature_url") ? root.find("signature_url")->as_string() : "";
 
     if (bundle.info.version.empty() || bundle.info.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "清单缺少 version/build", "check");
@@ -361,6 +363,19 @@ Result<ManifestBundle> parse_manifest(std::string_view raw)
     return bundle;
 }
 
+Result<ManifestBundle> parse_manifest_envelope(std::string_view envelope_text)
+{
+    auto envelope = parse_envelope(envelope_text);
+    if (!envelope)
+        return envelope.error();
+    auto bundle = parse_manifest(envelope.value().payload);
+    if (!bundle)
+        return bundle.error();
+    bundle.value().info.signature = envelope.value().signature_b64;
+    bundle.value().info.key_id = envelope.value().key_id;
+    return bundle;
+}
+
 FileSystemProvider::FileSystemProvider(std::filesystem::path root) : root_(std::move(root)) {}
 
 Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
@@ -377,8 +392,8 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
     const auto manifest_size = std::filesystem::file_size(path, size_ec);
     if (size_ec)
         return make_error(ErrorCode::NotFound, "找不到更新清单：" + path.string(), "check");
-    if (manifest_size > kMaxManifestBytes)
-        return make_error(ErrorCode::InvalidManifest, "更新清单超过大小上限", "check");
+    if (manifest_size > kMaxEnvelopeBytes)
+        return make_error(ErrorCode::InvalidManifest, "更新清单信封超过大小上限", "check");
 
     std::ifstream input(path, std::ios::binary);
     if (!input)
@@ -386,44 +401,8 @@ Result<ManifestBundle> FileSystemProvider::fetch_manifest(std::stop_token token)
 
     std::ostringstream buffer;
     buffer << input.rdbuf();
-    auto bundle = parse_manifest(buffer.str());
-    if (!bundle)
-        return bundle.error();
-
-    // 优先使用 detached 签名文件：签名覆盖 manifest.json 的完整原始字节。
-    if (!bundle.value().signature_url.empty()) {
-        const std::string &signature_url = bundle.value().signature_url;
-        if (!is_safe_artifact_url(signature_url))
-            return make_error(ErrorCode::InvalidManifest,
-                              "signature_url 不是安全的相对路径", "check");
-        const std::filesystem::path signature_path = root_ / signature_url;
-        std::error_code signature_size_ec;
-        const auto signature_status =
-            std::filesystem::symlink_status(signature_path, signature_size_ec);
-        if (!signature_size_ec && std::filesystem::is_symlink(signature_status))
-            return make_error(ErrorCode::InvalidManifest,
-                              "清单签名不能是符号链接：" + signature_path.string(), "check");
-        const auto signature_size = std::filesystem::file_size(signature_path, signature_size_ec);
-        if (signature_size_ec)
-            return make_error(ErrorCode::NotFound,
-                              "找不到清单签名：" + signature_path.string(), "check");
-        if (signature_size > kMaxSignatureBytes)
-            return make_error(ErrorCode::InvalidManifest, "清单签名超过大小上限", "check");
-        std::ifstream signature_input(signature_path, std::ios::binary);
-        if (!signature_input)
-            return make_error(ErrorCode::NotFound,
-                              "找不到清单签名：" + signature_path.string(), "check");
-        std::ostringstream signature_buffer;
-        signature_buffer << signature_input.rdbuf();
-        std::string signature = signature_buffer.str();
-        while (!signature.empty() &&
-               std::isspace(static_cast<unsigned char>(signature.back())))
-            signature.pop_back();
-        if (signature.empty())
-            return make_error(ErrorCode::InvalidManifest, "清单签名为空", "check");
-        bundle.value().info.signature = std::move(signature);
-    }
-    return bundle;
+    // v3：manifest.json 即统一信封，签名覆盖其中 payload 的原始字节。
+    return parse_manifest_envelope(buffer.str());
 }
 
 Result<std::filesystem::path> FileSystemProvider::stage_artifact(
