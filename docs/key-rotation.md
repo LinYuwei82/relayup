@@ -7,8 +7,8 @@ relayup 的公钥必须内置在客户端与更新器中，绝不从清单动态
 
 | 名称 | 含义 |
 | --- | --- |
-| `key_id` | 密钥标识，写在清单根节点。发布端与客户端都可见，不是秘密。 |
-| `id=base64` | 传给客户端/更新器的公钥规格；`id` 对应清单 `key_id`。 |
+| `key_id` | 密钥标识，声明在清单**信封**层（`seal --key-id`），不在 payload 内。发布端与客户端都可见，不是秘密。 |
+| `id=base64` | 传给客户端/更新器的公钥规格；`id` 对应信封声明的 `key_id`。 |
 | `!id=base64` | 已吊销密钥：保留在列表中用于给出明确错误，但不再接受其签名。 |
 | `base64` | 不带 id 的旧规格，仅用于兼容旧部署。 |
 
@@ -17,14 +17,14 @@ relayup 的公钥必须内置在客户端与更新器中，绝不从清单动态
 
 ## 2. 验签策略
 
-1. 清单声明了 `key_id`：只接受**同 id** 的可信密钥；id 不存在 → 拒绝；id 已吊销 → 拒绝。
-2. 清单未声明 `key_id`：按顺序尝试所有未吊销密钥，任一匹配即通过（旧清单兼容）。
+1. 信封声明了 `key_id`：只接受**同 id** 的可信密钥；id 不存在 → 拒绝；id 已吊销 → 拒绝。
+2. 信封未声明 `key_id`：按顺序尝试所有未吊销密钥，任一匹配即通过。
 3. 全部密钥都已吊销：直接拒绝，不会退化为“无签名可用”。
 
-schema 2 journal 会记录验签实际命中的 `manifest_key_id`。更新器重新验签时：
-- 字段非空 → 只接受该 id 的密钥，并与签名清单中的 `key_id` 交叉核对；
-- 字段为空 → 表示签名清单未选择带 id 的密钥，按顺序尝试全部未吊销可信密钥；
-- v1 journal 不由 v2 兼容读取，不能按旧行为继续安装。
+schema 3 journal 会记录验签实际命中的 `manifest_key_id`。更新器重新验签时：
+- 字段非空 → 只接受该 id 的密钥，并与信封中的 `key_id` 交叉核对；
+- 字段为空 → 表示信封未选择带 id 的密钥，按顺序尝试全部未吊销可信密钥；
+- v1/v2 journal 不由 v3 兼容读取，不能按旧行为继续安装。
 
 ## 3. 生成本地密钥
 
@@ -42,22 +42,23 @@ relayup_sign keyid --public-key "$(cat keys/release-2025.public)"
 
 ## 4. 发布清单
 
-在清单根节点写 `key_id`，然后用对应私钥签名**清单原始字节**：
+密钥 id 只在信封层声明：payload 不携带 `key_id`（出现即拒绝），seal 时传 `--key-id` 写入信封：
 
 ```json
 {
   "version": "2.0.0",
   "build": 200,
-  "key_id": "release-2026-b",
-  "signature_url": "manifest.sig",
   "artifact": { "url": "payload", "sha256": "..." }
 }
 ```
 
 ```bash
-relayup_sign sign --key keys/release-2026.secret \
-  --input dist/manifest.json --output dist/manifest.sig
+relayup_sign seal --key keys/release-2026.secret \
+  --input dist/manifest.payload.json --output dist/manifest.json \
+  --key-id release-2026-b
 ```
+
+缺省不传 `--key-id` 时信封不带 `key_id`，表示接受 keyring 中任一可信公钥。
 
 ## 5. 客户端轮换步骤
 
@@ -65,8 +66,9 @@ relayup_sign sign --key keys/release-2026.secret \
 
 1. **准备期**：客户端只内置 A。先用 A 继续签清单，确保存量客户端正常。
 2. **重叠期**：发布内置 `{A, B}` 的版本。该版本仍然接受 A 签名的清单，
-   同时可以验 B。清单此时仍声明 `key_id=A`。
-3. **切换签名**：确认重叠期版本覆盖率达标后，把清单 `key_id` 改为 `B` 并用 B 签名。
+   同时可以验 B。清单信封此时仍声明 `key_id=A`。
+3. **切换签名**：确认重叠期版本覆盖率达标后，把信封的 `key_id` 改为 `B`
+   （`seal --key-id B`）并用 B 签名。
    未升级的客户端会验签失败，因此切换前必须确保旧版本已被覆盖或允许其停留在旧清单。
 4. **收尾**：下一个版本只内置 `{B}`；如需让旧客户端得到可读错误，可继续保留
    `!A=<base64>` 一段时间。
@@ -101,7 +103,7 @@ C ABI 使用 `relayup_manager_create_with_keys(options, provider, keys, len, &er
 
 ## 6. 自更新清单
 
-更新器自身的清单同样支持 `key_id`，验签走同一套策略。轮换更新器时：
+更新器自身的清单同样以统一信封流转、同样支持 `key_id`，验签走同一套策略。轮换更新器时：
 - 旧更新器必须已经内置新密钥（通常随重叠期版本一起发布）；
 - 交接给新更新器时，`handoff` 会把全部 `--public-key` 继续传下去。
 

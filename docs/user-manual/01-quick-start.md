@@ -9,7 +9,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `relayup_sign` | 生成 Ed25519 密钥、对清单做 detached 签名、验签 |
+| `relayup_sign` | 生成 Ed25519 密钥、签名/密封统一信封清单、验签 |
 | `relayup_demo` | 用本地目录模拟一次“检查 → 下载 → 暂存” |
 | `relayup_app` | 独立更新器，负责替换、回滚、重启 |
 | `relayup_integration` | 应用内接入示例：后台线程 + 事件队列 |
@@ -51,7 +51,7 @@ export PATH=/Users/lin/Projects/relayup/build:$PATH
 
 目录含义：
 
-- `feed/`：更新源，放 `manifest.json`、`manifest.sig` 和产物
+- `feed/`：更新源，放 `manifest.json`（v3 统一信封）和产物
 - `install/`：模拟的应用安装目录
 - `work/`：暂存、journal、锁文件等工作目录
 
@@ -70,7 +70,7 @@ relayup_sign keygen --out release-key --id manual-demo
 | 字段 | 含义 |
 | --- | --- |
 | `public_key` | Base64 Ed25519 公钥，配置进客户端 |
-| `key_id` | 密钥标识，用于轮换和清单里的 `key_id` |
+| `key_id` | 密钥标识，用于轮换和信封声明（`seal --key-id`） |
 | `public_key_spec` | `id=base64` 形式，便于同时配置多把公钥 |
 | `public_file` / `secret_file` | 公钥/私钥文件路径 |
 
@@ -117,16 +117,15 @@ shasum -a 256 feed/MyApp
 8677e9c0440bf1caaf6c7266d898313e68328d7f3a94d5f5f3f5abe16b1b44eb
 ```
 
-## 1.5 写清单并签名
+## 1.5 写清单并 seal 成信封
 
-`feed/manifest.json`：
+清单 payload `feed/manifest.payload.json`（v3 清单不再包含 `signature` / `signature_url` 字段）：
 
 ```json
 {
   "version": "1.1.0",
   "build": 2,
   "channel": "stable",
-  "signature_url": "manifest.sig",
   "release_notes": "用户手册演示版本",
   "artifact": {
     "url": "MyApp",
@@ -137,27 +136,24 @@ shasum -a 256 feed/MyApp
 }
 ```
 
-签名与验签：
+用 `seal` 对 payload 原始字节签名，输出自包含信封 `feed/manifest.json`：
 
 ```bash
-relayup_sign sign --key release-key.secret \
-  --input feed/manifest.json --output feed/manifest.sig
-
-relayup_sign verify --public-key "$(cat release-key.public)" \
-  --input feed/manifest.json --signature feed/manifest.sig
+relayup_sign seal --key release-key.secret \
+  --input feed/manifest.payload.json --output feed/manifest.json
 ```
 
 ![签名与验签实际输出](images/02-sign-verify.png)
 
-验签成功输出 `signature ok`。签名覆盖 `manifest.json` 的完整原始字节：签完后不要再改一个空格或换行，
-否则客户端会拒绝。改动清单后的实际错误见第 3 章。
+信封形态为 `{"relayup":1,"payload_b64":...,"signature_b64":...,"key_id":...}`，签名严格覆盖
+`payload_b64` 解码后的原始字节。需要按密钥 id 绑定时加 `--key-id manual-demo`；客户端只用内置/配置的
+公钥验签。改动清单后的实际错误见第 3 章。
 
 此时 feed 目录结构：
 
 ```text
 feed/
-  manifest.json
-  manifest.sig
+  manifest.json       # seal 产物：统一信封
   MyApp
 ```
 

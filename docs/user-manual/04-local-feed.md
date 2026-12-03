@@ -7,8 +7,7 @@
 
 ```text
 feed/
-  manifest.json
-  manifest.sig
+  manifest.json       # v3 统一信封（seal 产物）
   MyApp
 ```
 
@@ -57,12 +56,11 @@ cp install/MyApp "$W/MyApp.app/Contents/MacOS/MyApp"
 ```bash
 SIZE=$(stat -f%z "$W/feed/bin/MyApp")
 SHA=$(shasum -a 256 "$W/feed/bin/MyApp" | awk '{print $1}')
-cat > "$W/feed/manifest.json" <<EOF
+cat > "$W/feed/manifest.payload.json" <<EOF
 {
   "version": "1.1.0",
   "build": 2,
   "channel": "stable",
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "bin/MyApp",
     "size": $SIZE,
@@ -71,8 +69,8 @@ cat > "$W/feed/manifest.json" <<EOF
   }
 }
 EOF
-relayup_sign sign --key release-key.secret \
-  --input "$W/feed/manifest.json" --output "$W/feed/manifest.sig"
+relayup_sign seal --key release-key.secret \
+  --input "$W/feed/manifest.payload.json" --output "$W/feed/manifest.json"
 ```
 
 签名后设置环境变量并运行：
@@ -113,7 +111,7 @@ relayup_integration
 
 ## 4.4 已是最新版本
 
-把清单的 `version`/`build` 改成与当前程序相同，重新签名后再运行：
+把清单的 `version`/`build` 改成与当前程序相同，重新 seal 后再运行：
 
 ```text
 [ui] 正在检查更新…
@@ -138,7 +136,7 @@ relayup_integration
 
 - `缺少环境变量：RELAYUP_FEED / ...`：integration 没有设置齐环境变量。
 - `update available` 不出现：检查清单 `build` 是否大于当前 build，以及 `channel`/`architectures`/`minimum_os` 过滤。
-- 验签失败：确认客户端公钥与签名私钥匹配，清单签名后没有被改动。
+- 验签失败：确认客户端公钥与签名私钥匹配，信封 seal 后没有被改动。
 - 安装根不可写：普通用户模式要求安装根父目录可写；系统级目录改用第 6 章的 helper。
 
 `--apply` 完整流程需要应用配合健康握手，见第 7 章；未完成握手时更新器会回滚。

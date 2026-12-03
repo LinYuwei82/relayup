@@ -1,6 +1,6 @@
-# Linux 单文件覆盖更新（v2）
+# Linux 单文件覆盖更新（v3）
 
-本文说明 Linux 上更新单个可执行文件的方式。目录/资源包仍使用整目录事务替换，通用协议见 [v2-protocol.md](v2-protocol.md) 与 [state-machine.md](state-machine.md)。
+本文说明 Linux 上更新单个可执行文件的方式。目录/资源包仍使用整目录事务替换，通用协议见 [v3-protocol.md](v3-protocol.md) 与 [state-machine.md](state-machine.md)。
 
 ## 1. 适用场景与差异
 
@@ -64,6 +64,8 @@ ctest --test-dir build-linux --output-on-failure
 
 ## 4. 发布清单
 
+清单 payload（经 `relayup_sign seal` 封成信封后即为 `feed/manifest.json`）：
+
 ```json
 {
   "version": "1.2.0",
@@ -71,7 +73,6 @@ ctest --test-dir build-linux --output-on-failure
   "channel": "stable",
   "minimum_os": "22.04",
   "architectures": ["x86_64", "aarch64"],
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "bin/myapp",
     "size": 12345678,
@@ -81,11 +82,11 @@ ctest --test-dir build-linux --output-on-failure
 }
 ```
 
-单文件不要配置 `artifact.deltas`。发布端签名：
+单文件不要配置 `artifact.deltas`。发布端签名（seal 自包含信封，不再产出 detached 签名文件）：
 
 ```bash
-./build/relayup_sign sign --key release-key.secret \
-  --input feed/manifest.json --output feed/manifest.sig
+./build/relayup_sign seal --key release-key.secret \
+  --input feed/manifest.payload.json --output feed/manifest.json
 ```
 
 如果产物声明 `archive=true`，会进入目录模式，且必须在签名清单中提供与实际普通文件总字节一致的 `expanded_size`。
@@ -136,7 +137,7 @@ if (!ready)
     return 1; // 在提供服务前退出，让 supervisor 回滚
 ```
 
-初始化失败可调用 `report_update_failure(42, reason)` 后退出。普通非更新启动没有健康交接环境，不需要调用。不要创建安装目录健康标记文件；v2 只接受认证 IPC ready/failure。
+初始化失败可调用 `report_update_failure(42, reason)` 后退出。普通非更新启动没有健康交接环境，不需要调用。不要创建安装目录健康标记文件；v3 只接受认证 IPC ready/failure。
 
 ## 6. 执行与恢复流程
 
@@ -177,9 +178,9 @@ sudo platform/linux/install-helper.sh \
   --client-uid "$(id -u "$USER")" --client-gid "$(id -g "$USER")"
 ```
 
-脚本安装 helper、受保护的 `/etc/relayup/helper.json` 和 `relayup-helper.service`。helper protocol 2 请求只提交更新实体和 payload 引用；安装根、启动路径、公钥、资源上限和降权身份只来自 root 所有的配置。helper 先复制 payload 到特权事务目录，再对复制结果校验并安装。
+脚本安装 helper、受保护的 `/etc/relayup/helper.json` 和 `relayup-helper.service`。helper protocol 3 请求只提交更新实体和 payload 引用；安装根、启动路径、公钥、资源上限和降权身份只来自 root 所有的配置。helper 先复制 payload 到特权事务目录，再对复制结果校验并安装。
 
-直接调用更新器时，v2 CLI 至少需要：
+直接调用更新器时，v3 CLI 至少需要：
 
 ```bash
 ./build/relayup_app --apply /var/lib/myapp/journal-<update_id>.json \

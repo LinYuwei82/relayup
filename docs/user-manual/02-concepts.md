@@ -38,8 +38,7 @@
 
 ```text
 feed/
-  manifest.json
-  manifest.sig
+  manifest.json         # v3 统一信封（seal 产物）
   MyApp                 # artifact.url 指向的文件
 ```
 
@@ -50,8 +49,7 @@ macOS 上常见的 `.app` 内部可执行文件也属于这种形态。
 
 ```text
 feed/
-  manifest.json
-  manifest.sig
+  manifest.json         # v3 统一信封（seal 产物）
   payload/              # 整个目录会成为 install_root
 ```
 
@@ -61,6 +59,11 @@ feed/
 归档参与增量时另需 `artifact.tree_sha256`，用于复核解包/打补丁后的目标目录树。
 
 ## 2.4 清单字段
+
+v3 清单是**自包含 JSON 信封**：`{"relayup":1,"payload_b64":...,"signature_b64":...,"key_id":...}`。
+`signature_b64` 覆盖 `payload_b64` 解码后的原始字节；`key_id` 可选，声明后验签只接受同 id 的
+可信公钥（用 `seal --key-id` 写入）。payload 根上不允许出现 `signature` / `signature_url` /
+`key_id` 字段。下表描述 **payload** 内的字段：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
@@ -72,16 +75,14 @@ feed/
 | `architectures` | 否 | 允许的架构列表，如 `["arm64", "x86_64"]` |
 | `release_notes` | 否 | 展示给用户的更新说明 |
 | `release_notes_url` | 否 | 完整说明链接 |
-| `signature_url` | 条件 | detached 签名文件（通常为 `manifest.sig`）；与内联 `signature` 二选一 |
-| `signature` | 条件 | 清单内联的 Base64 detached 签名 |
 | `artifact.url` | 条件 | 产物相对路径或 URL；纯增量清单可省略，表示没有全量回退 |
 | `artifact.size` | 否 | 产物字节数；0 表示不单独校验大小（哈希仍必校验） |
 | `artifact.sha256` | 是 | 文件哈希或目录树哈希 |
+| `artifact.signature` | 否 | 产物字节上的独立 Ed25519 签名（与清单信封签名是两个不同签名域） |
 | `artifact.archive` | 否 | 是否为压缩包；为真时必须提供 `expanded_size` |
 | `artifact.expanded_size` | 条件 | 解包后普通文件总字节 |
 | `artifact.mirrors` | 否 | 备用下载地址 |
 | `artifact.deltas` | 否 | 增量补丁列表，见第 8 章 |
-| `key_id` | 否 | 选择用于验签的发布密钥 |
 
 清单的 `sha256` 与 `size` 会被客户端重新计算并比对，不能只依赖签名。
 
@@ -120,7 +121,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 
 ## 2.6 安全边界
 
-- 清单使用 Ed25519 detached 签名，公钥必须来自可信配置或编译进程序。
+- 清单为统一信封，信封内 Ed25519 签名覆盖 payload 原始字节，公钥必须来自可信配置或编译进程序。
 - journal 不能被用来扩大权限：安装根、启动路径和公钥都来自可信的 `ApplyPolicy` 或 helper 配置。
 - 普通用户模式不承诺抵御同权限本地攻击者；macOS/Windows 的系统级安装应使用特权 helper，
   Linux 只承诺用户级安装（系统级不在承诺范围）。

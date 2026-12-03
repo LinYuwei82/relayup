@@ -1,6 +1,6 @@
-# relayup v2 状态机
+# relayup v3 状态机
 
-本文描述主程序 `UpdateManager`、安装事务和更新器自更新三套状态。同步 API 通过 `UpdateState` 与互斥锁强制调用顺序；持久化安装状态则由 schema 2 journal 记录。协议升级与字段定义见 [v2-protocol.md](v2-protocol.md)。
+本文描述主程序 `UpdateManager`、安装事务和更新器自更新三套状态。同步 API 通过 `UpdateState` 与互斥锁强制调用顺序；持久化安装状态则由 schema 3 journal 记录。协议升级与字段定义见 [v3-protocol.md](v3-protocol.md)。
 
 ## 1. 主程序 UpdateManager
 
@@ -24,7 +24,7 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 | `Available` | 发现候选更新 | `download_and_stage(info)` / `check()` / `skip()` / `shutdown()` |
 | `Staging` | 复制/下载全量或增量产物 | `Verifying` / `Failed` / `Cancelled` |
 | `Verifying` | 校验大小、哈希和可选产物签名 | `Staged` / `Failed` |
-| `Staged` | payload 和 schema 2 交接 journal 已落盘 | `apply_and_relaunch(staged)` / `shutdown()` |
+| `Staged` | payload 和 schema 3 交接 journal 已落盘 | `apply_and_relaunch(staged)` / `shutdown()` |
 | `HandingOff` | 正在启动 updater 或 bootstrap | `Exited` / `Failed` |
 | `Exited` | 交接进程已启动 | 主程序必须退出 |
 | `Failed` | 操作失败，错误含 `stage` | 重新 `check()` / `skip()` / `shutdown()` |
@@ -40,7 +40,7 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 - `download_and_stage()` 只接受本次 `Available` 对应的信息。staging 位于 `work_root/stage-<version>`，每次从空目录开始。
 - 全量目录重算 `sha256_tree`，普通文件重算 `sha256_file`。归档必须先通过签名清单的 `expanded_size` 和实际解包资源限制。
 - 增量按当前 build 精确选择 `artifact.deltas` 基线；没有匹配基线时回退全量 `artifact.url`。文件替换、删除和 RLDP2 应用完成后必须匹配目标目录树哈希。
-- 清单绑定启用时，journal 保存已验签的 `manifest_raw`、签名和实际 key id。v2 安装必须提供可信公钥，没有“无签名旧 journal”分支。
+- 清单绑定启用时，journal 保存已验签的信封 payload 原始字节（wire 上为 `manifest_payload_b64` 规范 base64）、签名和实际 key id。v3 安装必须提供可信公钥，没有“无签名旧 journal”分支。
 - `apply_and_relaunch()` 要求 `Staged`、journal 和 updater/bootstrap 文件存在，并构造可信策略参数。成功只表示进程已拉起，不表示已经 committed；调用方必须立即退出。
 - `shutdown()` 幂等。后台接入顺序为停止接收任务、request stop、join、释放。
 
@@ -64,7 +64,7 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 
 journal 只描述已签名更新和恢复状态，不授权本地执行路径。直接模式由 `UpdateOptions` / 更新器参数形成 `ApplyPolicy`；bootstrap 原样转发；helper 从受保护的 `HelperConfig` 构造。`relaunch_exe` 必须是安装根内安全相对路径，安装根父目录必须可写，根目录、符号链接/reparse point 和越界路径会被拒绝。安装根内部的 payload 允许 POSIX 安全相对符号链接，但绝对/越界目标会被拒绝。
 
-helper protocol 2 请求只携带 `Journal + payload_path`。helper 先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；用户可写 staging 不会直接 rename 到系统安装目录。
+helper protocol 3 请求只携带 `Journal + payload_path`。helper 先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；用户可写 staging 不会直接 rename 到系统安装目录。
 
 ## 3. 安装事务状态
 
@@ -137,7 +137,7 @@ SelfCheck → StagingUpdater → WaitAck → ExitOld
 
 1. 同一事务同时只能有一个 apply/supervisor 锁持有者。
 2. `apply_and_relaunch()` 成功后主程序必须退出。
-3. v2 安装必须验证更新身份、签名清单和实际 payload；journal 中的路径字符串不是权限来源。
+3. v3 安装必须验证更新身份、签名清单和实际 payload；journal 中的路径字符串不是权限来源。
 4. 进入 `ready` 前必须完成安装卷物化和哈希复核。
 5. 未通过平台签名策略的新程序不得启动。
 6. ready 未持久化前，任何失败都必须能回滚；恢复只依据事务实体和已验证状态。

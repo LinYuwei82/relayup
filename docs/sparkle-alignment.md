@@ -1,13 +1,13 @@
-# 与 Sparkle 的设计对齐（relayup v2）
+# 与 Sparkle 的设计对齐（relayup v3）
 
 relayup 不复刻 Sparkle 的 macOS 实现，而是沿用其信任模型和安装时序，并用 C++23、跨平台进程隔离和持久化事务落实到 macOS / Windows / Linux。
 
 ## 1. 信任链
 
-| 信任点 | Sparkle 2 | relayup v2 |
+| 信任点 | Sparkle 2 | relayup v3 |
 |---|---|---|
 | 信任根 | app 内置 EdDSA 公钥 | 宿主注入 `Ed25519Verifier`，不从清单读取信任根 |
-| 清单签名 | appcast EdDSA | detached Ed25519 覆盖 `manifest.json` 原始字节，不做 JSON 规范化 |
+| 清单签名 | appcast EdDSA | 统一信封内 `signature_b64`，覆盖 payload（`manifest.json` 清单字节）原始字节，不做 JSON 规范化 |
 | 产物完整性 | 签名和哈希 | 清单 SHA-256、可选产物签名，安装层重新计算 |
 | 解包 | 安装器受控解包 | vendored libarchive/zlib 进程内解包，路径/类型/冲突/资源上限逐项检查 |
 | 解包后校验 | 安装器复核 | 目录树/文件哈希 + 签名清单 `expanded_size` |
@@ -16,7 +16,7 @@ relayup 不复刻 Sparkle 的 macOS 实现，而是沿用其信任模型和安�
 
 清单必须先验签再使用。主程序更新的 `artifact.signature` 签的是清单中的 `artifact.sha256` 字符串；更新器自更新的产物签名语义由 updater 清单路径处理。两者都不能替代实际字节哈希。
 
-schema 2 journal 携带签名清单是为了让安装层复核同一更新身份，不是给本地路径签名。`install_root`、启动程序、参数和权限只来自可信策略；`update_id` 把 product、清单原始字节和签名绑定到事务与健康 IPC。
+schema 3 journal 携带签名清单是为了让安装层复核同一更新身份，不是给本地路径签名。`install_root`、启动程序、参数和权限只来自可信策略；`update_id` 把 product、清单原始字节和签名绑定到事务与健康 IPC。
 
 ## 2. 安装层自校验
 
@@ -34,7 +34,7 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 
 ## 3. 进程与时序
 
-| 阶段 | Sparkle 2 | relayup v2 |
+| 阶段 | Sparkle 2 | relayup v3 |
 |---|---|---|
 | 检查 | appcast + 签名 | `UpdateManager::check` |
 | 下载 | driver 下载、校验 | Provider 下载/复制、Range 续传、受控解包、RLDP2 增量 |
@@ -66,4 +66,4 @@ schema 2 journal 携带签名清单是为了让安装层复核同一更新身份
 
 ## 6. 结论
 
-已对齐的是原则：内置公钥、字节级签名、安装层重算、可信安装策略、失败可恢复以及主程序与更新器隔离。v2 进一步把健康、跨卷物化、helper 权限和资源上限纳入同一事务协议。详细状态和升级步骤见 [state-machine.md](state-machine.md) 与 [v2-protocol.md](v2-protocol.md)。
+已对齐的是原则：内置公钥、字节级签名、安装层重算、可信安装策略、失败可恢复以及主程序与更新器隔离。v3 把清单签名统一为自包含信封，并延续 v2 纳入同一事务协议的健康、跨卷物化、helper 权限和资源上限。详细状态和升级步骤见 [state-machine.md](state-machine.md) 与 [v3-protocol.md](v3-protocol.md)。

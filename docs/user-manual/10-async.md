@@ -1,6 +1,6 @@
 # 10. 异步接入：后台线程 + 事件队列模式
 
-> 验证基线 0.3.9。本章描述的模式对应仓库内可运行示例
+> 验证基线 0.4.0。本章描述的模式对应仓库内可运行示例
 > [app/integration_main.cpp](../../app/integration_main.cpp)（`relayup_integration`）；
 > 状态机、取消与错误语义由 `ctest` 的 core/apply 域测试覆盖。模式本身未做 GUI 宿主 E2E。
 

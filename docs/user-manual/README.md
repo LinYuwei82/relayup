@@ -1,4 +1,4 @@
-# relayup 用户手册（验证基线 v0.3.9）
+# relayup 用户手册（验证基线 v0.4.0）
 
 relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验签、下载和暂存，独立更新器负责在
 主程序退出后替换文件、健康检查、失败回滚并重启。仓库同时提供命令行工具、演示程序、安装器页面
@@ -9,12 +9,12 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 
 ## 适用环境
 
-- 手册验证基线：0.3.9（当前仓库版本）
+- 手册验证基线：0.4.0（当前仓库版本）
 - 命令行示例与截图：macOS 15.8.3（24H241），arm64；示例二进制为仓库 `build/` 下当日构建的
   macOS arm64 工具
 - Windows/Linux 的运行时结论来自 `ci.yml` 的矩阵 E2E 与各自真机记录（Windows 11 / Ubuntu 22.04 /
   Debian 13），不代表逐条示例已在对应平台复跑
-- 0.3.9 发布包包含 Windows x64 与 Linux x86_64 产物；平台签名与 helper 的真机结论见第 6、9 章
+- 0.4.0 发布包尚未产出；发布计划包含 Windows x64 与 Linux x86_64 产物；平台签名与 helper 的真机结论见第 6、9 章
 - 仓库已配置 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，同仓 PR / push 会执行真实 HTTPS feed E2E；
   fork PR 拿不到 secrets，会跳过该作业
 
@@ -28,7 +28,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 
 | 能力 | 状态 | 依据 / 缺口 |
 | --- | --- | --- |
-| `relayup_sign` 生成密钥、签名、验签 | 已验证 | 第 3 章真机输出；`ci.yml` 三平台 E2E 每轮重新 keygen/sign/verify |
+| `relayup_sign` 生成密钥、seal 信封、验签 | 已验证 | 第 3 章真机输出；`ci.yml` 三平台 E2E 每轮重新 keygen/seal/verify |
 | keygen 私钥权限 | 已验证 | 创建即为 `0600`，见第 1、3 章真机输出 |
 | 文件源 feed + `relayup_demo` 暂存 | 已验证 | 第 4 章真机输出 |
 | `relayup_integration` 仅暂存模式 | 已验证 | `RELAYUP_APPLY=0`，见第 4 章 |
@@ -82,7 +82,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 
 - [ ] 能找到 `relayup_sign`、`relayup_demo`、`relayup_app`、`relayup_integration`、`relayup_delta`
 - [ ] 生成一对 Ed25519 发布密钥，并确认 `public_key_spec` 可用于配置
-- [ ] 写出一个 `manifest.json`，签名后 `relayup_sign verify` 返回 `signature ok`
+- [ ] 写出清单 payload，用 `relayup_sign seal` 生成信封 `manifest.json`，客户端配好公钥
 - [ ] 用 `relayup_demo` 对本地 feed 暂存成功，看到 `update available` 与 `dry run`
 - [ ] 用 `relayup_integration` 以 `RELAYUP_APPLY=0` 跑通检查、下载、暂存
 - [ ] 运行 `ctest`，确认 `relayup_c_abi_smoke` 通过（纯 C 调用 check + stage）
@@ -103,5 +103,5 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 - 仓库总览与 API：[README.md](../../README.md)
 - Linux 单文件更新：[docs/linux-single-file.md](../linux-single-file.md)
 - 密钥轮换：[docs/key-rotation.md](../key-rotation.md)
-- v2 协议差异：[docs/v2-protocol.md](../v2-protocol.md)
+- v3 统一信封协议：[docs/v3-protocol.md](../v3-protocol.md)
 - 发行说明：[docs/release-notes/README.md](../release-notes/README.md)

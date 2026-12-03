@@ -64,16 +64,19 @@ struct HttpResponse {
 
 1. 按顺序尝试 `manifest_url` 与 `manifest_urls`（去重）；每次尝试都重新校验 URL scheme。
 2. `GET` 到内存（`output_path` 为空），传输层在写入 body 前检查 `max_body_bytes`：
-   清单默认 8 MiB、签名默认 64 KiB，可在 `HttpProviderOptions` 调整。`FileSystemProvider`
-   对本地 `manifest.json` 和签名文件使用同一上限。
+   清单默认 `kMaxEnvelopeBytes`（信封文本 16 MiB），可在 `HttpProviderOptions` 调整
+   （`max_manifest_bytes`）。`FileSystemProvider` 对本地 `manifest.json` 使用同一上限。
 3. 复检 `final_url` 的 scheme。
 4. 非 `200`：可重试状态码（408/425/429/5xx）按 `max_attempts` 退避重试。
-5. `200`：把原始字节交给 `parse_manifest()`；JSON 解析有 64 层嵌套上限，解析失败直接返回，不换源（避免掩盖发布错误）。
-6. 若清单含 `signature_url`：按**成功清单地址**解析并再次校验 scheme，拉取签名资源，
-   去掉首尾空白后写入 `ManifestBundle::info.signature`；签名缺失/为空时换下一个清单地址。
-7. 验签由 `UpdateManager` 完成，签名覆盖的是清单的原始字节。
+5. `200`：把原始字节交给 `parse_manifest_envelope()` 解析 v3 统一信封（信封内自带
+   `payload_b64`/`signature_b64`，不再拉取 detached 签名资源）；JSON 解析有 64 层嵌套上限，
+   信封 base64 必须是规范拼写，payload 解码后 ≤ 8 MiB、签名 ≤ 64 KiB 且恰为 64 字节。
+   解析失败直接返回，不换源（避免掩盖发布错误）。
+6. 信封解码出的签名与 `key_id` 写入 `ManifestBundle::info`；`ManifestBundle::raw` 保存
+   payload 原始字节。
+7. 验签由 `UpdateManager` 完成，签名覆盖的是信封 payload 解码后的原始字节。
 
-`HttpProviderOptions::extra_headers` 会附加到上述所有请求（清单、签名、产物）。
+`HttpProviderOptions::extra_headers` 会附加到上述所有请求（清单、产物）。
 常见的私有源鉴权直接放在这里，例如：
 
 ```cpp
@@ -93,12 +96,12 @@ http.extra_headers = {{"Authorization", "Bearer <token>"}};
   同一 URL 重试，也不退避，但会继续尝试后续镜像，镜像列表有限，遍历完即返回最后一个错误。
 - 续传缓存按“URL + SHA 前缀”区分，换源不会错误复用另一个源的 `.part`。
 
-发布端签名流程见 README §8：`relayup_sign keygen` → `relayup_sign sign --input manifest.json`
-→ 生成 `manifest.sig`，清单内写 `"signature_url": "manifest.sig"`。
+发布端签名流程见 README §8：`relayup_sign keygen` → 写清单 payload → `relayup_sign seal
+--input manifest.payload.json --output manifest.json` 生成自包含信封。
 
 ### 3.2 重试与退避
 
-清单、detached 签名和产物下载共用 `HttpProviderOptions` 的重试参数。传输层契约以
+清单信封和产物下载共用 `HttpProviderOptions` 的重试参数。传输层契约以
 [include/relayup/http.h](../include/relayup/http.h) 的 `HttpTransport` 注释为准：瞬时故障标
 `retryable=true`，证书校验失败等确定性错误标 `false`。
 
@@ -334,7 +337,7 @@ Sparkle 的关键原则我们保持一致：**下载层不信任调用方路径�
 - `ExtractLimits` 按实际输出限制条目数、单文件、总展开字节和压缩比；超限立即中止并清理半成品。解包后的目录树哈希仍是最终完整性校验，不能替代过程限制。
 - 归档产物同时声明 `delta` 时，必须额外提供 `artifact.tree_sha256`（目标目录树哈希）；
   `sha256` 仍用于归档文件下载校验，增量结果按 `tree_sha256` 复核。
-- schema 2 journal 同时记录 `artifact_sha256`（目录树或单文件哈希）、`archive_sha256` 和 `archive_expanded_size`。普通文件产物记录 `install_mode=file` 与 `payload_file`，本地执行路径仍只来自 `ApplyPolicy`。
+- schema 3 journal 同时记录 `artifact_sha256`（目录树或单文件哈希）、`archive_sha256` 和 `archive_expanded_size`。普通文件产物记录 `install_mode=file` 与 `payload_file`，本地执行路径仍只来自 `ApplyPolicy`。
 - 文件级/二进制增量在 `UpdateManager::download_and_stage` 中完成：按当前 build 选择 `deltas` 基线 → 复制旧安装目录 → 逐文件下载替换或应用 RLDP2 补丁 → 执行删除 → 重算目录树哈希。`HttpProvider` 只负责单个增量文件/补丁的下载与哈希校验。
 - RLDP2 应用采用固定 64 KiB I/O 缓冲并校验结果哈希；生成器的 `memory_budget` 限制索引、窗口和 literal 缓冲。RLDP1 不再兼容。
 - 未实现：HTTP/2 调优；HTTP 认证头由 `extra_headers` 覆盖。代理与 SPKI pinning 已实现，

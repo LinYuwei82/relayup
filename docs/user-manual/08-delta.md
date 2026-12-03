@@ -58,11 +58,12 @@ relayup_delta --old old.bin --new new.bin --output demo.rdp \
 
 ## 8.3 写进清单
 
+以下是清单 payload（经 `relayup_sign seal` 封装成信封后即 feed 的 `manifest.json`）：
+
 ```json
 {
   "version": "1.2.0",
   "build": 32,
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
     "size": 0,

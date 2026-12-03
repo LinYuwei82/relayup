@@ -29,6 +29,12 @@ C ABI 是 relayup 面向 C++ 之外语言的稳定边界：调用方只依赖本
 ABI 5 的头文件重新编译，不能复用 ABI 4 时代的二进制结构体；`relayup_abi_version()` 返回 5，
 头文件与二进制不一致时启动即被拒绝。
 
+### 与 v3 清单信封（0.4.0）的关系
+
+C ABI 保持 5 不变：`relayup_options` 只暴露 `manifest_url` / `manifest_urls`，清单本身是
+v3 统一信封（见 [v3-protocol.md](v3-protocol.md)）还是旧形态都不穿透 ABI。宿主侧无需改动
+ABI 调用代码，但发布 feed 必须整套换成信封形态的 `manifest.json`。
+
 ## 2.1 平台签名降级开关（0.3.1）
 
 `relayup_options.allow_untrusted_platform_signature`（`int32_t`，追加在结构体末尾）控制平台签名校验模式：

@@ -1,16 +1,16 @@
 # relayup（C++23 更新框架：C++ API + 稳定 C ABI）
 
-relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 2 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
+relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 3 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 2、helper protocol 2、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.3.9。
-> v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
+> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.0。
+> v1/v2 journal、helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v3 统一信封协议](docs/v3-protocol.md)。
 > 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
 > 未验证：真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷；
 > Windows 服务命名管道真实替换仍待验证（UAC 一次性提权真实替换已在 Windows 11 / 12600K 真机完成）。
-> 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
+> 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
 
 ---
@@ -58,6 +58,7 @@ include/relayup/
   journal.h           主程序 ↔ 更新器的交接文件
   verifier.h          Ed25519 / 拒绝验签实现
   signer.h            Ed25519 密钥生成与签名
+  envelope.h          v3 统一信封解析/组装（清单线格式，规范 base64）
   provider.h          UpdateProvider / FileSystemProvider / 增量清单（多基线）
   http.h              HttpTransport / HttpProvider / TlsPolicy
   archive.h           进程内 ZIP/tar/tar.gz 受控解包与资源上限
@@ -84,6 +85,7 @@ src/                  对应实现；process/health 按平台编译
   update_manager.cpp / update_manager_stage.cpp / update_manager_apply.cpp 主程序门面：check / stage / handoff
   self_update.cpp     更新器自更新验签、stage 与 ack/abort 交接
   bootstrap.cpp       supervisor 锁、worker 监督与 pending 恢复
+  envelope.cpp        统一信封的规范 base64 校验、解析与组装
   health_common.cpp / health_posix.cpp / health_win.cpp  Unix socket / Windows named pipe 健康握手
   http_transport_mac.mm   macOS NSURLSession
   http_transport_win.cpp  Windows WinHTTP
@@ -97,7 +99,7 @@ app/
                       SCM/控制台外壳与命名管道服务拆分于 helper_win_*.cpp
   helper_main_linux.cpp Linux 特权助手：systemd + Unix domain socket
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
-  sign_main.cpp       发布端密钥生成 / 签名 / 验签工具
+  sign_main.cpp       发布端密钥生成 / 签名 / 信封密封（seal）/ 验签工具
   delta_main.cpp      relayup_delta：生成 RLDP2 二进制补丁与清单元数据
 assets/installer/     安装器本地页面（index.html + installer.css/js），随产物复制到 installer-ui/
 platform/macos/       LaunchDaemon plist 模板与特权助手安装/卸载脚本
@@ -109,7 +111,7 @@ tests/
   fake_worker.cpp     健康握手/回滚 E2E 的假业务进程
   test_main.cpp       用例调度入口
   test_core.cpp       SHA、JSON、journal、版本比较、锁、提交/回滚
-  test_manager.cpp    状态机、Ed25519、detached 签名、防降级
+  test_manager.cpp    状态机、Ed25519、统一信封签名、防降级
   test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
   test_webview_ui.cpp WebView 安装器协议、页面状态与流程转换
   test_helper_protocol.cpp 特权助手协议、配置校验与 journal 边界
@@ -245,7 +247,7 @@ if (checked && checked.value().available) {
 - Windows 提权安装器：`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，只从受保护配置构造
   `ApplyPolicy`，校验客户端后以桌面用户令牌重启应用；安装脚本同时配置 `relayup_boot --recover-pending`。
 - Linux 特权服务（实现参考，不在承诺范围）：`relayup_helper` + `relayup-helper.service` 以 systemd
-  常驻，通过 Unix socket 和 `SO_PEERCRED` 校验客户端。helper protocol 2 请求只携带更新实体与 payload
+  常驻，通过 Unix socket 和 `SO_PEERCRED` 校验客户端。helper protocol 3 请求只携带更新实体与 payload
   引用，不接受任意执行路径。Linux 唯一支持形态是用户级安装，系统级安装不受支持，见手册 9.2。
 - 三个平台的 helper 都先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
@@ -255,14 +257,15 @@ if (checked && checked.value().available) {
 - 平台签名：`require_platform_signature` 属于可信策略，更新器在新实体就位后、重启之前校验；失败自动回滚。
   0.3.1 起可用 `allow_untrusted_platform_signature` 显式降级：未签名/不受信只记录到 journal 与日志，
   清单 Ed25519 仍是硬门槛；默认保持严格。详见 [`docs/abi-contract.md`](docs/abi-contract.md#21-平台签名降级开关031)。
-- journal 签名绑定：主程序把 `check()` 验过的清单**原始字节 + 签名**写入 schema 2 journal；
+- journal 签名绑定：主程序把 `check()` 验过的清单**原始字节（信封 payload）+ 签名**写入 schema 3
+  journal（清单以 `manifest_payload_b64` 规范 base64 落盘）；
   更新器用可信 `--public-key`（可重复）重新验签，并核对 update_id、版本、build、产物哈希和 key id。
-  v2 缺公钥、旧 schema 或验签失败都会直接拒绝执行。
-- 密钥轮换：清单可声明 `key_id`，验签时只接受同 id 的可信密钥；未声明时依次尝试所有未吊销密钥（兼容旧清单）。
+  v3 缺公钥、旧 schema 或验签失败都会直接拒绝执行。
+- 密钥轮换：清单信封可声明 `key_id`（`seal --key-id`），验签时只接受同 id 的可信密钥；缺省不声明时依次尝试所有未吊销密钥。
   发布端用 `relayup_sign keyid` 生成指纹、`keygen --id` 输出 `id=base64` 规格。完整流程见
   [docs/key-rotation.md](docs/key-rotation.md)。
-- 完整状态机与恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)；v1 数据拒绝和成套升级步骤见
-  [docs/v2-protocol.md](docs/v2-protocol.md)。
+- 完整状态机与恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)；v1/v2 数据拒绝和成套升级步骤见
+  [docs/v3-protocol.md](docs/v3-protocol.md)。
 
 ### 5.1 应用内接入（后台线程 + 事件队列）
 
@@ -429,7 +432,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
   也计一次失败；`verify_downloaded_file` 的「未完成」分支为不可重试的 `InvalidState`。
 - 多 CDN：`manifest_urls` 依次回退清单；产物清单可写 `mirrors` / `urls` 数组，网络、HTTP、404 或哈希失败时按序切换，
   本地磁盘/权限错误与取消不会触发切换。
-- 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
+- 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单信封和产物两类请求上，适合私有源鉴权。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
 - 归档产物：清单里 `"archive": true` 时必须同时提供准确的 `expanded_size`。vendored libarchive/zlib 在进程内逐条解包，
   拒绝逃逸、绝对/越界链接、硬链接、特殊文件和规范化冲突，并按实际输出执行条目/字节/压缩比上限。
@@ -567,12 +570,12 @@ macOS LaunchDaemon、Linux systemd helper 和 Windows 安装脚本已接入启�
 
 ## 7. 安全模型
 
-v2 已实现：
+v3 已实现：
 
-- 清单原始字节 Ed25519 验签、updater 自更新验签、产物签名与目录树/文件哈希复核。
+- 清单统一信封 Ed25519 验签（签名严格覆盖信封 payload 原始字节）、updater 自更新验签、产物签名与目录树/文件哈希复核。
 - `update_id` 绑定 product、清单原始字节和签名；journal 不再是本地路径授权。
 - `ApplyPolicy` 要求绝对安装根、非文件系统根、安装根父目录可写和安全相对 `relaunch_exe`，并检查链接/reparse point。
-- helper protocol 2 只从受保护 HelperConfig 获取路径、公钥、降权身份和资源策略；payload 先复制到特权事务目录再校验。
+- helper protocol 3 只从受保护 HelperConfig 获取路径、公钥、降权身份和资源策略；payload 先复制到特权事务目录再校验。
 - payload 在安装卷物化并重算哈希，之后换入/备份/回滚全部同卷 rename；事务实体和 revision 用于崩溃恢复。
 - 归档在进程内使用固定 vendored 依赖，拒绝路径逃逸、绝对/越界链接、硬链接、特殊文件和冲突，并限制条目、单文件、总字节和压缩比；
   签名清单的 `expanded_size` 必须精确匹配实际输出。
@@ -612,7 +615,7 @@ Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12` 并配
 Debian 13 默认 GCC 14 可直接使用，无需额外指定编译器。
 `/etc/os-release` 的 `VERSION_ID` 用于 `minimum_os` 过滤。已在本机 Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022）完成构建和 `ctest`；CI 仍用于覆盖其余组合。
 
-单测覆盖 SHA/JSON、schema 2 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
+单测覆盖 SHA/JSON、schema 3 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
 健康 ready/failure/重连、rollback_pending、Ed25519 与密钥轮换、updater 自更新、HTTP 续传/重试、
 受控归档的路径/类型/冲突/截断/资源上限、RLDP2 畸形输入和有界内存、平台签名、helper 配置与权限边界、
 C ABI 5 与纯 C 冒烟测试。
@@ -623,25 +626,23 @@ C ABI 5 与纯 C 冒烟测试。
 
 ### 发布端签名流程
 
-发布清单使用 detached 签名：`manifest.json` 里写 `"signature_url": "manifest.sig"`，
-签名文件是 base64(Ed25519(manifest 原始字节))。客户端把公钥编译/配置进程序，绝不从清单读取。
-清单可声明 `key_id` 选择签名密钥；轮换与吊销步骤见 [docs/key-rotation.md](docs/key-rotation.md)。
+发布清单使用**统一信封**：先写未签名的清单 JSON，再用 `relayup_sign seal` 封成
+`{"relayup":1,"payload_b64","signature_b64","key_id"}` 形态的 `manifest.json`。签名严格覆盖
+payload 的原始字节，不再有 detached `manifest.sig` 或 `signature_url`。客户端把公钥编译/配置
+进程序，绝不从清单读取。信封可声明 `key_id` 选择签名密钥；轮换与吊销步骤见
+[docs/key-rotation.md](docs/key-rotation.md)。
 
 ```bash
 # 1. 生成密钥（secret 只留在发布机）
 ./build/relayup_sign keygen --out release-key
 
-# 2. 写清单（artifact.sha256 是产物哈希；目录产物为目录树哈希）
-#    注意：签名覆盖的是文件的完整原始字节，签完不要再改一个空格或换行
-./build/relayup_sign sign --key release-key.secret \
-  --input feed/manifest.json --output feed/manifest.sig
-
-# 3. 本地自检
-./build/relayup_sign verify --public-key "$(cat release-key.public)" \
-  --input feed/manifest.json --signature feed/manifest.sig
+# 2. 写清单 payload（artifact.sha256 是产物哈希；目录产物为目录树哈希）
+#    注意：签名覆盖的是 payload 的完整原始字节，seal 前不要再改一个空格或换行
+./build/relayup_sign seal --key release-key.secret \
+  --input feed/manifest.payload.json --output feed/manifest.json
 ```
 
-清单示例：
+清单 payload 示例（seal 后即成为 feed 中的 `manifest.json` 信封）：
 
 ```json
 {
@@ -653,7 +654,6 @@ C ABI 5 与纯 C 冒烟测试。
   "architectures": ["arm64", "x86_64"],
   "release_notes": "修复崩溃并提升启动速度",
   "release_notes_url": "https://example.com/notes/1.1.0",
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
     "size": 0,
@@ -666,13 +666,12 @@ C ABI 5 与纯 C 冒烟测试。
 如果 `artifact.archive=true`，还必须在签名清单中加入 `"expanded_size": <解包后普通文件总字节>`；
 缺字段或实际展开大小不一致都会拒绝安装。
 
-增量清单示例（`artifact.sha256` 仍是**目标**目录树哈希；`url` 可省略表示没有全量回退）：
+增量清单 payload 示例（`artifact.sha256` 仍是**目标**目录树哈希；`url` 可省略表示没有全量回退）：
 
 ```json
 {
   "version": "1.2.0",
   "build": 32,
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "payload",
     "size": 0,
@@ -759,10 +758,10 @@ SSH 只走密钥（BatchMode），凭据只读 `GH_TOKEN` / `GITEE_TOKEN`。
 发布顺序：
 
 ```bash
-git tag -a v0.3.9 -m "relayup v0.3.9"
-git push origin v0.3.9 && git push github v0.3.9
+git tag -a v0.4.0 -m "relayup v0.4.0"
+git push origin v0.4.0 && git push github v0.4.0
 # 等待 release.yml 的 tag 构建 + 三平台 ctest 全绿
-# 然后在 Actions 手动运行 release.yml，输入 tag=v0.3.9
+# 然后在 Actions 手动运行 release.yml，输入 tag=v0.4.0
 ```
 
 **发布硬门禁**：所有对外 macOS 产物必须完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订。
@@ -947,7 +946,7 @@ macOS 签名使用 hardened runtime；Windows 统一 SHA-256 摘要 + RFC3161 �
 本机生成可分发 macOS 产物（签名 + 公证硬门禁）：
 
 ```bash
-scripts/package-macos.sh --version v0.3.9 --output dist/v0.3.9
+scripts/package-macos.sh --version v0.4.0 --output dist/v0.4.0
 ```
 
 完整三平台发布使用 `scripts/release-local.sh`；`--unsigned` 仅用于本机自测，
@@ -959,8 +958,7 @@ scripts/package-macos.sh --version v0.3.9 --output dist/v0.3.9
 
 ```
 feed/
-  manifest.json
-  manifest.sig        # detached 签名
+  manifest.json       # v3 统一信封（seal 产物，自包含签名）
   payload/            # 目录产物，会变成 install_root
 ```
 
@@ -995,13 +993,12 @@ feed/
   --current-updater-build 1
 ```
 
-更新器清单格式（同样使用 detached 签名）：
+更新器清单格式（同样使用统一信封，payload 如下，经 `relayup_sign seal` 封装）：
 
 ```json
 {
   "version": "2.0.0",
   "build": 2,
-  "signature_url": "manifest.sig",
   "artifact": {
     "url": "relayup_app",
     "size": 123456,
@@ -1010,7 +1007,7 @@ feed/
 }
 ```
 
-`--updater-manifest` 旁边按文件名放置新更新器二进制，并为清单生成 `manifest.sig`。
+`--updater-manifest` 旁边按文件名放置新更新器二进制，并把清单 seal 成 v3 信封文件。
 缺少 `--public-key` 或验签失败时，旧更新器会记录日志并**跳过自更新**，继续用自身逻辑更新主程序。
 旧更新器会把新二进制复制到 `work/relayup-2.0.0/`，交接成功后由新更新器继续执行同一个 journal。
 
@@ -1185,8 +1182,9 @@ sudo platform/linux/install-helper.sh \
 
 ## 11. 已知限制 / 运维边界
 
-- **v2 是破坏性协议升级**：不兼容 v1 journal/helper、RLDP1 和旧健康文件；必须成套升级，详见
-  [v2-protocol.md](docs/v2-protocol.md)。这是明确的版本边界，不会静默回退。
+- **v3 是破坏性协议升级**：不兼容 v1/v2 journal/helper、RLDP1 和旧健康文件，也不再接受 v2 形态
+  清单（内嵌 `signature` / `signature_url`）；必须成套升级，详见
+  [v3-protocol.md](docs/v3-protocol.md)。这是明确的版本边界，不会静默回退。
 - **同权限攻击者不在普通模式保证范围内**：本地路径由可信 ApplyPolicy 提供，但普通用户模式不能抵御同权限
   本地攻击者篡改进程、配置或 staging；需要该威胁模型时必须使用特权 helper。
 - **单实例锁由内核释放**：POSIX 使用 `flock`，Windows 使用独占句柄；陈旧锁清理由恢复逻辑处理。
@@ -1207,8 +1205,9 @@ sudo platform/linux/install-helper.sh \
   [http-provider.md](docs/http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。
 - **符号链接边界**：POSIX 只保留目标为相对路径且不逃逸安装根的链接；Windows 更新包仍拒绝符号链接/reparse point，
   因此 Windows 产物不能携带链接，macOS `.app` framework 的 `Versions/Current` 等结构可直接打包。
-- **清单资源上限**：清单默认 8 MiB、签名默认 64 KiB、JSON 嵌套 64 层；超过即按非法清单拒绝，
-  需要更大清单时通过 `HttpProviderOptions` 调整，但本地 `FileSystemProvider` 始终使用固定上限。
+- **清单资源上限**：信封文本默认 16 MiB（`kMaxEnvelopeBytes`）、解码 payload ≤ 8 MiB、
+  签名 ≤ 64 KiB 且必须恰为 64 字节、JSON 嵌套 64 层；超过即按非法清单拒绝，
+  HTTP 侧可通过 `HttpProviderOptions::max_manifest_bytes` 调整，但本地 `FileSystemProvider` 始终使用固定上限。
 
 ---
 

@@ -1,5 +1,9 @@
 # relayup v2 协议与破坏性升级说明
 
+> **本文已被取代（0.4.0 起）。** 现行协议见 [v3-protocol.md](v3-protocol.md)。
+> v2 清单（内嵌 `signature` / `signature_url`）、journal schema 2 与 helper protocol 2
+> 在 v3 中一律 fail closed，不再被读取。保留本文仅作历史设计记录。
+
 v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2；当前版本 0.3.9**。
 
 ## 1. 破坏性变更与升级顺序

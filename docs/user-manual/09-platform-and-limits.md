@@ -4,7 +4,7 @@
 
 | 项目 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| 0.3.9 发布产物 | arm64 | x64 | x86_64 |
+| 0.4.0 发布产物 | arm64 | x64 | x86_64 |
 | 本机构建 + `ctest` | 已验证（macOS 15.8.3） | 已验证（Windows 11 / MSVC 2022） | 已验证（Ubuntu 22.04 / Debian 13） |
 | CI 构建 + `ctest` + 真实进程 E2E | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） |
 | 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；UAC 一次性提权真实替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
@@ -54,7 +54,7 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
   会明确写「线上版本低于本地」，与“已是最新”区分（手动检查、自动检查走同一路径）。
 - 撤版必须发布更高版本号/build：把线上 `manifest` 指回旧版本不会让已升级的用户回退，
   只会让客户端停留在当前版本。
-- v2 是破坏性协议升级，不兼容 v1 journal/helper、RLDP1 和旧健康文件，必须成套升级。
+- v3 是破坏性协议升级，不兼容 v1/v2 journal/helper、RLDP1、旧健康文件与 v2 形态清单，必须成套升级。
 - 普通用户模式不承诺抵御同权限本地攻击者；需要该威胁模型时使用特权 helper。
 - 框架不会强杀业务进程；文件占用或不协作退出会延长 `rollback_pending`，需要恢复入口。
 - 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
@@ -76,9 +76,9 @@ signature invalid: Ed25519 签名验证失败（公钥不匹配或内容被改�
 处理：
 
 1. 确认客户端公钥与签名私钥成对。
-2. 确认清单签名后没有被编辑器改动（包括空格、换行、BOM）。
+2. 确认信封 seal 后没有被编辑器改动（包括空格、换行、BOM，以及 `payload_b64`/`signature_b64` 的任何字符）。
 3. 使用 `key_id` 时确认密钥存在。
-4. 重新签名并再次执行 `relayup_sign verify`。
+4. 修改 payload 后用 `relayup_sign seal` 重新生成信封。
 
 ### helper 配置被拒绝
 
@@ -108,7 +108,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 - 清单 `build` 是否大于当前 build（只改 `version` 不够）。
 - `channel` 是否与客户端请求的渠道一致。
 - `minimum_os` / `architectures` 是否过滤掉了当前系统。
-- feed 的 `manifest.json` 与 `manifest.sig` 是否成对更新。
+- feed 的 `manifest.json`（统一信封）是否由最新 payload seal 生成。
 - 是否已经跳过该 build。
 
 ### 安装根不可写
@@ -138,7 +138,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册验证基线 0.3.9（当前仓库版本）；C ABI 版本 5；journal schema 2；helper protocol 2；
+- 手册验证基线 0.4.0（当前仓库版本）；C ABI 版本 5；journal schema 3；helper protocol 3；
   health protocol 2；RLDP2。各能力的具体依据见手册首页的验收状态表。
-- v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
+- v3 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。
