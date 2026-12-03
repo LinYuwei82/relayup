@@ -1,0 +1,300 @@
+{
+  "schema": 1,
+  "note": "C++ relayup 的 sha256_tree 是唯一真值。Rust 必须产生逐字节相同的记录序列：前缀 updater-tree-v1\\n，只记录文件/链接，按原始相对路径字节排序，文件写 rel\\0<sha256hex>\\n，链接写 rel\\0link:target\\n；目录不参与，非法 UTF-8 文件名按原始字节参与。expected.cpp 即该约定下的期望值。",
+  "vectors": [
+    {
+      "name": "relative_symlink_basic",
+      "description": "根目录文件 + 指向同目录文件的相对链接",
+      "platforms": [
+        "unix"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path": "app",
+          "content_b64": "YmluYXJ5Cg=="
+        },
+        {
+          "type": "symlink",
+          "path": "app-link",
+          "target": "app"
+        }
+      ],
+      "expected": {
+        "cpp": "c69ef18b94558e6c278737cc5a00311bc0330253b99904634ded1bbea84a2e45"
+      }
+    },
+    {
+      "name": "nested_dirs_and_multilevel_link",
+      "description": "多级目录、目录内相对链接、跨目录但仍在根内的相对链接",
+      "platforms": [
+        "unix"
+      ],
+      "entries": [
+        {
+          "type": "dir",
+          "path": "A"
+        },
+        {
+          "type": "dir",
+          "path": "A/B"
+        },
+        {
+          "type": "file",
+          "path": "A/B/tool",
+          "content_b64": "dG9vbAo="
+        },
+        {
+          "type": "symlink",
+          "path": "A/current",
+          "target": "B/tool"
+        },
+        {
+          "type": "file",
+          "path": "app",
+          "content_b64": "cm9vdC1hcHAK"
+        },
+        {
+          "type": "symlink",
+          "path": "A/B/up-app",
+          "target": "../../app"
+        }
+      ],
+      "expected": {
+        "cpp": "d2a9eac115f4d21e799ac78bbfbd5a176b40968be6bb1c4889a6fcb254419703"
+      }
+    },
+    {
+      "name": "empty_dirs",
+      "description": "空目录不参与哈希：含空目录与普通文件的树只剩文件记录",
+      "platforms": [
+        "unix",
+        "windows"
+      ],
+      "entries": [
+        {
+          "type": "dir",
+          "path": "empty"
+        },
+        {
+          "type": "dir",
+          "path": "nested"
+        },
+        {
+          "type": "dir",
+          "path": "nested/empty"
+        },
+        {
+          "type": "file",
+          "path": "root.txt",
+          "content_b64": "cm9vdAo="
+        }
+      ],
+      "expected": {
+        "cpp": "5c4c62c6943760ffd9090cd1304aa5ef73b1ef87ca060607f60bcefd490b41fa"
+      }
+    },
+    {
+      "name": "case_sensitive_names",
+      "description": "仅大小写不同的文件名，按字节序排序",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "requires_case_sensitive_fs": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "Readme",
+          "content_b64": "QQ=="
+        },
+        {
+          "type": "file",
+          "path": "readme",
+          "content_b64": "Qg=="
+        },
+        {
+          "type": "file",
+          "path": "README",
+          "content_b64": "Qw=="
+        }
+      ],
+      "expected": {
+        "cpp": "012b1e2df33c049a055eb22f5eb8c830a306fefc376ad447489b1d6f4bf5f6f6"
+      }
+    },
+    {
+      "name": "special_chars",
+      "description": "空格、中文、#、%、+、~ 等可移植特殊字符及带空格目录",
+      "platforms": [
+        "unix",
+        "windows"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path": "a file.txt",
+          "content_b64": "c3BhY2U="
+        },
+        {
+          "type": "file",
+          "path": "中文.txt",
+          "content_b64": "dW5pY29kZQ=="
+        },
+        {
+          "type": "file",
+          "path": "#hash.txt",
+          "content_b64": "aGFzaA=="
+        },
+        {
+          "type": "file",
+          "path": "100%+.txt",
+          "content_b64": "cGVyY2VudA=="
+        },
+        {
+          "type": "dir",
+          "path": "dir with space"
+        },
+        {
+          "type": "file",
+          "path": "dir with space/sub~1.txt",
+          "content_b64": "bmVzdGVk"
+        }
+      ],
+      "expected": {
+        "cpp": "e2fad7d350044f7066f26c4235de567ad6610bfe28b4371a6ff4c5c097aab616"
+      }
+    },
+    {
+      "name": "separator_backslash_name",
+      "description": "POSIX 文件名含反斜杠与冒号：字面 \\ 按原字节保留，不归一为 /",
+      "platforms": [
+        "unix"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path": "back\\slash.txt",
+          "content_b64": "YmFja3NsYXNo"
+        },
+        {
+          "type": "file",
+          "path": "colon:name.txt",
+          "content_b64": "Y29sb24="
+        },
+        {
+          "type": "dir",
+          "path": "sub"
+        },
+        {
+          "type": "file",
+          "path": "sub/normal.txt",
+          "content_b64": "bm9ybWFs"
+        }
+      ],
+      "expected": {
+        "cpp": "ea967b034b6ca122f37e92e1393d947d4dce5d6487ad5139087d1be2a8a8aeb7"
+      }
+    },
+    {
+      "name": "invalid_utf8_name",
+      "description": "非法 UTF-8 文件名按原始字节参与哈希；macOS 文件系统拒绝创建，仅 Linux 可跑",
+      "platforms": [
+        "linux"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path_b64": "YmFkLf8tbmFtZS50eHQ=",
+          "content_b64": "eA=="
+        },
+        {
+          "type": "file",
+          "path": "ok.txt",
+          "content_b64": "eQ=="
+        }
+      ],
+      "expected": {
+        "cpp": "6306e41f98386bdd2aed67eb3255973f694dee7b6971cb8cb209fe0667c02319"
+      }
+    },
+    {
+      "name": "windows_non_ascii_names",
+      "description": "Windows 场景：含非 ASCII 文件名与目录名（BMP 字符），路径按 UTF-8 generic 字节参与哈希",
+      "platforms": [
+        "windows"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path": "说明.txt",
+          "content_b64": "cmVhZG1lCg=="
+        },
+        {
+          "type": "dir",
+          "path": "数据"
+        },
+        {
+          "type": "file",
+          "path": "数据/éèü-测试.bin",
+          "content_b64": "cGF5bG9hZAo="
+        },
+        {
+          "type": "file",
+          "path": "naïve-Ünïcode.txt",
+          "content_b64": "dW5pY29kZQo="
+        },
+        {
+          "type": "file",
+          "path": "русский.txt",
+          "content_b64": "Y3lyaWxsaWMK"
+        },
+        {
+          "type": "dir",
+          "path": "空目录"
+        },
+        {
+          "type": "file",
+          "path": "ascii.txt",
+          "content_b64": "cGxhaW4K"
+        }
+      ],
+      "expected": {
+        "cpp": "e8f8fba6ee3d4f3b87dbcb440af65640ed2ef7b8cb1400d0b1ea49d83dab85ed"
+      }
+    },
+    {
+      "name": "utf8_byte_order_vs_utf16",
+      "description": "同一目录同时含非 BMP emoji 与 U+E000/U+F900：UTF-16 code unit 序把 emoji 排在私用区之前，UTF-8 字节序相反；旧 Windows 实现必然失败",
+      "platforms": [
+        "unix",
+        "windows"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "path": "a.txt",
+          "content_b64": "YQ=="
+        },
+        {
+          "type": "file",
+          "path": "x-.txt",
+          "content_b64": "cHJpdmF0ZQ=="
+        },
+        {
+          "type": "file",
+          "path": "x-豈.txt",
+          "content_b64": "Y29tcGF0"
+        },
+        {
+          "type": "file",
+          "path": "x-😀.txt",
+          "content_b64": "ZW1vamk="
+        }
+      ],
+      "expected": {
+        "cpp": "969804d5a9cc10256abe13d3da0be2c5ccb5b3fd595187c198ebbeed4cd478e3"
+      }
+    }
+  ]
+}

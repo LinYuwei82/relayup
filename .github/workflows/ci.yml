@@ -23,27 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 跨实现锁定：按固定提交检出 relayup-rs 的共享树哈希向量（分支/tag 会漂移）。
-      # 只在 Windows 与 Linux 两个 job 跑，避免拉长整体时长。
-      - name: Checkout relayup-rs vectors
-        if: matrix.os != 'macos-latest'
-        uses: actions/checkout@v4
-        with:
-          repository: LinYuwei82/relayup-rs
-          ref: 5448f39b9699b8ff97b048020728e5f9fe958e66
-          path: relayup-rs
-          sparse-checkout: crates/relayup-core/tests/vectors
-          persist-credentials: false
-
-      - name: Verify relayup-rs vectors
-        if: matrix.os != 'macos-latest'
-        shell: bash
-        run: |
-          set -euo pipefail
-          vectors="relayup-rs/crates/relayup-core/tests/vectors/tree_hash_vectors.json"
-          test -f "$vectors"
-          echo "tree hash vectors: $(wc -c < "$vectors") bytes"
-
+      # 共享向量（rollout 分桶、树哈希）已 vendor 进 tests/vectors/，与 relayup-rs
+      # 418be425f84687af928feb07991df2dc40606899 同步；两端算法变更时手动同步该目录。
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev zip unzip openssl
@@ -55,10 +36,6 @@ jobs:
         run: cmake --build build --config Debug --parallel 4
 
       - name: Test
-        env:
-          # 显式指定路径：文件缺失时向量测试必须失败，而不是静默跳过。
-          # macOS 留空（不设置），按平台跳过不适用向量。
-          RELAYUP_TREE_HASH_VECTORS: ${{ matrix.os != 'macos-latest' && format('{0}/relayup-rs/crates/relayup-core/tests/vectors/tree_hash_vectors.json', github.workspace) || '' }}
         run: ctest --test-dir build -C Debug --output-on-failure
 
       # 真实进程端到端：签名清单 → demo 暂存 → updater 换入 → 健康握手 → 提交/回滚/篡改拒绝。

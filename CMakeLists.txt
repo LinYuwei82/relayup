@@ -205,13 +205,14 @@ target_link_libraries(relayup_tests PRIVATE relayup_core)
 target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_dependencies(relayup_tests relayup_fake_worker)
 # 灰度分桶共享向量由 relayup-rs 维护，C++ 测试消费同一份 JSON 锁定两端算法一致。
-# 默认取同级 checkout；也可用 -DRELAYUP_ROLLOUT_VECTORS=<path> 或同名环境变量覆盖。
+# 向量已 vendor 进 tests/vectors/（来自 relayup-rs 418be425f84687af928feb07991df2dc40606899，
+# 2026-12-01），两端算法变更时需手动同步；也可用 -DRELAYUP_ROLLOUT_VECTORS=<path> 覆盖。
 set(RELAYUP_ROLLOUT_VECTORS
-    "${CMAKE_CURRENT_SOURCE_DIR}/../relayup-rs/crates/relayup-core/tests/vectors/rollout_buckets.json"
-    CACHE FILEPATH "relayup-rs 维护的 rollout 分桶共享向量")
-# 树哈希共享向量同样由 relayup-rs 维护，C++ 侧逐组物化后比对 expected.cpp。
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/rollout_buckets.json"
+    CACHE FILEPATH "rollout 分桶共享向量（vendored，来自 relayup-rs）")
+# 树哈希共享向量同样 vendor 进仓库，C++ 侧逐组物化后比对 expected。
 set(RELAYUP_TREE_HASH_VECTORS_DEFAULT
-    "${CMAKE_CURRENT_SOURCE_DIR}/../relayup-rs/crates/relayup-core/tests/vectors/tree_hash_vectors.json")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/tree_hash_vectors.json")
 set(RELAYUP_TREE_HASH_VECTORS
     "${RELAYUP_TREE_HASH_VECTORS_DEFAULT}"
     CACHE FILEPATH "relayup-rs 维护的树哈希共享向量")
