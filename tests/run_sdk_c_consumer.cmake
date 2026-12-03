@@ -1,5 +1,11 @@
 # 纯 C 消费者冒烟：把当前构建安装成 SDK，再用只启用 C 语言的消费者
 # find_package(relayup) 并走 check/stage，验证 package config 自动选中 C++ 链接器。
+# sanitizer 构建下跳过：消费者子构建不携带 sanitizer 标志，链接经 sanitizer
+# 插桩的 relayup_core 会出现运行时符号未解析；SDK 契约由非 sanitizer 构建验证。
+if(DEFINED SKIP_CONSUMER_WHEN_SANITIZE AND NOT "${SKIP_CONSUMER_WHEN_SANITIZE}" STREQUAL "")
+  message("跳过 SDK consumer 冒烟：当前构建启用了 sanitizer")
+  return()
+endif()
 foreach(var BUILD_DIR SOURCE_DIR FIXTURE_TOOL UPDATER SDK_PREFIX CONSUMER_BUILD FIXTURE)
   if(NOT DEFINED ${var} OR "${${var}}" STREQUAL "")
     message(FATAL_ERROR "缺少参数 ${var}")

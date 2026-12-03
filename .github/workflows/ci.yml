@@ -55,6 +55,36 @@ jobs:
         if: runner.os == 'Linux'
         run: bash platform/linux/smoke-test.sh
 
+  sanitize:
+    name: ASan + UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-sanitize --parallel 4
+
+      # 全量 ctest 在插桩构建下运行：内存越界/UAF/UB 即时致命。
+      # - vendored tweetnacl 源级豁免 UBSan（负值左移 UB，见 CMakeLists）；
+      # - SDK consumer 冒烟自动跳过（子构建不携带 sanitizer 标志）；
+      # - detect_leaks 关闭：套件大量派生子进程（updater/bootstrap）且 macOS
+      #   不支持 LSan，泄漏检查留给单独的专用 job，不阻塞内存安全门禁。
+      - name: Test
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+          ASAN_OPTIONS: detect_leaks=0
+        run: ctest --test-dir build-sanitize -C Debug --output-on-failure
+
   https-e2e:
     name: real HTTPS feed E2E
     # fork PR 拿不到 secrets，直接不跑；同仓 PR / push 才进入凭据检查。

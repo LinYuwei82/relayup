@@ -86,11 +86,17 @@ add_library(relayup_core STATIC
   src/update_manager_apply.cpp
   src/update_state.cpp
   src/auto_check.cpp
-  src/ui.cpp
-  src/webview_ui.cpp
   src/self_update.cpp
   src/bootstrap.cpp
 )
+
+# UI 层独立成可选静态库：更新器、纯 C ABI 与精简宿主无需链接控制台/WebView 代码。
+add_library(relayup_ui STATIC
+  src/ui.cpp
+  src/webview_ui.cpp
+)
+target_link_libraries(relayup_ui PUBLIC relayup_core)
+set_target_properties(relayup_ui PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(APPLE)
   enable_language(OBJCXX)
@@ -142,6 +148,10 @@ target_compile_definitions(relayup_core PRIVATE
   "RELAYUP_BUILD_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
   "RELAYUP_BUILD_PLATFORM=\"${CMAKE_SYSTEM_NAME}\""
   "RELAYUP_BUILD_ARCH=\"${CMAKE_SYSTEM_PROCESSOR}\"")
+# tweetnacl（Ed25519 参考实现）存在已知的负值左移 UB；vendored crypto 源码
+# 不参与 UBSan 硬门禁，避免 sanitizer 构建被第三方源码打断。未开 sanitizer 时该选项无副作用。
+set_source_files_properties(third_party/tweetnacl/tweetnacl.c PROPERTIES
+  COMPILE_OPTIONS "-fno-sanitize=undefined")
 
 add_executable(relayup_app app/relayup_main.cpp)
 target_link_libraries(relayup_app PRIVATE relayup_core)
@@ -200,7 +210,7 @@ add_executable(relayup_tests
   tests/test_apply_recovery.cpp
   tests/test_bootstrap.cpp
 )
-target_link_libraries(relayup_tests PRIVATE relayup_core)
+target_link_libraries(relayup_tests PRIVATE relayup_core relayup_ui)
 # 测试直接覆盖 http_security 的代理解析与 SPKI 提取逻辑。
 target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_dependencies(relayup_tests relayup_fake_worker)
@@ -259,7 +269,13 @@ add_test(NAME relayup_c_abi_smoke
 # 安装后的 SDK 冒烟：纯 C 项目（LANGUAGES C）通过 find_package(relayup)
 # 链接 relayup::relayup_core 并执行 check/stage，验证 package config 已能让
 # 调用方免设 LINKER_LANGUAGE。仅在 UNIX（macOS/Linux）注册。
+# sanitizer 构建下跳过（子构建无法链接插桩后的静态库，见 run_sdk_c_consumer.cmake）。
 if(UNIX)
+  if(CMAKE_CXX_FLAGS MATCHES "fsanitize")
+    set(RELAYUP_SDK_CONSUMER_SKIP_ARG "-DSKIP_CONSUMER_WHEN_SANITIZE=1")
+  else()
+    set(RELAYUP_SDK_CONSUMER_SKIP_ARG "")
+  endif()
   add_test(NAME relayup_sdk_c_consumer
     COMMAND ${CMAKE_COMMAND}
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
@@ -270,6 +286,7 @@ if(UNIX)
       -DSDK_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/install
       -DCONSUMER_BUILD=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/build
       -DFIXTURE=${CMAKE_CURRENT_BINARY_DIR}/sdk-c-consumer/fixture
+      ${RELAYUP_SDK_CONSUMER_SKIP_ARG}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sdk_c_consumer.cmake)
 endif()
 
@@ -303,7 +320,7 @@ if(RELAYUP_ENABLE_FUZZ)
 endif()
 
 # 安装器 WebView 资源随构建产物分发；宿主把 installer-ui 目录装进 WKWebView/WebView2。
-add_custom_command(TARGET relayup_core POST_BUILD
+add_custom_command(TARGET relayup_ui POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/assets/installer"
           "$<TARGET_FILE_DIR:relayup_core>/installer-ui"
@@ -322,7 +339,7 @@ include(CMakePackageConfigHelpers)
 install(DIRECTORY include/relayup
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-install(TARGETS relayup_core relayup_zlib archive_static
+install(TARGETS relayup_core relayup_ui relayup_zlib archive_static
   EXPORT relayupTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
