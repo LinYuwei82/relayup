@@ -190,39 +190,57 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(relayup_helper PRIVATE relayup_core)
 endif()
 
+# ---------------------------------------------------------------------------
+# 测试按域拆分：core / http / archive / apply 四个二进制，ctest -j 并行执行，
+# 故障域隔离（apply 域大量派生真实子进程，不再拖慢其它域的反馈）。
+# 共享入口 run_test_suite 位于 test_support.h。
+# ---------------------------------------------------------------------------
 enable_testing()
 add_executable(relayup_fake_worker tests/fake_worker.cpp)
 target_link_libraries(relayup_fake_worker PRIVATE relayup_core)
 
-add_executable(relayup_tests
-  tests/test_main.cpp
+add_executable(relayup_tests_core
+  tests/test_main_core.cpp
   tests/test_core.cpp
   tests/test_manager.cpp
   tests/test_manager_features.cpp
   tests/test_tree_hash_vectors.cpp
+  tests/test_protocol_vectors.cpp
+  tests/test_webview_ui.cpp
+  tests/test_helper_protocol.cpp
+  tests/test_platform_isolation.cpp
+  tests/test_security.cpp
+  tests/test_bootstrap.cpp
+)
+add_executable(relayup_tests_http
+  tests/test_main_http.cpp
+  tests/test_http.cpp
+  # test_http 的 HTTP 增量用例复用归档 fixture 构造 ZIP 产物。
+  tests/archive_fixtures.cpp
+)
+add_executable(relayup_tests_archive
+  tests/test_main_archive.cpp
   tests/test_archive_delta.cpp
   tests/archive_fixtures.cpp
   tests/test_archive_security.cpp
   tests/test_delta_streaming.cpp
-  tests/test_http.cpp
-  tests/test_platform_isolation.cpp
-  tests/test_security.cpp
-  tests/test_webview_ui.cpp
-  tests/test_helper_protocol.cpp
-  tests/test_protocol_vectors.cpp
-  tests/test_apply_recovery.cpp
-  tests/test_bootstrap.cpp
 )
-target_link_libraries(relayup_tests PRIVATE relayup_core relayup_ui)
-# 协议向量测试包含 src/health_internal.h（detail::health_message 属内部 API）。
-target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-# 协议共享向量（health v2 消息、helper v2 请求/回复）vendor 在 tests/vectors/，
-# 与 relayup-rs 同步；RELAYUP_PROTOCOL_VECTORS 环境变量可覆盖。
-target_compile_definitions(relayup_tests PRIVATE
-  "RELAYUP_PROTOCOL_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/protocol_vectors.json\"")
-# 测试直接覆盖 http_security 的代理解析与 SPKI 提取逻辑。
-target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-add_dependencies(relayup_tests relayup_fake_worker)
+add_executable(relayup_tests_apply
+  tests/test_main_apply.cpp
+  tests/test_apply_recovery.cpp
+)
+
+foreach(test_suite core http archive apply)
+  target_link_libraries(relayup_tests_${test_suite} PRIVATE relayup_core relayup_ui)
+  # 协议向量测试包含 src/health_internal.h；http 域直接覆盖 http_security 内部逻辑。
+  target_include_directories(relayup_tests_${test_suite} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_dependencies(relayup_tests_${test_suite} relayup_fake_worker)
+  if(WIN32)
+    # 自签证书测试用 Winsock 探测本地端口。
+    target_link_libraries(relayup_tests_${test_suite} PRIVATE ws2_32 psapi)
+  endif()
+endforeach()
+
 # 灰度分桶共享向量由 relayup-rs 维护，C++ 测试消费同一份 JSON 锁定两端算法一致。
 # 向量已 vendor 进 tests/vectors/（来自 relayup-rs 418be425f84687af928feb07991df2dc40606899，
 # 2026-12-01），两端算法变更时需手动同步；也可用 -DRELAYUP_ROLLOUT_VECTORS=<path> 覆盖。
@@ -235,23 +253,27 @@ set(RELAYUP_TREE_HASH_VECTORS_DEFAULT
 set(RELAYUP_TREE_HASH_VECTORS
     "${RELAYUP_TREE_HASH_VECTORS_DEFAULT}"
     CACHE FILEPATH "relayup-rs 维护的树哈希共享向量")
-target_compile_definitions(relayup_tests PRIVATE
+# 协议共享向量（health v2 消息、helper v2 请求/回复）vendor 在 tests/vectors/，
+# 与 relayup-rs 同步；RELAYUP_PROTOCOL_VECTORS 环境变量可覆盖。
+target_compile_definitions(relayup_tests_core PRIVATE
   "RELAYUP_ROLLOUT_VECTORS=\"${RELAYUP_ROLLOUT_VECTORS}\""
-  "RELAYUP_TREE_HASH_VECTORS=\"${RELAYUP_TREE_HASH_VECTORS}\"")
+  "RELAYUP_TREE_HASH_VECTORS=\"${RELAYUP_TREE_HASH_VECTORS}\""
+  "RELAYUP_PROTOCOL_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/protocol_vectors.json\"")
 # 构建期显式覆盖了默认路径时，文件缺失必须让测试失败而不是静默跳过。
 if(NOT RELAYUP_TREE_HASH_VECTORS STREQUAL RELAYUP_TREE_HASH_VECTORS_DEFAULT)
-  target_compile_definitions(relayup_tests PRIVATE RELAYUP_TREE_HASH_VECTORS_EXPLICIT=1)
+  target_compile_definitions(relayup_tests_core PRIVATE RELAYUP_TREE_HASH_VECTORS_EXPLICIT=1)
 endif()
+# 安装脚本的 profile 复用/保留清理逻辑（临时目录模拟 C:\Users，不需要管理员）。
 if(WIN32)
-  # 自签证书测试用 Winsock 探测本地端口。
-  target_link_libraries(relayup_tests PRIVATE ws2_32 psapi)
-  # 安装脚本的 profile 复用/保留清理逻辑（临时目录模拟 C:\Users，不需要管理员）。
   add_test(NAME relayup_windows_helper_profile
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_helper_profile.ps1")
 endif()
-add_test(NAME relayup_tests COMMAND relayup_tests)
-set_tests_properties(relayup_tests PROPERTIES
+add_test(NAME relayup_tests_core COMMAND relayup_tests_core)
+add_test(NAME relayup_tests_http COMMAND relayup_tests_http)
+add_test(NAME relayup_tests_archive COMMAND relayup_tests_archive)
+add_test(NAME relayup_tests_apply COMMAND relayup_tests_apply)
+set_tests_properties(relayup_tests_core PROPERTIES
   ENVIRONMENT "RELAYUP_INSTALLER_ASSETS=${CMAKE_CURRENT_SOURCE_DIR}/assets/installer")
 
 # 纯 C 冒烟测试：只包含公开头文件 ffi.h，验证 C ABI 版本、check 与 stage。

@@ -72,6 +72,32 @@ namespace relayup_tests {
 
 inline int failures = 0;
 
+// 各测试域拆分为独立二进制（core/http/archive/apply）后的公共入口：
+// 固定 umask、兜底异常报告与统一的通过/失败输出。
+inline int run_test_suite(const char *suite_name, void (*body)())
+{
+#if !defined(_WIN32)
+    // 特权目录/配置校验要求禁止组写入；固定 umask，避免 umask 002 的环境
+    // 让临时目录与文件默认带组写权限。
+    ::umask(022);
+#endif
+    try {
+        body();
+    } catch (const std::exception &error) {
+        std::cerr << "unhandled exception: " << error.what() << "\n";
+        return 99;
+    } catch (...) {
+        std::cerr << "unhandled non-standard exception\n";
+        return 98;
+    }
+    if (failures == 0) {
+        std::cout << "all " << suite_name << " tests passed\n";
+        return 0;
+    }
+    std::cerr << failures << " test(s) failed\n";
+    return 1;
+}
+
 #define CHECK(condition)                                                                   \
     do {                                                                                   \
         if (!(condition)) {                                                                \
