@@ -93,7 +93,8 @@ app/
   integration_main.cpp 应用内接入示例：后台线程 + 事件队列 + 取消
   relayup_main.cpp    更新器入口：ack/lock/wait/self-update/apply
   helper_main.cpp     macOS 特权助手：XPC Mach service 入口
-  helper_main_win.cpp Windows 一次性提权安装器：可信 HelperConfig + UAC
+  helper_main_win.cpp Windows 特权助手入口：一次性提权安装（可信 HelperConfig + UAC）；
+                      SCM/控制台外壳与命名管道服务拆分于 helper_win_*.cpp
   helper_main_linux.cpp Linux 特权助手：systemd + Unix domain socket
   bootstrap_main.cpp  稳定 bootstrapper 入口：监督 worker、超时与兜底恢复
   sign_main.cpp       发布端密钥生成 / 签名 / 验签工具

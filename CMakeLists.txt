@@ -178,7 +178,9 @@ if(APPLE)
   target_link_libraries(relayup_helper PRIVATE relayup_core ${SECURITY_FRAMEWORK})
 elseif(WIN32)
   # 服务优先：同一二进制可由 SCM 以专用低权账户启动；一次性 UAC 模式由客户端显式 runas。
-  add_executable(relayup_helper app/helper_main_win.cpp)
+  # 外壳拆分：入口/UAC 流程、共享工具、命名管道服务、SCM/控制台外壳。
+  add_executable(relayup_helper app/helper_main_win.cpp
+    app/helper_win_common.cpp app/helper_win_pipe.cpp app/helper_win_service.cpp)
   target_link_libraries(relayup_helper PRIVATE relayup_core advapi32)
   target_link_options(relayup_helper PRIVATE
     "/MANIFESTUAC:level='asInvoker' uiAccess='false'")
