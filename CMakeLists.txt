@@ -209,10 +209,17 @@ add_executable(relayup_tests
   tests/test_security.cpp
   tests/test_webview_ui.cpp
   tests/test_helper_protocol.cpp
+  tests/test_protocol_vectors.cpp
   tests/test_apply_recovery.cpp
   tests/test_bootstrap.cpp
 )
 target_link_libraries(relayup_tests PRIVATE relayup_core relayup_ui)
+# 协议向量测试包含 src/health_internal.h（detail::health_message 属内部 API）。
+target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# 协议共享向量（health v2 消息、helper v2 请求/回复）vendor 在 tests/vectors/，
+# 与 relayup-rs 同步；RELAYUP_PROTOCOL_VECTORS 环境变量可覆盖。
+target_compile_definitions(relayup_tests PRIVATE
+  "RELAYUP_PROTOCOL_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/protocol_vectors.json\"")
 # 测试直接覆盖 http_security 的代理解析与 SPKI 提取逻辑。
 target_include_directories(relayup_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_dependencies(relayup_tests relayup_fake_worker)

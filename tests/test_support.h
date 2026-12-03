@@ -682,6 +682,7 @@ void test_multi_cdn();
 void test_channel_rollout();
 void test_rollout_bucket_vectors();
 void test_tree_hash_vectors();
+void test_protocol_vectors();
 void test_delta_update();
 void test_delta_unicode_paths();
 void test_binary_delta_patch();
