@@ -8,6 +8,8 @@
 #include <iostream>
 #include <thread>
 
+using namespace relayup;
+
 namespace relayup_helper_win {
 
 namespace {

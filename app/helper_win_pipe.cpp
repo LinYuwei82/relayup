@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+using namespace relayup;
+
 namespace relayup_helper_win {
 
 namespace {

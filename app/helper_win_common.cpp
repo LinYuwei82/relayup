@@ -14,6 +14,8 @@
 #include <iostream>
 #include <iterator>
 
+using namespace relayup;
+
 namespace relayup_helper_win {
 
 namespace {
