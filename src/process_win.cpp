@@ -89,11 +89,20 @@ Result<std::vector<wchar_t>> make_environment_block(const SpawnEnvironment &over
 {
     EnvironmentMap values;
     if (windows_token != nullptr) {
+        // 低权限服务账户直接读取桌面用户的注册表环境会得到 ERROR_ACCESS_DENIED；
+        // 临时以该用户身份调用 CreateEnvironmentBlock，读取的是用户自己的 hive。
+        const bool impersonating = ImpersonateLoggedOnUser(static_cast<HANDLE>(windows_token)) != FALSE;
         wchar_t *raw = nullptr;
-        if (!CreateEnvironmentBlock(reinterpret_cast<void **>(&raw),
-                                    static_cast<HANDLE>(windows_token), FALSE))
-            return make_error(ErrorCode::Internal, "读取桌面用户环境失败", "spawn", false,
-                              static_cast<int>(GetLastError()));
+        const BOOL loaded =
+            CreateEnvironmentBlock(reinterpret_cast<void **>(&raw),
+                                   static_cast<HANDLE>(windows_token), FALSE);
+        const DWORD error = loaded ? ERROR_SUCCESS : GetLastError();
+        if (impersonating) RevertToSelf();
+        if (!loaded) {
+            return make_error(ErrorCode::Internal,
+                              "读取桌面用户环境失败（GetLastError=" + std::to_string(error) + "）",
+                              "spawn", false, static_cast<int>(error));
+        }
         parse_environment_block(values, raw);
         DestroyEnvironmentBlock(raw);
     } else {

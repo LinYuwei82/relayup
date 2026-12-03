@@ -310,6 +310,9 @@ int run_pipe_server(const HelperConfig &config, HANDLE stop_event)
         CloseHandle(overlapped.hEvent);
 
         handle_pipe_client(pipe, stop_event, config);
+        // FlushFileBuffers 会等待客户端读走已写入的回复；否则紧随其后的
+        // DisconnectNamedPipe 可能丢弃仍在管道缓冲区中的回复正文。
+        (void)FlushFileBuffers(pipe);
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
     }
