@@ -129,7 +129,7 @@ RLDP2 包含 magic、old/new size、结果 SHA-256 和 copy/insert/EOF 操作流
 
 ## 7. C ABI 与 AGPL 对应源码
 
-本仓库只提供 C++ 核心与稳定 C ABI（`include/relayup/ffi.h`），Rust 绑定由独立仓库
+本仓库只提供 C++ 核心与稳定 C ABI（`include/relayup/ffi.h`），Rust 实现由独立仓库
 [relayup-rs](https://github.com/LinYuwei82/relayup-rs) 维护，不再随本仓库发布 crate。
 `ctest` 中的 `relayup_c_abi_smoke` 用纯 C 程序验证 ABI 版本、`check` 与 `download_and_stage`。
 

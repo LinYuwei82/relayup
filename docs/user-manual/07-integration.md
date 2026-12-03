@@ -74,8 +74,8 @@ C++ 之外的宿主语言通过 `include/relayup/ffi.h` 的稳定 C ABI 接入�
 - `relayup_manager` 不是线程安全的；只有 `relayup_manager_cancel` 可以在其他线程调用。
 - 进度回调 `relayup_progress_fn` 在下载线程触发，回调里不要阻塞、不要销毁管理器。
 
-Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑定）。字段演进规则、错误码、
-内存所有权与回调线程模型的完整约定见仓库 `docs/abi-contract.md`。
+Rust 用户使用独立维护的 relayup-rs（独立的 Rust 实现，不是对本 C ABI 的绑定）。本仓库 C ABI 的
+字段演进规则、错误码、内存所有权与回调线程模型见仓库 `docs/abi-contract.md`。
 ## 7.3 健康握手：必须实现的部分
 
 更新器替换文件并启动新程序后，会等待认证 IPC：
@@ -103,8 +103,12 @@ Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑�
 relayup_boot --recover-pending \
   --product myapp \
   --install-root /Applications/MyApp.app \
-  --relaunch-exe Contents/MacOS/MyApp
+  --relaunch-exe Contents/MacOS/MyApp \
+  --work "$HOME/Library/Application Support/MyApp/relayup"
 ```
+
+`--work` 必须与主程序实际使用的 work_root 一致；省略时 boot 不会扫描应用的工作目录，
+而是退回到 `<install-root 父目录>/.relayup-recovery`，通常找不到原事务。
 
 清理 pending 事务与 `--recover-pending` 已由 `tests/e2e` 的健康超时恢复用例在 macOS 真机执行；
 跨重启恢复仍需在目标平台演练。生产接入前应演练“替换失败回滚”和进程被 `kill -9` 后的恢复。

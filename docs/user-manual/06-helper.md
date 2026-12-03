@@ -147,8 +147,8 @@ Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCU
 
 ```powershell
 .\platform\windows\install-helper.ps1 `
-  -Helper .\build-release\relayup_helper.exe `
-  -Boot .\build-release\relayup_boot.exe `
+  -Helper .\build\Debug\relayup_helper.exe `
+  -Boot .\build\Debug\relayup_boot.exe `
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `

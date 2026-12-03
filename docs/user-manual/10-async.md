@@ -86,8 +86,8 @@ if (receipt)
 
 ## 10.5 其他语言宿主
 
-- **Rust（relayup-rs）**：经 C ABI（`relayup_manager_*`）调用；tokio 宿主用
-  `spawn_blocking` 包住同步调用，取消对应 `relayup_manager_cancel`。
+- **Rust（relayup-rs）**：使用 relayup-rs 自己的 Rust API（独立实现，不经过本仓库 C ABI）；
+  tokio 宿主用 `spawn_blocking` 包住同步调用，线程模型与取消入口以 relayup-rs 仓库文档为准。
   管理器不是 `Send + Sync` 语义——一个 manager 实例固定绑定一个工作线程。
 - **Qt**：工作线程即 `QThread`，事件队列映射为 queued signal；
   `apply_and_relaunch` 成功后走 `QCoreApplication::exit(0)` 并立即返回事件循环。

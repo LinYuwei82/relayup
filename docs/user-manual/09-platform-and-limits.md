@@ -61,7 +61,7 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
 - 真实 Authenticode 证书签名、Windows 服务命名管道真实替换、杀毒软件锁文件、真实跨卷、桌面会话
   和系统服务故障矩阵仍需在目标环境验证；UAC 一次性提权真实替换已在 Windows 11 真机完成。
-- Rust 用户请使用独立维护的 relayup-rs 封装（对本仓库 C ABI 的安全绑定）；本仓库不再内置 crate。
+- Rust 用户请使用独立维护的 relayup-rs（独立的 Rust 实现，不是本仓库 C ABI 的绑定）；本仓库不再内置 crate。
 - HTTP 代理与 SPKI pinning 已实现：C ABI 字段见 [abi-contract.md](../abi-contract.md) §2.2，
   语义与平台差异见 [http-provider.md](../http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。
 

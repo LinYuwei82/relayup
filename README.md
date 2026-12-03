@@ -73,7 +73,7 @@ include/relayup/
   lock.h              单实例锁
   applier.h           ApplyPolicy、安装事务、回滚与 pending 恢复
   platform_signature.h macOS codesign/公证 CDHash、Windows WinVerifyTrust（Linux 返回不支持）
-  ffi.h               C ABI：供 relayup-rs 及其他语言调用
+  ffi.h               C ABI：供其他语言宿主调用
   update_manager.h    主程序侧门面
   self_update.h       更新器自更新
   bootstrap.h         稳定 bootstrapper 选项与运行入口
@@ -432,7 +432,7 @@ relayup::UpdateManager manager(options, std::move(provider), verifier);
 - 附加请求头：`HttpProviderOptions::extra_headers` 会加到清单、detached 签名和产物三类请求上，适合私有源鉴权。
 - 断点续传使用 `Range` + `If-Range`，支持 `206` 追加、`200` 覆盖、`416` 清空重试；`.part` 与 `.meta` 在 `cache_root` 中跨进程保留。
 - 归档产物：清单里 `"archive": true` 时必须同时提供准确的 `expanded_size`。vendored libarchive/zlib 在进程内逐条解包，
-  拒绝逃逸、链接、特殊文件和规范化冲突，并按实际输出执行条目/字节/压缩比上限。
+  拒绝逃逸、绝对/越界链接、硬链接、特殊文件和规范化冲突，并按实际输出执行条目/字节/压缩比上限。
 - 双哈希与展开大小：清单里的 SHA-256 对应归档文件；journal 的 `artifact_sha256` 是解包后的目录树哈希
   （单文件模式为文件哈希），`archive_sha256` 保留归档哈希，`archive_expanded_size` 绑定签名声明的展开总字节。
 - TLS：由 NSURLSession / WinHTTP / libcurl 做证书校验，框架不允许关闭；HTTP 仅允许显式开启的 localhost 测试。
@@ -451,7 +451,7 @@ C++ 是 relayup 的主接口；其他语言不需要重写更新逻辑：`includ
 最小调用顺序：`relayup_manager_create` → `relayup_manager_check` → `relayup_manager_download_and_stage`
 → `relayup_manager_apply_and_relaunch`（成功后调用方必须尽快退出进程）。
 
-Rust 用户使用独立维护的 relayup-rs 封装（对本 C ABI 的安全绑定），不再从本仓库内置 crate 接入。
+Rust 用户可使用独立维护的 relayup-rs（独立的 Rust 实现，不是对本 C ABI 的绑定）；本仓库不再内置 Rust crate。
 完整的字段演进规则、错误码、内存所有权与回调线程模型见 [C ABI 契约](docs/abi-contract.md)。
 ---
 
@@ -1039,8 +1039,8 @@ UAC 一次性提权真实替换已在 12600K 真机完成；真实 Authenticode 
 ```powershell
 # 管理员 PowerShell
 .\platform\windows\install-helper.ps1 `
-  -Helper .\build-release\relayup_helper.exe `
-  -Boot .\build-release\relayup_boot.exe `
+  -Helper .\build\Debug\relayup_helper.exe `
+  -Boot .\build\Debug\relayup_boot.exe `
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `
@@ -1196,8 +1196,8 @@ sudo platform/linux/install-helper.sh \
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
   三平台 CI 也执行真实进程 E2E；但真实 Authenticode 证书签名、Windows 服务命名管道真实替换、
   杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
-- **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；Rust 绑定、
-  MSRV 与发布节奏由 relayup-rs 负责。
+- **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的
+  Rust 实现（不是本仓库 C ABI 的绑定），其 MSRV 与发布节奏由该仓库负责。
 - **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning
   已实现，C ABI 字段见 [abi-contract.md](docs/abi-contract.md) §2.2，语义与平台差异见
   [http-provider.md](docs/http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。

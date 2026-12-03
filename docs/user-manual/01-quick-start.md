@@ -20,13 +20,13 @@
 本手册使用仓库内已构建的 macOS arm64 二进制：
 
 ```text
-build-release/relayup_app
-build-release/relayup_demo
-build-release/relayup_sign
-build-release/relayup_delta
-build-release/relayup_integration
-build-release/relayup_helper
-build-release/relayup_boot
+build/relayup_app
+build/relayup_demo
+build/relayup_sign
+build/relayup_delta
+build/relayup_integration
+build/relayup_helper
+build/relayup_boot
 ```
 
 从源码构建的命令如下（来自仓库 README；本次手册没有重新执行）：
@@ -46,7 +46,7 @@ Linux 需要 `libcurl` 开发包；Ubuntu 22.04 的 GCC 11 不支持 `std::expec
 ```bash
 mkdir -p /tmp/relayup-manual-demo/{feed,install,work}
 cd /tmp/relayup-manual-demo
-export PATH=/Users/lin/Projects/relayup/build-release:$PATH
+export PATH=/Users/lin/Projects/relayup/build:$PATH
 ```
 
 目录含义：
