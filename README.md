@@ -1026,7 +1026,7 @@ feed/
   `new/old → install` rename；占用导致无法完成时保留可恢复实体和 `rollback_pending`，不自动强杀业务进程。
 - 主程序如果把更新器放进“退出即杀”的 Job Object，更新器会被一起杀掉；需要
   `CREATE_BREAKAWAY_FROM_JOB` 或不要共用 Job。
-- 更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`，不要放进安装目录。
+- 普通用户级安装把更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`；系统级 helper 场景使用机器级路径（示例为 `C:\ProgramData\relayup\bin\`）。两种位置都不得放进安装根。
 
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
 UAC 一次性提权真实替换已在 12600K 真机完成；真实 Authenticode 证书签名、服务命名管道真实替换、
@@ -1044,9 +1044,13 @@ UAC 一次性提权真实替换已在 12600K 真机完成；真实 Authenticode 
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `
-  -ClientExe "C:\Program Files\MyApp\relayup_app.exe" `
+  -ClientExe "C:\ProgramData\relayup\bin\relayup_app.exe" `
   -PublicKey $env:RELAYUP_PUBLIC_KEY
 ```
+
+`-ClientExe` 指向更新器自身的可执行文件（helper 用它比对请求方进程的镜像路径并校验签名），
+**该路径不得位于安装根内**：更新应用时安装根会被整体替换，放在其中的更新器会一起被覆盖，
+helper 也就无法再信任一个会被应用更新改写的镜像。
 
 - 安装脚本创建专用本地低权账户（默认 `relayup-helper`，不在 Administrators），授予
   `SeServiceLogonRight`、`SeImpersonatePrivilege`、`SeAssignPrimaryTokenPrivilege`、

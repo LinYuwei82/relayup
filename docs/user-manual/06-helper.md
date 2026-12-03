@@ -152,9 +152,13 @@ Developer ID 与公证（本机证书 `Developer ID Application: Yuwei Lin (BMCU
   -Product "myapp" `
   -InstallRoot "C:\Program Files\MyApp" `
   -RelaunchExe "MyApp.exe" `
-  -ClientExe "C:\Program Files\MyApp\relayup_app.exe" `
+  -ClientExe "C:\ProgramData\relayup\bin\relayup_app.exe" `
   -PublicKey $env:RELAYUP_PUBLIC_KEY
 ```
+
+`-ClientExe` 指向更新器自身的可执行文件（helper 用它比对请求方进程的镜像路径并校验签名），
+**该路径不得位于安装根内**：更新应用时安装根会被整体替换，放在其中的更新器会一起被覆盖，
+helper 也就无法再信任一个会被应用更新改写的镜像。
 
 脚本校验 helper/boot 的 Authenticode 签名，创建专用低权账户，复制二进制到
 `%ProgramFiles%\relayup\`，写入受保护配置，注册并启动 `relayup-helper` 服务；同时保留
@@ -247,7 +251,7 @@ sudo platform/linux/uninstall-helper.sh
 
 - [ ] helper、更新器、主程序使用正式签名；生产环境完成公证/时间戳
 - [ ] macOS 配置 `--client-identifier` 与 `--client-team-id`，不使用 `--allow-unsigned-client`
-- [ ] Windows 配置 `-ClientExe`，helper 据此校验请求方镜像路径
+- [ ] Windows 配置 `-ClientExe`（更新器自身的绝对路径，且不在安装根内），helper 据此校验请求方镜像路径
 - [ ] Linux 配置最小权限的 `--client-uid` / `--client-gid`
 - [ ] 安装根使用绝对路径，且不在可被普通用户随意改写的目录
 - [ ] 公钥通过受保护配置提供，helper 不会接受请求方临时传入的公钥
