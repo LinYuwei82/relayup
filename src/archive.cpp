@@ -109,6 +109,29 @@ Result<void> validate_zip_end(const std::filesystem::path &path, std::uint64_t s
     return {};
 }
 
+#ifdef _WIN32
+// Windows 保留设备名（CON/NUL/COM1...）：即使带扩展名也会打开设备而非
+// 创建文件；归档条目名必须先剥离扩展名再比对词干。
+bool is_windows_reserved_name(std::string_view part)
+{
+    std::string upper(part);
+    for (char &c : upper)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::size_t dot = upper.find('.');
+    const std::string_view stem = dot == std::string_view::npos
+                                      ? std::string_view(upper)
+                                      : std::string_view(upper).substr(0, dot);
+    static constexpr std::string_view kReserved[] = {
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4",
+        "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+    for (const std::string_view name : kReserved)
+        if (stem == name)
+            return true;
+    return false;
+}
+#endif
+
 Result<std::string> normalize_entry(std::string_view name, bool directory)
 {
     if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos ||
@@ -129,6 +152,8 @@ Result<std::string> normalize_entry(std::string_view name, bool directory)
             if (part.find(':') != std::string_view::npos || part.back() == '.' ||
                 part.back() == ' ')
                 return archive_error("归档包含 Windows 非法路径：" + std::string(name));
+            if (is_windows_reserved_name(part))
+                return archive_error("归档包含 Windows 保留设备名：" + std::string(name));
 #endif
             if (!normalized.empty())
                 normalized.push_back('/');

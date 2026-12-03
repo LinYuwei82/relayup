@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
+#include <locale.h>
 #include <sstream>
 
 namespace relayup::json {
@@ -276,6 +277,20 @@ private:
                 unsigned codepoint = 0;
                 if (!read_hex4(codepoint))
                     return fail("\\u 转义非法");
+                // RFC 8259 代理对：非 BMP 字符以 \uXXXX\uXXXX 成对出现，
+                // 必须合并为合法 4 字节 UTF-8；孤立代理是非法 JSON。
+                if (codepoint >= 0xD800 && codepoint <= 0xDBFF) {
+                    if (pos_ + 1 >= text_.size() || text_[pos_] != '\\' ||
+                        text_[pos_ + 1] != 'u')
+                        return fail("\\u 高代理未成对");
+                    pos_ += 2;
+                    unsigned low = 0;
+                    if (!read_hex4(low) || low < 0xDC00 || low > 0xDFFF)
+                        return fail("\\u 代理对低位非法");
+                    codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (low - 0xDC00);
+                } else if (codepoint >= 0xDC00 && codepoint <= 0xDFFF) {
+                    return fail("\\u 孤立低代理");
+                }
                 append_utf8(output, codepoint);
                 break;
             }
@@ -314,8 +329,13 @@ private:
         } else if (codepoint <= 0x7FF) {
             out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
             out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-        } else {
+        } else if (codepoint <= 0xFFFF) {
             out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
             out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
             out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
         }
@@ -341,10 +361,30 @@ private:
                 ++pos_;
         }
         const std::string token(text_.substr(begin, pos_ - begin));
-        char *end = nullptr;
-        const double value = std::strtod(token.c_str(), &end);
-        if (end == token.c_str() || *end != '\0')
-            return fail("非法数字");
+        double value = 0;
+        {
+            char *end = nullptr;
+            // 数字解析不得受进程全局 locale 影响：宿主 GUI 常执行
+            // setlocale(LC_ALL, "")，逗号小数 locale 下 strtod 会拒绝
+            // 所有小数。POSIX 用线程本地 uselocale 临时切换；Windows 用
+            // _strtod_l 显式指定 C locale。
+#if defined(_WIN32)
+            static const _locale_t c_locale = _create_locale(LC_NUMERIC, "C");
+            value = c_locale ? _strtod_l(token.c_str(), &end, c_locale)
+                             : std::strtod(token.c_str(), &end);
+#else
+            static const locale_t c_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+            if (c_locale) {
+                const locale_t saved = uselocale(c_locale);
+                value = std::strtod(token.c_str(), &end);
+                uselocale(saved);
+            } else {
+                value = std::strtod(token.c_str(), &end);
+            }
+#endif
+            if (end == token.c_str() || *end != '\0')
+                return fail("非法数字");
+        }
         return Value::make_number(value);
     }
 

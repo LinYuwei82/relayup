@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include <locale>
+
 namespace relayup_tests {
 
 void test_sha256()
@@ -63,6 +65,40 @@ void test_json()
     for (int i = 0; i < 32; ++i)
         shallow += ']';
     CHECK(relayup::json::parse(shallow).ok());
+
+    // RFC 8259 代理对：非 BMP 字符必须合并为 4 字节 UTF-8；孤立代理非法。
+    auto emoji = relayup::json::parse(R"({"c":"😀"})");
+    CHECK(emoji.ok());
+    if (emoji.ok()) {
+        const std::string expected_emoji = "\xF0\x9F\x98\x80";
+        CHECK(emoji.value().find("c")->as_string() == expected_emoji);
+    }
+    auto cjk_ext_b = relayup::json::parse(R"("𠀀")");
+    CHECK(cjk_ext_b.ok());
+    if (cjk_ext_b.ok()) {
+        const std::string expected_cjk = "\xF0\xA0\x80\x80";
+        CHECK(cjk_ext_b.value().as_string() == expected_cjk);
+    }
+    CHECK(!relayup::json::parse(R"("\uD800")").ok());
+    CHECK(!relayup::json::parse(R"("\uDE00")").ok());
+    CHECK(!relayup::json::parse(R"("\uD800\uD800")").ok());
+
+    // 数字解析不得依赖进程全局 locale：宿主 GUI 常执行 setlocale(LC_ALL, "")，
+    // 逗号小数 locale 下旧实现（strtod）会拒绝所有小数。环境缺目标 locale
+    // 时跳过（如最小化 Linux runner）。
+    for (const char *name : {"de_DE.UTF-8", "de_DE", "German"}) {
+        try {
+            std::locale::global(std::locale(name));
+        } catch (const std::runtime_error &) {
+            continue;
+        }
+        const auto number = relayup::json::parse(R"({"v":2.5})");
+        std::locale::global(std::locale::classic());
+        CHECK(number.ok());
+        if (number.ok())
+            CHECK(number.value().find("v")->as_number() == 2.5);
+        break;
+    }
 }
 
 void test_journal()
