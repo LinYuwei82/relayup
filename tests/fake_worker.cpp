@@ -1,6 +1,7 @@
 #include "relayup/health.h"
 #include "relayup/path_utf8.h"
 #include "relayup/journal.h"
+#include "relayup/process.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -36,6 +37,17 @@ int main(int argc, char **argv)
         else if (flag == "--mode" && i + 1 < argc) mode = argv[++i];
     }
 
+    const auto diag = [](const std::string &line) {
+        const std::string path = env("RELAYUP_FAKE_DIAG");
+        if (path.empty()) return;
+        std::ofstream out(relayup::path_from_utf8(path), std::ios::binary | std::ios::app);
+        out << "pid=" << relayup::current_pid() << ' ' << line << '\n';
+    };
+    diag("start mode=" + mode + " handoff=" +
+         (relayup::health_handoff_active() ? "active" : "inactive") +
+         " endpoint=" + env("RELAYUP_HEALTH_ENDPOINT") +
+         " update=" + env("RELAYUP_UPDATE_ID") + " nonce=" + env("RELAYUP_HEALTH_NONCE"));
+
     if (updater) {
         const std::string args_file = env("RELAYUP_TEST_ARGS_FILE");
         if (!args_file.empty()) {
@@ -68,7 +80,11 @@ int main(int argc, char **argv)
         return relayup::report_update_failure(build, "fake failure").ok() ? 0 : 11;
     const std::int64_t reported = mode == "wrong-build" ? build + 1 : build;
     auto ready = relayup::report_update_ready(reported, std::chrono::seconds{10});
-    if (!ready) return 10;
+    if (!ready) {
+        diag("ready failed: " + ready.error().message);
+        return 10;
+    }
+    diag("ready ok");
     if (mode == "ready-hang")
         std::this_thread::sleep_for(std::chrono::seconds{60});
     return 0;

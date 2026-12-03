@@ -1,0 +1,679 @@
+# Windows service named-pipe E2E for the privileged helper.
+#
+# Cases:
+#   success   install-helper.ps1 installs the SCM service; a non-elevated client
+#             (scheduled task, RunLevel Limited) sends the journal through
+#             \\.\pipe\relayup-helper; the helper replaces the tree, the new app
+#             completes the health handshake, the journal commits and the client
+#             exits 0. No UAC consent prompt is involved.
+#   failure   the same client sends a second update while install\MyApp.exe is
+#             held open without delete sharing. The same-volume rename fails, the
+#             transaction rolls back, the old install is left untouched and the
+#             helper returns the error text through the pipe (client exit 8).
+#
+# Evidence (hashes, sizes, mtimes, journal transitions, helper/client logs,
+# pipe framing bytes, token integrity) is written under <Root>\<case>\evidence.
+#
+# Requires an elevated PowerShell and an interactive desktop session for the
+# RunLevel Limited scheduled task.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/run_windows_service_pipe.ps1
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+  [string]$Repo = '',
+  [string]$Bin = '',
+  [string]$Root = 'C:\relayup-verify-2026-12-03\pipe',
+  [string]$Product = 'windows-service-pipe-e2e',
+  [string]$ServiceName = 'relayup-helper',
+  [string]$ServiceAccount = 'relayup-helper',
+  [int]$HealthTimeoutMs = 15000,
+  [int]$TimeoutSeconds = 180,
+  [int]$JournalTimeoutSeconds = 20
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+if ([string]::IsNullOrWhiteSpace($Repo)) {
+  $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+}
+if ([string]::IsNullOrWhiteSpace($Bin)) {
+  $Bin = Join-Path $Repo 'build\Release'
+}
+$journalTool = Join-Path $PSScriptRoot 'write_windows_journal.py'
+$installScript = Join-Path $Repo 'platform\windows\install-helper.ps1'
+$uninstallScript = Join-Path $Repo 'platform\windows\uninstall-helper.ps1'
+foreach ($path in @($journalTool, $installScript, $uninstallScript)) {
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing script: $path" }
+}
+foreach ($exe in @('relayup_helper.exe', 'relayup_boot.exe', 'relayup_app.exe',
+                   'relayup_sign.exe', 'relayup_fake_worker.exe')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $Bin $exe) -PathType Leaf)) {
+    throw "missing build artifact: $(Join-Path $Bin $exe)"
+  }
+}
+
+$destination = Join-Path $env:ProgramFiles 'relayup'
+$configPath = Join-Path $destination 'relayup-helper.json'
+$success = Join-Path $Root 'success'
+$failure = Join-Path $Root 'failure'
+$install = Join-Path $success 'install'
+$payload = Join-Path $success 'payload'
+$feed = Join-Path $success 'feed'
+$clientWork = Join-Path $success 'client-work'
+$clientWorkFailure = Join-Path $success 'client-work-failure'
+$helperWork = Join-Path $success 'helper-work'
+$binDir = Join-Path $success 'bin'
+$successEvidence = Join-Path $success 'evidence'
+$failurePayload = Join-Path $failure 'payload'
+$failureFeed = Join-Path $failure 'feed'
+$failureEvidence = Join-Path $failure 'evidence'
+$adminSid = 'S-1-5-32-544'
+$systemSid = 'S-1-5-18'
+$usersSid = 'S-1-5-32-545'
+$clientSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+$serviceSid = $null
+$installed = $false
+
+function Write-Log([string]$Message) {
+  $line = '{0} {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff'), $Message
+  Write-Host $line
+  foreach ($dir in @($successEvidence, $failureEvidence)) {
+    if (Test-Path -LiteralPath $dir) {
+      Add-Content -LiteralPath (Join-Path $dir 'run.log') -Value $line -Encoding UTF8
+    }
+  }
+}
+
+function Get-Sha256([string]$Path) {
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-FileRecord([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return [pscustomobject]@{ Path = $Path; Exists = $false } }
+  $item = Get-Item -LiteralPath $Path -Force
+  return [pscustomobject]@{
+    Path = $Path; Exists = $true; Length = $item.Length
+    LastWriteUtc = $item.LastWriteTimeUtc.ToString('o'); Sha256 = Get-Sha256 $Path
+  }
+}
+
+function Get-TreeRecords([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return @() }
+  return @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force | Sort-Object FullName |
+    ForEach-Object {
+      [pscustomobject]@{
+        RelativePath = $_.FullName.Substring($Path.Length).TrimStart('\')
+        Length = $_.Length; LastWriteUtc = $_.LastWriteTimeUtc.ToString('o')
+        Sha256 = Get-Sha256 $_.FullName
+      }
+    })
+}
+
+function New-WorkerVariant([string]$Source, [string]$Destination, [string]$Marker) {
+  $bytes = [IO.File]::ReadAllBytes($Source)
+  $tail = [Text.Encoding]::ASCII.GetBytes($Marker)
+  $out = New-Object byte[] ($bytes.Length + $tail.Length)
+  [Array]::Copy($bytes, 0, $out, 0, $bytes.Length)
+  [Array]::Copy($tail, 0, $out, $bytes.Length, $tail.Length)
+  [IO.File]::WriteAllBytes($Destination, $out)
+}
+
+function Get-Rights([string]$Name) {
+  switch ($Name) {
+    'FullControl' { return [Security.AccessControl.FileSystemRights]::FullControl }
+    'Modify' { return [Security.AccessControl.FileSystemRights]::Modify }
+    'ReadAndExecute' { return [Security.AccessControl.FileSystemRights]::ReadAndExecute }
+    default { throw "unknown rights: $Name" }
+  }
+}
+
+# icacls propagates (OI)(CI) grants to existing child files by dropping the ACE
+# and leaving an empty DACL. Use the .NET ACL API instead: it lets Windows apply
+# the inherited-only part of the ACE to files and keeps the ACL readable.
+function Set-DirAcl([string]$Path, [hashtable[]]$Rules) {
+  & takeown.exe /a /f $Path /r /d Y 2>&1 | Out-Null
+  $acl = Get-Acl -LiteralPath $Path
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRule($rule) | Out-Null }
+  $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor `
+    [Security.AccessControl.InheritanceFlags]::ObjectInherit
+  foreach ($rule in $Rules) {
+    $sid = New-Object Security.Principal.SecurityIdentifier($rule.Sid)
+    $ace = New-Object Security.AccessControl.FileSystemAccessRule($sid,
+      (Get-Rights $rule.Rights), $inherit,
+      [Security.AccessControl.PropagationFlags]::None,
+      [Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($ace) | Out-Null
+  }
+  Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Set-FileAcl([string]$Path, [hashtable[]]$Rules) {
+  $acl = Get-Acl -LiteralPath $Path
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRule($rule) | Out-Null }
+  foreach ($rule in $Rules) {
+    $sid = New-Object Security.Principal.SecurityIdentifier($rule.Sid)
+    $ace = New-Object Security.AccessControl.FileSystemAccessRule($sid,
+      (Get-Rights $rule.Rights),
+      [Security.AccessControl.InheritanceFlags]::None,
+      [Security.AccessControl.PropagationFlags]::None,
+      [Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($ace) | Out-Null
+  }
+  Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function New-Journal([string]$CaseRoot, [string]$KeySpec) {
+  $output = & python $journalTool $CaseRoot $Product (Join-Path $Bin 'relayup_sign.exe') $KeySpec 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "journal generation failed ($CaseRoot): $($output -join ' ')" }
+  $path = Join-Path $CaseRoot 'journal.json'
+  if (-not (Test-Path -LiteralPath $path)) { throw "journal not created: $path" }
+  return $path
+}
+
+function Find-TransactionJournal([string]$CaseRoot, [string]$UpdateId) {
+  $dirs = @(Get-ChildItem -LiteralPath $CaseRoot -Directory -Force -Filter '.relayup-*' `
+      -ErrorAction SilentlyContinue)
+  foreach ($dir in $dirs) {
+    $candidate = Join-Path $dir.FullName 'journal\journal.json'
+    if (-not (Test-Path -LiteralPath $candidate)) { continue }
+    try {
+      if ((Get-Content -LiteralPath $candidate -Raw | ConvertFrom-Json).update_id -eq $UpdateId) {
+        return $candidate
+      }
+    } catch { }
+  }
+  return $null
+}
+
+function Wait-Journal([string]$CaseRoot, [string]$UpdateId, [int]$Timeout) {
+  $states = New-Object System.Collections.Generic.List[string]
+  $last = ''
+  $journal = $null
+  $deadline = (Get-Date).AddSeconds($Timeout)
+  while ((Get-Date) -lt $deadline) {
+    $journal = Find-TransactionJournal $CaseRoot $UpdateId
+    if ($journal) {
+      try {
+        $obj = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
+        if ($obj.state -ne $last) {
+          $last = $obj.state
+          $states.Add($obj.state)
+        }
+        if ($obj.state -in @('committed', 'rolled_back')) { break }
+      } catch { }
+    }
+    Start-Sleep -Milliseconds 50
+  }
+  return [pscustomobject]@{ Journal = $journal; States = @($states) }
+}
+
+function Invoke-LimitedClient([string]$Wrapper, [string]$Label, [string]$ClientExit, [int]$Timeout) {
+  $taskName = "relayup-pipe-e2e-$Label"
+  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $ClientExit -ErrorAction SilentlyContinue
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $Wrapper)
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(365)
+  $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" `
+    -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
+    -Principal $principal -Force | Out-Null
+  $started = Get-Date
+  Start-ScheduledTask -TaskName $taskName
+  Write-Log "$Label client scheduled (RunLevel Limited, interactive session)"
+
+  $consent = New-Object System.Collections.Generic.List[object]
+  $deadline = (Get-Date).AddSeconds($Timeout)
+  while ((Get-Date) -lt $deadline) {
+    foreach ($process in @(Get-Process consent -ErrorAction SilentlyContinue)) {
+      if ($process.StartTime -ge $started.AddSeconds(-2)) { $consent.Add($process) }
+    }
+    if (Test-Path -LiteralPath $ClientExit) { break }
+    Start-Sleep -Milliseconds 200
+  }
+  $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+  $exit = $null
+  if (Test-Path -LiteralPath $ClientExit) {
+    $exit = [int](Get-Content -LiteralPath $ClientExit -Raw).Trim()
+  }
+  Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+  if ($null -eq $exit) {
+    throw ("$Label client did not exit; task LastTaskResult=" +
+      $(if ($info) { $info.LastTaskResult } else { 'n/a' }))
+  }
+  return [pscustomobject]@{
+    Exit = $exit; ConsentDetected = ($consent.Count -gt 0)
+    Consent = @($consent | ForEach-Object { $_.Id }); TaskLastResult = $info.LastTaskResult
+  }
+}
+
+function New-ClientWrapper([string]$Label, [string]$Journal, [string]$PayloadPath,
+                           [string]$Work, [bool]$Probe) {
+  $evidence = Join-Path $success 'evidence'
+  $wrapper = Join-Path $success "run-client-$Label.ps1"
+  $text = @'
+$ErrorActionPreference = 'Continue'
+$evidence = '__EVIDENCE__'
+$label = '__LABEL__'
+$journal = '__JOURNAL__'
+$payload = '__PAYLOAD__'
+$work = '__WORK__'
+$install = '__INSTALL__'
+$helper = '__HELPER__'
+$product = '__PRODUCT__'
+$exe = '__APP__'
+$log = Join-Path $evidence "$label-client.log"
+$marker = Join-Path $evidence "$label-client-started.marker"
+if (Test-Path -LiteralPath $marker) { exit 0 }
+New-Item -ItemType File -Path $marker -Force | Out-Null
+$code = 99
+try {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $sessionId = (Get-Process -Id $PID).SessionId
+  & whoami.exe /groups 2>&1 | Out-File -FilePath (Join-Path $evidence "$label-client-whoami.txt") -Encoding utf8
+  "identity=$($identity.Name) sid=$($identity.User.Value) session=$sessionId" |
+    Out-File -FilePath (Join-Path $evidence "$label-client-identity.txt") -Encoding utf8
+  try {
+    Set-Content -LiteralPath (Join-Path $install 'client-write-probe.txt') -Value 'probe' -NoNewline -ErrorAction Stop
+    'WRITE_OK' | Out-File -FilePath (Join-Path $evidence "$label-client-write.txt") -Encoding utf8
+  } catch {
+    'WRITE_DENIED: ' + $_.Exception.Message |
+      Out-File -FilePath (Join-Path $evidence "$label-client-write.txt") -Encoding utf8
+  }
+  if ('__PROBE__' -eq '1') {
+    $probeLog = Join-Path $evidence "$label-pipe-framing.txt"
+    try {
+      $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $helper,
+        [System.IO.Pipes.PipeDirection]::InOut)
+      $pipe.Connect(5000)
+      $request = [Text.Encoding]::UTF8.GetBytes('{}')
+      $frame = [BitConverter]::GetBytes([uint32]$request.Length)
+      [Array]::Reverse($frame)
+      $pipe.Write($frame, 0, 4)
+      $pipe.Write($request, 0, $request.Length)
+      $pipe.Flush()
+      function Read-Exact([System.IO.Stream]$stream, [int]$count) {
+        $buffer = New-Object byte[] $count
+        $offset = 0
+        while ($offset -lt $count) {
+          $got = $stream.Read($buffer, $offset, $count - $offset)
+          if ($got -le 0) { throw 'pipe closed' }
+          $offset += $got
+        }
+        return ,$buffer
+      }
+      $replyFrame = Read-Exact $pipe 4
+      [Array]::Reverse($replyFrame)
+      $replySize = [BitConverter]::ToUInt32($replyFrame, 0)
+      $replyBody = Read-Exact $pipe ([int]$replySize)
+      $pipe.Dispose()
+      @(
+        "send:  frame_be32=$([BitConverter]::ToString($frame)) body=$([BitConverter]::ToString($request)) text={}",
+        "recv:  frame_be32=$([BitConverter]::ToString($replyFrame)) size=$replySize",
+        "recv:  body=$([BitConverter]::ToString($replyBody))",
+        "recv:  text=$([Text.Encoding]::UTF8.GetString($replyBody))"
+      ) | Out-File -FilePath $probeLog -Encoding utf8
+    } catch {
+      "probe failed: $($_.Exception.GetType().FullName): $($_.Exception.Message)" |
+        Out-File -FilePath $probeLog -Encoding utf8
+    }
+  }
+
+  $arguments = @(
+    '--apply', $journal,
+    '--work', $work,
+    '--product', $product,
+    '--install-root', $install,
+    '--payload', $payload,
+    '--relaunch-exe', 'MyApp.exe',
+    '--helper-service', $helper,
+    '--helper-timeout-ms', '120000',
+    '--no-self-update'
+  )
+  & $exe @arguments *> $log
+  $code = $LASTEXITCODE
+}
+catch {
+  $_ | Out-String | Out-File -FilePath $log -Append -Encoding utf8
+  $code = 99
+}
+Set-Content -LiteralPath (Join-Path $evidence "$label-client-exit.txt") -Value $code -Encoding ASCII
+'@
+  $text = $text.Replace('__EVIDENCE__', $evidence).Replace('__LABEL__', $Label)
+  $text = $text.Replace('__JOURNAL__', $Journal).Replace('__PAYLOAD__', $PayloadPath)
+  $text = $text.Replace('__WORK__', $Work).Replace('__INSTALL__', $install)
+  $text = $text.Replace('__HELPER__', $ServiceName).Replace('__PRODUCT__', $Product)
+  $text = $text.Replace('__APP__', (Join-Path $binDir 'relayup_app.exe'))
+  $text = $text.Replace('__PROBE__', $(if ($Probe) { '1' } else { '0' }))
+  $utf8NoBom = New-Object Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText($wrapper, $text, $utf8NoBom)
+  return $wrapper
+}
+
+# ------------------------------------------------------------------ prepare
+
+$service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if ($service -and $service.Status -ne 'Stopped') {
+  Stop-Service -Name $ServiceName -Force
+  (Get-Service -Name $ServiceName).WaitForStatus('Stopped', '00:00:30')
+}
+foreach ($path in @($success, $failure)) {
+  if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+}
+New-Item -ItemType Directory -Force $install, $payload, $feed, $clientWork,
+  $clientWorkFailure, $helperWork, $binDir, $successEvidence,
+  $failurePayload, $failureFeed, $failureEvidence | Out-Null
+
+$fakeWorker = Join-Path $Bin 'relayup_fake_worker.exe'
+New-WorkerVariant $fakeWorker (Join-Path $install 'MyApp.exe') 'OLD'
+Set-Content -LiteralPath (Join-Path $install 'old.txt') -Value 'old' -NoNewline
+New-WorkerVariant $fakeWorker (Join-Path $payload 'MyApp.exe') 'NEW'
+Set-Content -LiteralPath (Join-Path $payload 'new.txt') -Value 'new' -NoNewline
+Copy-Item -LiteralPath (Join-Path $Bin 'relayup_app.exe') -Destination $binDir -Force
+
+$keygen = & (Join-Path $Bin 'relayup_sign.exe') keygen --id ci --out (Join-Path $success 'signing-key')
+$specline = @($keygen | Where-Object { $_ -like 'public_key_spec=*' })[0]
+$plainline = @($keygen | Where-Object { $_ -like 'public_key=*' })[0]
+if (-not $specline -or -not $plainline) { throw 'keygen did not print public keys' }
+$keySpec = $specline -replace '^public_key_spec=', ''
+$publicKey = $plainline -replace '^public_key=', ''
+$successJournal = New-Journal $success $keySpec
+$successJournalObject = Get-Content -LiteralPath $successJournal -Raw | ConvertFrom-Json
+$successUpdateId = $successJournalObject.update_id
+
+Copy-Item -LiteralPath (Join-Path $payload 'MyApp.exe') -Destination (Join-Path $failurePayload 'MyApp.exe')
+Copy-Item -LiteralPath (Join-Path $payload 'new.txt') -Destination (Join-Path $failurePayload 'new.txt')
+Set-Content -LiteralPath (Join-Path $failurePayload 'failure-only.txt') -Value 'failure payload' -NoNewline
+Copy-Item -LiteralPath (Join-Path $success 'signing-key.secret') -Destination (Join-Path $failure 'signing-key.secret')
+$failureJournal = New-Journal $failure $keySpec
+$failureJournalObject = Get-Content -LiteralPath $failureJournal -Raw | ConvertFrom-Json
+$failureUpdateId = $failureJournalObject.update_id
+if ($successUpdateId -eq $failureUpdateId) { throw 'success and failure journals share an update_id' }
+
+$adminFull = @{ Sid = $adminSid; Rights = 'FullControl' }
+$systemFull = @{ Sid = $systemSid; Rights = 'FullControl' }
+$usersRead = @{ Sid = $usersSid; Rights = 'ReadAndExecute' }
+$clientModify = @{ Sid = $clientSid; Rights = 'Modify' }
+
+Set-DirAcl $Root @($adminFull, $systemFull, $usersRead)
+foreach ($path in @($clientWork, $clientWorkFailure, $successEvidence, $failureEvidence)) {
+  Set-DirAcl $path @($adminFull, $systemFull, $clientModify)
+}
+foreach ($path in @($binDir, $feed, $failureFeed)) {
+  Set-DirAcl $path @($adminFull, $systemFull, $usersRead)
+}
+foreach ($path in @((Join-Path $success 'signing-key.secret'), (Join-Path $failure 'signing-key.secret'))) {
+  Set-FileAcl $path @($adminFull, $systemFull)
+}
+
+# ------------------------------------------------------------- install service
+
+& $installScript `
+  -Helper (Join-Path $Bin 'relayup_helper.exe') -Boot (Join-Path $Bin 'relayup_boot.exe') `
+  -Product $Product -InstallRoot $install -RelaunchExe 'MyApp.exe' `
+  -PublicKey $keySpec -ClientExe (Join-Path $Bin 'relayup_app.exe') -WorkRoot $helperWork `
+  -AllowUnsigned -RequirePlatformSignature:$false -HealthTimeoutMs $HealthTimeoutMs -KeepBackups 1 `
+  -ClientAccount $env:USERNAME -ServiceName $ServiceName -ServiceAccount $ServiceAccount
+$installed = $true
+$serviceSid = (Get-LocalUser -Name $ServiceAccount).SID.Value
+
+$serviceModify = @{ Sid = $serviceSid; Rights = 'Modify' }
+$serviceRead = @{ Sid = $serviceSid; Rights = 'ReadAndExecute' }
+
+Set-DirAcl $success @($adminFull, $systemFull, $serviceModify, $usersRead)
+Set-DirAcl $failure @($adminFull, $systemFull, $serviceModify, $usersRead)
+foreach ($path in @($payload, $failurePayload)) {
+  Set-DirAcl $path @($adminFull, $systemFull, $serviceRead, $usersRead)
+}
+foreach ($path in @($successJournal, $failureJournal)) {
+  Set-FileAcl $path @($adminFull, $systemFull, $usersRead)
+}
+
+
+Start-Transcript -Path (Join-Path $successEvidence 'transcript.log') -Force | Out-Null
+try {
+  $serviceInfo = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
+  @(
+    "state=$($serviceInfo.State)",
+    "start=$($serviceInfo.StartMode)",
+    "account=$($serviceInfo.StartName)",
+    "path=$($serviceInfo.PathName)",
+    "pid=$($serviceInfo.ProcessId)"
+  ) | Set-Content -LiteralPath (Join-Path $successEvidence 'service.txt') -Encoding UTF8
+  $helperProcess = Get-Process relayup_helper -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($helperProcess) {
+    "pid=$($helperProcess.Id) session=$($helperProcess.SessionId)" |
+      Set-Content -LiteralPath (Join-Path $successEvidence 'helper-process.txt') -Encoding UTF8
+  }
+  & (Join-Path $destination 'relayup_helper.exe') --pipe-check $ServiceName --config $configPath 2>&1 |
+    Set-Content -LiteralPath (Join-Path $successEvidence 'pipe-check.txt') -Encoding UTF8
+  & icacls.exe $install 2>&1 | Set-Content -LiteralPath (Join-Path $successEvidence 'install-acl.txt') -Encoding UTF8
+  "pipe_allowed_sid=$((Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).pipe_allowed_sid)" |
+    Add-Content -LiteralPath (Join-Path $successEvidence 'service.txt') -Encoding UTF8
+
+  # ------------------------------------------------------------- success case
+  $oldApp = Get-FileRecord (Join-Path $install 'MyApp.exe')
+  $newApp = Get-FileRecord (Join-Path $payload 'MyApp.exe')
+  Write-Log "success before: install MyApp.exe sha256=$($oldApp.Sha256) length=$($oldApp.Length) mtime=$($oldApp.LastWriteUtc)"
+  Write-Log "success payload: MyApp.exe sha256=$($newApp.Sha256) length=$($newApp.Length) mtime=$($newApp.LastWriteUtc)"
+
+  $successWrapper = New-ClientWrapper 'success' $successJournal $payload $clientWork $true
+  $successRun = Invoke-LimitedClient $successWrapper 'success' `
+    (Join-Path $successEvidence 'success-client-exit.txt') $TimeoutSeconds
+  Write-Log "success client exit=$($successRun.Exit) consent=$($successRun.ConsentDetected)"
+  $successWait = Wait-Journal $success $successUpdateId $JournalTimeoutSeconds
+  Write-Log "success journal states=$($successWait.States -join '>')"
+  $successJournalPath = $successWait.Journal
+  $successFinal = if ($successJournalPath) {
+    Get-Content -LiteralPath $successJournalPath -Raw | ConvertFrom-Json
+  } else { $null }
+  $successTransaction = if ($successJournalPath) {
+    Split-Path -Parent (Split-Path -Parent $successJournalPath)
+  } else { '' }
+  $successAfter = Get-FileRecord (Join-Path $install 'MyApp.exe')
+  $successBackup = if ($successTransaction) {
+    Get-FileRecord (Join-Path $successTransaction 'old\MyApp.exe')
+  } else { [pscustomobject]@{ Exists = $false } }
+  $successOldTxtBackup = if ($successTransaction) {
+    Test-Path -LiteralPath (Join-Path $successTransaction 'old\old.txt')
+  } else { $false }
+  $helperLogPath = Join-Path $helperWork 'relayup-helper.log'
+  $helperLog = if (Test-Path -LiteralPath $helperLogPath) {
+    [IO.File]::ReadAllText($helperLogPath, [Text.Encoding]::UTF8)
+  } else { '' }
+  $successClientLog = Join-Path $successEvidence 'success-client.log'
+  $successClientText = if (Test-Path -LiteralPath $successClientLog) {
+    [IO.File]::ReadAllText($successClientLog, [Text.Encoding]::UTF8)
+  } else { '' }
+
+  $successProblems = @()
+  if ($successRun.Exit -ne 0) { $successProblems += "client exit $($successRun.Exit)" }
+  if ($successRun.ConsentDetected) { $successProblems += 'UAC consent prompt appeared' }
+  $whoami = Get-Content -LiteralPath (Join-Path $successEvidence 'success-client-whoami.txt') -Raw
+  if ($whoami -notmatch 'S-1-16-8192') { $successProblems += 'client is not at medium integrity (S-1-16-8192)' }
+  $writeProbe = Get-Content -LiteralPath (Join-Path $successEvidence 'success-client-write.txt') -Raw
+  if ($writeProbe -notmatch 'WRITE_DENIED') { $successProblems += 'non-elevated client could write the install root' }
+  if (-not $successFinal -or $successFinal.state -ne 'committed') {
+    $successProblems += "journal state $($successFinal.state) != committed"
+  }
+  if (-not $successFinal -or -not $successFinal.health_passed) {
+    $successProblems += 'journal health_passed is not true'
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $install 'new.txt'))) {
+    $successProblems += 'install/new.txt missing'
+  }
+  if (Test-Path -LiteralPath (Join-Path $install 'old.txt')) {
+    $successProblems += 'install/old.txt still present'
+  }
+  if ($successAfter.Sha256 -ne $newApp.Sha256) { $successProblems += 'installed MyApp.exe hash != payload hash' }
+  if ($helperLog -notmatch 'apply committed via pipe') {
+    $successProblems += 'helper log does not contain "apply committed via pipe"'
+  }
+  if (-not $successBackup.Exists) { $successProblems += 'transaction old/MyApp.exe backup missing' }
+  elseif ($successBackup.Sha256 -ne $oldApp.Sha256) {
+    $successProblems += 'backup MyApp.exe hash != old install hash'
+  }
+  if (-not $successOldTxtBackup) { $successProblems += 'transaction old/old.txt backup missing' }
+
+  $successResult = [ordered]@{
+    Case = 'success'
+    ClientExit = $successRun.Exit
+    ConsentDetected = $successRun.ConsentDetected
+    ClientIdentity = $whoami
+    ClientWriteProbe = $writeProbe
+    PipeFraming = if (Test-Path -LiteralPath (Join-Path $successEvidence 'success-pipe-framing.txt')) {
+      [IO.File]::ReadAllText((Join-Path $successEvidence 'success-pipe-framing.txt'), [Text.Encoding]::UTF8)
+    } else { '' }
+    Journal = $successJournalPath
+    JournalStates = @($successWait.States)
+    JournalFinal = $successFinal
+    TransactionRoot = $successTransaction
+    Before = $oldApp
+    After = $successAfter
+    Backup = $successBackup
+    BackupOldTxt = $successOldTxtBackup
+    InstallRecords = Get-TreeRecords $install
+    HelperLog = $helperLog
+    ClientLog = $successClientText
+    Problems = @($successProblems)
+  }
+  $successResult | ConvertTo-Json -Depth 8 |
+    Set-Content -LiteralPath (Join-Path $successEvidence 'success-result.json') -Encoding UTF8
+  foreach ($source in @($helperLogPath, $successJournalPath)) {
+    if ($source -and (Test-Path -LiteralPath $source)) {
+      Copy-Item -LiteralPath $source -Destination $successEvidence -Force
+    }
+  }
+  if ($successProblems.Count -eq 0) {
+    Write-Log "case=success PASS states=$($successWait.States -join '>')"
+  } else {
+    Write-Log "case=success FAIL: $($successProblems -join '; ')"
+  }
+
+  # ------------------------------------------------------------- failure case
+  $beforeFailure = Get-FileRecord (Join-Path $install 'MyApp.exe')
+  $beforeFailureTree = Get-TreeRecords $install
+  Write-Log "failure before: install MyApp.exe sha256=$($beforeFailure.Sha256) length=$($beforeFailure.Length) mtime=$($beforeFailure.LastWriteUtc)"
+
+  $lock = [IO.File]::Open((Join-Path $install 'MyApp.exe'), [IO.FileMode]::Open,
+    [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+  try {
+    Write-Log 'target locked: install\MyApp.exe opened read-only with FileShare.ReadWrite (no delete sharing)'
+    $failureWrapper = New-ClientWrapper 'failure' $failureJournal $failurePayload `
+      $clientWorkFailure $false
+    $failureRun = Invoke-LimitedClient $failureWrapper 'failure' `
+      (Join-Path $failureEvidence 'failure-client-exit.txt') $TimeoutSeconds
+    Write-Log "failure client exit=$($failureRun.Exit) consent=$($failureRun.ConsentDetected)"
+    $failureWait = Wait-Journal $failure $failureUpdateId $JournalTimeoutSeconds
+    Write-Log "failure journal states=$($failureWait.States -join '>')"
+  }
+  finally {
+    $lock.Dispose()
+    Write-Log 'target lock released'
+  }
+  $failureJournalPath = $failureWait.Journal
+  $failureFinal = if ($failureJournalPath) {
+    Get-Content -LiteralPath $failureJournalPath -Raw | ConvertFrom-Json
+  } else { $null }
+  $failureTransaction = if ($failureJournalPath) {
+    Split-Path -Parent (Split-Path -Parent $failureJournalPath)
+  } else { '' }
+  $afterFailure = Get-FileRecord (Join-Path $install 'MyApp.exe')
+  $helperLogFailure = if (Test-Path -LiteralPath $helperLogPath) {
+    [IO.File]::ReadAllText($helperLogPath, [Text.Encoding]::UTF8)
+  } else { '' }
+  $failureClientLog = Join-Path $failureEvidence 'failure-client.log'
+  $failureClientText = if (Test-Path -LiteralPath $failureClientLog) {
+    [IO.File]::ReadAllText($failureClientLog, [Text.Encoding]::UTF8)
+  } else { '' }
+
+  $failureProblems = @()
+  if ($failureRun.Exit -ne 8) { $failureProblems += "client exit $($failureRun.Exit) != 8" }
+  if ($failureRun.ConsentDetected) { $failureProblems += 'UAC consent prompt appeared' }
+  if (-not $failureFinal -or $failureFinal.state -ne 'rolled_back') {
+    $failureProblems += "journal state $($failureFinal.state) != rolled_back"
+  }
+  if ($afterFailure.Sha256 -ne $beforeFailure.Sha256) {
+    $failureProblems += 'install MyApp.exe content changed after rollback'
+  }
+  if ($afterFailure.LastWriteUtc -ne $beforeFailure.LastWriteUtc) {
+    $failureProblems += 'install MyApp.exe mtime changed after rollback'
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $install 'new.txt'))) {
+    $failureProblems += 'install/new.txt disappeared'
+  }
+  if (Test-Path -LiteralPath (Join-Path $install 'failure-only.txt')) {
+    $failureProblems += 'failed payload leaked into the install root'
+  }
+  if ($failureTransaction -and -not (Test-Path -LiteralPath (Join-Path $failureTransaction 'new'))) {
+    $failureProblems += 'transaction new is missing; failure happened before materialize'
+  }
+  if ($failureTransaction -and (Test-Path -LiteralPath (Join-Path $failureTransaction 'old'))) {
+    $failureProblems += 'transaction old exists; the install was renamed despite the lock'
+  }
+  if ($failureClientText -notmatch 'helper rejected:') {
+    $failureProblems += 'client log does not contain "helper rejected:"'
+  }
+  if ($failureClientText -notmatch '同卷 rename 失败') {
+    $failureProblems += 'client log does not contain the rename error text'
+  }
+  if ($helperLogFailure -notmatch 'apply failed via pipe: .*同卷 rename 失败') {
+    $failureProblems += 'helper log does not contain "apply failed via pipe: ...同卷 rename 失败"'
+  }
+
+  $failureResult = [ordered]@{
+    Case = 'failure'
+    ClientExit = $failureRun.Exit
+    ConsentDetected = $failureRun.ConsentDetected
+    Before = $beforeFailure
+    After = $afterFailure
+    BeforeTree = $beforeFailureTree
+    AfterTree = Get-TreeRecords $install
+    Journal = $failureJournalPath
+    JournalStates = @($failureWait.States)
+    JournalFinal = $failureFinal
+    TransactionRoot = $failureTransaction
+    TransactionNewExists = if ($failureTransaction) { Test-Path -LiteralPath (Join-Path $failureTransaction 'new') } else { $false }
+    TransactionOldExists = if ($failureTransaction) { Test-Path -LiteralPath (Join-Path $failureTransaction 'old') } else { $false }
+    HelperLogTail = $helperLogFailure
+    ClientLog = $failureClientText
+    Problems = @($failureProblems)
+  }
+  $failureResult | ConvertTo-Json -Depth 8 |
+    Set-Content -LiteralPath (Join-Path $failureEvidence 'failure-result.json') -Encoding UTF8
+  foreach ($source in @($helperLogPath, $failureJournalPath)) {
+    if ($source -and (Test-Path -LiteralPath $source)) {
+      Copy-Item -LiteralPath $source -Destination $failureEvidence -Force
+    }
+  }
+  if ($failureProblems.Count -eq 0) {
+    Write-Log "case=failure PASS states=$($failureWait.States -join '>') exit=$($failureRun.Exit)"
+  } else {
+    Write-Log "case=failure FAIL: $($failureProblems -join '; ')"
+  }
+
+  $summary = [ordered]@{
+    Success = ($successProblems.Count -eq 0)
+    Failure = ($failureProblems.Count -eq 0)
+    SuccessProblems = @($successProblems)
+    FailureProblems = @($failureProblems)
+    Evidence = @($successEvidence, $failureEvidence)
+  }
+  $summary | ConvertTo-Json -Depth 4 |
+    Set-Content -LiteralPath (Join-Path $successEvidence 'summary.json') -Encoding UTF8
+  if ($successProblems.Count -gt 0 -or $failureProblems.Count -gt 0) {
+    throw 'one or more service-pipe cases failed'
+  }
+  Write-Log 'SERVICE_PIPE_OK'
+}
+finally {
+  try { Stop-Transcript | Out-Null } catch { }
+  if ($installed) {
+    try { & $uninstallScript -Destination $destination 2>&1 | Out-Null } catch { }
+  }
+}
