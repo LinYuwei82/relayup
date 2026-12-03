@@ -39,6 +39,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | 安装器页面的真实渲染 | 已验证 | 第 5 章，`assets/installer/index.html?demo=1` 在 Safari 中的实际渲染 |
 | 原生 WebView 宿主集成 | 未验证 | 未在 WKWebView/WebView2 中运行；缺宿主嵌入与消息桥 E2E |
 | 完整 `--apply` 替换、重启、健康握手、回滚 | 已验证 | `ci.yml` 三平台 Real-process E2E：提交、早退回滚、显式 failure 回滚、健康超时 → recover；macOS helper 真机提交与回滚见 [06-helper.md](06-helper.md) |
+| 后台线程 + 事件队列接入模式 | 已验证 | [app/integration_main.cpp](../../app/integration_main.cpp) 为仓库内可运行示例；取消/状态机语义由 `ctest` core/apply 域覆盖；未做 GUI 宿主 E2E |
 | 目录产物、归档、`expanded_size` | 已验证 | `ci.yml` https-e2e：`archive=true`、`expanded_size`、`tree_sha256` 经公网 HTTPS 拉取；另有 `ctest` 归档用例 |
 | HTTP 远端源（真实 HTTPS） | 已验证 | `ci.yml` https-e2e：上传 OSS 后经 `https://dl.xiaotu.online` 拉取并完成 check/stage/apply |
 | 多 CDN 故障转移、断点续传 | 未验证 | 只有假传输单测（`test_http.cpp` 的 `manifest_urls`/`mirrors`、`Range`/206/416）；缺真实网络下的多源切换与断点续传演练 |
@@ -61,6 +62,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 7. [接入应用：C++、其他语言与健康握手](07-integration.md)
 8. [增量更新：生成 RLDP2 补丁](08-delta.md)
 9. [平台差异、限制与排障](09-platform-and-limits.md)
+10. [异步接入：后台线程 + 事件队列模式](10-async.md)
 
 ## 按场景阅读
 
@@ -68,6 +70,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | --- | --- |
 | 第一次接入，先在本机跑通 | 第 1 章 → 第 3 章 → 第 4 章 → 第 7 章 |
 | 已有应用，只想加更新入口 | 第 2 章 → 第 7 章 |
+| GUI / async 运行时宿主（不阻塞主线程） | 第 7 章 → 第 10 章 |
 | 做完整的安装器窗口 | 第 5 章 |
 | 安装到系统目录 | 第 6 章 → 第 9 章 |
 | 减小更新包体积 | 第 8 章 |
