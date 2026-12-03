@@ -70,8 +70,9 @@ done
   exit 1
 }
 
-write_journal() { # $1=输出路径；$2=manifest 原始字节；$3=manifest 签名
+write_journal() { # $1=输出路径；$2=清单 payload 原始字节；$3=签名 base64（信封内规范拼写）
   python3 - "$1" "$PRODUCT" "$2" "$3" <<'PY'
+import base64
 import hashlib
 import json
 import struct
@@ -84,7 +85,7 @@ for value in (product, manifest, signature):
     identity += struct.pack(">Q", len(encoded)) + encoded
 info = json.loads(manifest)
 journal = {
-    "schema": 2,
+    "schema": 3,
     "product": product,
     "update_id": hashlib.sha256(identity).hexdigest(),
     "from_version": "1.0.0",
@@ -95,7 +96,7 @@ journal = {
     "artifact_size": 0,
     "install_mode": "tree",
     "payload_file": "",
-    "manifest_raw": manifest,
+    "manifest_payload_b64": base64.b64encode(manifest.encode()).decode("ascii"),
     "manifest_signature": signature,
     "manifest_key_id": "ci",
     "state": "prepared",
@@ -157,13 +158,15 @@ manifest = json.dumps({
     "build": 2,
     "artifact": {"url": "payload", "size": 0, "sha256": hasher.hexdigest()},
 }, separators=(",", ":"))
-with open(os.path.join(feed, "manifest.json"), "w", encoding="utf-8") as output:
+with open(os.path.join(feed, "manifest.payload.json"), "w", encoding="utf-8") as output:
     output.write(manifest)
 PY
-"${ROOT_DIR}/build/relayup_sign" sign --key "$ROOT/relayup-signing-key.secret" \
-  --input "$ROOT/feed/manifest.json" --output "$ROOT/feed/manifest.sig" >/dev/null
-write_journal "$ROOT/journal-ok.json" "$(cat "$ROOT/feed/manifest.json")" \
-  "$(cat "$ROOT/feed/manifest.sig")"
+"${ROOT_DIR}/build/relayup_sign" seal --key "$ROOT/relayup-signing-key.secret" \
+  --key-id ci --input "$ROOT/feed/manifest.payload.json" \
+  --output "$ROOT/feed/manifest.json" >/dev/null
+payload_text="$(python3 -c 'import base64,json,sys;print(base64.b64decode(json.load(open(sys.argv[1]))["payload_b64"]).decode())' "$ROOT/feed/manifest.json")"
+signature_text="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["signature_b64"])' "$ROOT/feed/manifest.json")"
+write_journal "$ROOT/journal-ok.json" "$payload_text" "$signature_text"
 
 set +e
 "${ROOT_DIR}/build/relayup_app" --apply "$ROOT/journal-ok.json" --work "$ROOT/work-ok" \
