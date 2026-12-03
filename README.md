@@ -124,6 +124,9 @@ tests/
   c_abi_fixture.cpp  为 C 冒烟测试生成离线签名 feed
   run_c_abi_smoke.cmake / run_sdk_c_consumer.cmake C ABI 与安装后 SDK 冒烟
   e2e/                真实进程更新、HTTPS feed、Windows UAC helper 的端到端脚本
+  vectors/            vendored 共享向量（rollout 分桶、树哈希），与 relayup-rs 同步
+  fuzz/               攻击面 fuzz harness：manifest 解析 / 归档解包 / RLDP2 补丁；
+                      默认以确定性冒烟驱动进 ctest，RELAYUP_ENABLE_FUZZ=ON 构建 libFuzzer 目标
 scripts/
   release-local.sh    本机三平台发布；package-macos.sh / package-sdk.* 打包
   preflight-release.sh 发布前硬门禁；bump-version.sh 版本号同步

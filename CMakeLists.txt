@@ -273,6 +273,35 @@ if(UNIX)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sdk_c_consumer.cmake)
 endif()
 
+# ---------------------------------------------------------------------------
+# Fuzzing
+#
+# 攻击者可控输入（manifest 解析、归档解包、RLDP2 补丁应用）的 fuzz harness。
+# 每个目标默认构建为独立冒烟驱动（确定性伪随机输入 + 语料回放参数），
+# 注册进 ctest，任何平台/编译器可用；RELAYUP_ENABLE_FUZZ=ON 时额外构建
+# libFuzzer 目标（仅限 Clang）用于持续深 fuzz：
+#   ./relayup_fuzz_manifest corpus -max_total_time=30
+# ---------------------------------------------------------------------------
+foreach(fuzz_target manifest archive delta)
+    add_executable(relayup_fuzz_smoke_${fuzz_target}
+      tests/fuzz/fuzz_${fuzz_target}.cpp tests/fuzz/fuzz_standalone_main.cpp)
+    target_link_libraries(relayup_fuzz_smoke_${fuzz_target} PRIVATE relayup_core)
+    add_test(NAME relayup_fuzz_smoke_${fuzz_target}
+      COMMAND relayup_fuzz_smoke_${fuzz_target})
+endforeach()
+option(RELAYUP_ENABLE_FUZZ "Additionally build libFuzzer targets (requires Clang)" OFF)
+if(RELAYUP_ENABLE_FUZZ)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "RELAYUP_ENABLE_FUZZ 需要 Clang（libFuzzer）")
+    endif()
+    foreach(fuzz_target manifest archive delta)
+        add_executable(relayup_fuzz_${fuzz_target} tests/fuzz/fuzz_${fuzz_target}.cpp)
+        target_link_libraries(relayup_fuzz_${fuzz_target} PRIVATE relayup_core)
+        target_compile_options(relayup_fuzz_${fuzz_target} PRIVATE -fsanitize=fuzzer)
+        target_link_options(relayup_fuzz_${fuzz_target} PRIVATE -fsanitize=fuzzer)
+    endforeach()
+endif()
+
 # 安装器 WebView 资源随构建产物分发；宿主把 installer-ui 目录装进 WKWebView/WebView2。
 add_custom_command(TARGET relayup_core POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
