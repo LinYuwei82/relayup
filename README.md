@@ -6,9 +6,10 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > v1 journal/helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v2 协议与破坏性升级说明](docs/v2-protocol.md)。
 > 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
-> 配置 OSS 凭据时另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
+> 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
-> 未验证：UAC 提权交互、真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷。
+> 未验证：真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷；
+> Windows 服务命名管道真实替换仍待验证（UAC 一次性提权真实替换已在 Windows 11 / 12600K 真机完成）。
 > 功能包括 Ed25519 detached 签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
 
@@ -1024,7 +1025,8 @@ feed/
 - 更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`，不要放进安装目录。
 
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
-UAC 交互、真实 Authenticode 签名、健康重连和文件占用/跨卷恢复矩阵仍需在发布目标环境验证。
+UAC 一次性提权真实替换已在 12600K 真机完成；真实 Authenticode 证书签名、服务命名管道真实替换、
+健康重连和文件占用/跨卷恢复矩阵仍需在发布目标环境验证。
 
 **Windows 特权助手（服务优先 + 命名管道）**
 
@@ -1187,11 +1189,14 @@ sudo platform/linux/install-helper.sh \
   `--recover-pending` 等后续触发；这不是丢失旧版，但要求部署方配置恢复入口。
 - **备份没有时间/容量配额**：`keep_backups=0` 提交时清理旧实体，非零保留本次旧实体；长期清理由宿主制定。
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
-- **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，但 UAC 交互、杀毒软件
-  锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
+- **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
+  三平台 CI 也执行真实进程 E2E；但真实 Authenticode 证书签名、Windows 服务命名管道真实替换、
+  杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；Rust 绑定、
   MSRV 与发布节奏由 relayup-rs 负责。
-- **HTTP 边界**：代理配置、SPKI pinning 和 HTTP/2 调优尚未实现；详见 [http-provider.md](docs/http-provider.md)。
+- **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning
+  已实现，C ABI 字段见 [abi-contract.md](docs/abi-contract.md) §2.2，语义与平台差异见
+  [http-provider.md](docs/http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。
 - **符号链接边界**：POSIX 只保留目标为相对路径且不逃逸安装根的链接；Windows 更新包仍拒绝符号链接/reparse point，
   因此 Windows 产物不能携带链接，macOS `.app` framework 的 `Versions/Current` 等结构可直接打包。
 - **清单资源上限**：清单默认 8 MiB、签名默认 64 KiB、JSON 嵌套 64 层；超过即按非法清单拒绝，

@@ -101,7 +101,8 @@ relayup_delta --old old.bin --new new.bin --output demo.rdp \
 ## 8.4 验证状态
 
 - 补丁生成、JSON 元数据：已验证。
-- 补丁应用、目录树最终哈希兜底、下载失败回退全量：未验证。
+- 补丁应用、目录树最终哈希兜底、下载失败回退全量：已验证（`ctest` 的 `test_binary_delta_patch` /
+  `test_delta_update` / `test_delta_streaming`，`ci.yml` 三平台）；真实网络下的增量下载未单独演练。
 - 增量清单的签名与全量清单相同，签完不要改字节。
 
 生产前至少验证：

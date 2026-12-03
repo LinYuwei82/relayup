@@ -4,12 +4,12 @@
 
 | 项目 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| 0.3.1 发布产物 | arm64 | x64 | x86_64 |
-| 本次命令行示例 | 已验证 | 未验证 | 未验证 |
-| 0.3.1 发布构建 | 已完成 | 已完成 | 已完成 |
-| 运行时更新 | 只验证到暂存 | 未验证 | 未验证 |
-| 系统级安装 | XPC + LaunchDaemon | UAC helper | 不在承诺范围（唯一支持形态是用户级安装） |
-| 平台签名 | codesign / 公证 CDHash 记录 | Authenticode / WinVerifyTrust | 无统一系统签名 |
+| 0.3.9 发布产物 | arm64 | x64 | x86_64 |
+| 本机构建 + `ctest` | 已验证（macOS 15.8.3） | 已验证（Windows 11 / MSVC 2022） | 已验证（Ubuntu 22.04 / Debian 13） |
+| CI 构建 + `ctest` + 真实进程 E2E | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） |
+| 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；UAC 一次性提权真实替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
+| 系统级安装 | XPC + LaunchDaemon（已验证） | UAC helper（一次性提权已验证；服务命名管道真实替换未验证） | 不在承诺范围（唯一支持形态是用户级安装） |
+| 平台签名 | codesign / 公证 CDHash（已验证） | Authenticode / WinVerifyTrust（真实证书签名未验证） | 无统一系统签名 |
 
 平台签名行为：
 
@@ -59,9 +59,11 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
 - 框架不会强杀业务进程；文件占用或不协作退出会延长 `rollback_pending`，需要恢复入口。
 - 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
-- UAC 交互、杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在目标环境验证。
+- 真实 Authenticode 证书签名、Windows 服务命名管道真实替换、杀毒软件锁文件、真实跨卷、桌面会话
+  和系统服务故障矩阵仍需在目标环境验证；UAC 一次性提权真实替换已在 Windows 11 真机完成。
 - Rust 用户请使用独立维护的 relayup-rs 封装（对本仓库 C ABI 的安全绑定）；本仓库不再内置 crate。
-- HTTP 代理、SPKI pinning、HTTP/2 调优尚未实现。
+- HTTP 代理与 SPKI pinning 已实现：C ABI 字段见 [abi-contract.md](../abi-contract.md) §2.2，
+  语义与平台差异见 [http-provider.md](../http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。
 
 ## 9.4 常见错误与处理
 
@@ -122,8 +124,9 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 - 是否有进程仍占用安装目录文件。
 - journal 状态是否为 `rollback_pending`。
 
-恢复入口 `relayup_boot --recover-pending` 已由 `tests/e2e` 的健康超时恢复用例在 macOS 真机执行；
-其他平台仍需演练。不要手工删除事务目录或备份，以免破坏可恢复状态。
+恢复入口 `relayup_boot --recover-pending` 已由 CI 三平台 E2E 的健康超时用例
+（`rollback_pending → recovered → rolled_back`）与 macOS 真机执行覆盖；登录、服务启动等自动触发
+仍需在目标环境演练。不要手工删除事务目录或备份，以免破坏可恢复状态。
 
 ## 9.5 排障顺序
 
@@ -135,7 +138,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册验证基线 0.3.1（当前仓库版本 0.3.9）；C ABI 版本 5（0.3.5 起；0.3.1 验证时为 4）；
-  journal schema 2；helper protocol 2；health protocol 2；RLDP2。
+- 手册验证基线 0.3.9（当前仓库版本）；C ABI 版本 5；journal schema 2；helper protocol 2；
+  health protocol 2；RLDP2。各能力的具体依据见手册首页的验收状态表。
 - v2 不与 v1 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

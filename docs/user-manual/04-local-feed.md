@@ -34,8 +34,9 @@ payload: "work/stage-1.1.0/MyApp"
 dry run; pass --apply to hand off to the updater
 ```
 
-`relayup_demo` 的默认行为是只暂存；`--apply` 才会把 journal 交给 `relayup_app`。本手册没有执行
-`--apply`，替换、重启、健康握手和回滚属于未验证范围。
+`relayup_demo` 的默认行为是只暂存；`--apply` 才会把 journal 交给 `relayup_app`。本手册示例没有执行
+`--apply`；完整替换、重启、健康握手和回滚由 `ci.yml` 三平台 E2E 与 helper 真机记录覆盖，见
+[手册首页状态表](README.md)。
 
 ## 4.3 用 relayup_integration 模拟应用内接入
 

@@ -46,7 +46,7 @@ feed/
 清单中 `artifact.archive` 为 `false`，`install_root` 是一个目录，`relaunch_exe` 是目录内的相对路径。
 macOS 上常见的 `.app` 内部可执行文件也属于这种形态。
 
-### 目录产物（本手册未验证）
+### 目录产物（示例未覆盖）
 
 ```text
 feed/
@@ -114,7 +114,9 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 
 成功路径为 `prepared → materializing → ready → applying → applied → health_wait → health_passed → committed`；
 失败进入 `rollback_pending → rolled_back`。失败时旧版本保留在事务目录中，更新器不会强杀业务进程；
-需要登录、服务启动或 `relayup_boot --recover-pending` 等后续触发来继续恢复（自恢复流程本手册未验证）。
+需要登录、服务启动或 `relayup_boot --recover-pending` 等后续触发来继续恢复。
+`relayup_boot --recover-pending` 已由 `ci.yml` 三平台 E2E 覆盖；登录、服务启动等自动触发尚未验证
+（见[手册首页状态表](README.md)）。
 
 ## 2.6 安全边界
 

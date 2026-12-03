@@ -1,49 +1,54 @@
-# relayup 用户手册（验证基线 v0.3.1）
+# relayup 用户手册（验证基线 v0.3.9）
 
 relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验签、下载和暂存，独立更新器负责在
 主程序退出后替换文件、健康检查、失败回滚并重启。仓库同时提供命令行工具、演示程序、安装器页面
 和稳定的 C ABI。
 
 本手册面向第一次接入 relayup 的开发者，按“先本地跑通、再发布、再接入真实应用”的顺序编写。
-所有示例都以真实执行结果为准，未在真机验证的内容会明确标注。
+所有示例都以真实执行结果为准；未验证的内容会在首页状态表中明确标注。
 
 ## 适用环境
 
-- 手册验证基线：0.3.1（真机验证当时完成）；当前仓库版本：0.3.9，后续版本未逐章复验
-- 示例验证环境：macOS 15.8.3（24H241），arm64
-- 示例二进制：仓库 `build-release/` 下当日构建的 macOS arm64 工具；0.3.1 相对 0.3.0 新增
-  Windows 平台签名降级开关（默认严格），C ABI 4 保持向后兼容（C ABI 4 对应 0.3.1–0.3.4，
-  0.3.5 起 C ABI 升至 5，其余协议版本不变）
-- 0.3.1 发布包同时包含 Windows x64 与 Linux x86_64 产物，但本手册的命令行示例没有在
-  Windows/Linux 真机上执行，涉及这两个平台的内容均标注为“未验证”
+- 手册验证基线：0.3.9（当前仓库版本）
+- 命令行示例与截图：macOS 15.8.3（24H241），arm64；示例二进制为仓库 `build-release/` 下当日构建的
+  macOS arm64 工具
+- Windows/Linux 的运行时结论来自 `ci.yml` 的矩阵 E2E 与各自真机记录（Windows 11 / Ubuntu 22.04 /
+  Debian 13），不代表逐条示例已在对应平台复跑
+- 0.3.9 发布包包含 Windows x64 与 Linux x86_64 产物；平台签名与 helper 的真机结论见第 6、9 章
+- 仓库已配置 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，同仓 PR / push 会执行真实 HTTPS feed E2E；
+  fork PR 拿不到 secrets，会跳过该作业
 
 ## 验证状态说明
 
 | 标记 | 含义 |
 | --- | --- |
-| 已验证 | 本次在 macOS 15.8.3 arm64 上真实执行，并使用了实际输出 |
-| 未验证 | 来自源码、README 或发布脚本的描述，本次没有在真机执行 |
+| 已验证 | 有可复核依据：`ci.yml` 运行、`ctest`、E2E 脚本或真机记录 |
+| 未验证 | 没有对应依据，并在表中写清缺什么 |
 | 不支持 | 当前实现明确不支持 |
 
-| 能力 | 状态 | 说明 |
+| 能力 | 状态 | 依据 / 缺口 |
 | --- | --- | --- |
-| `relayup_sign` 生成密钥、签名、验签 | 已验证 | 见第 3 章 |
-| keygen 私钥权限 | 已验证 | 创建即为 `0600`，见第 1、3 章 |
-| 文件源 feed + `relayup_demo` 暂存 | 已验证 | 见第 4 章 |
+| `relayup_sign` 生成密钥、签名、验签 | 已验证 | 第 3 章真机输出；`ci.yml` 三平台 E2E 每轮重新 keygen/sign/verify |
+| keygen 私钥权限 | 已验证 | 创建即为 `0600`，见第 1、3 章真机输出 |
+| 文件源 feed + `relayup_demo` 暂存 | 已验证 | 第 4 章真机输出 |
 | `relayup_integration` 仅暂存模式 | 已验证 | `RELAYUP_APPLY=0`，见第 4 章 |
-| 纯 C 冒烟（C ABI check + stage） | 已验证 | `relayup_c_abi_smoke`，见第 7 章 |
-| `relayup_delta` 生成 RLDP2 补丁 | 已验证 | 见第 8 章 |
-| `relayup_helper --check` 配置自检 | 已验证 | 见第 6 章 |
-| 安装器页面的真实渲染 | 已验证 | 浏览器演示模式截图，见第 5 章 |
-| 原生 WebView 宿主集成 | 未验证 | 没有在 WKWebView/WebView2 中运行 |
-| 完整 `--apply` 替换、重启、健康握手、回滚 | 未验证 | 本手册只验证到暂存 |
-| 目录产物、归档、`expanded_size` | 未验证 | 示例使用单文件产物 |
-| HTTP 远端源、多 CDN、断点续传 | 未验证 | 示例使用本地文件源 |
-| macOS LaunchDaemon helper 安装 | 未验证 | 只执行了 `--check` |
-| Windows UAC helper、Linux systemd helper | 未验证 | 未在对应平台执行 |
-| Windows/Linux 运行时更新 | 未验证 | 发布包构建完成，未做运行时验证 |
-| 更新器自更新、`relayup_boot` 恢复 | 未验证 | 未在真机执行 |
-| RLDP2 补丁应用 | 未验证 | 只验证了补丁生成 |
+| 纯 C 冒烟（C ABI check + stage） | 已验证 | `ctest` 的 `relayup_c_abi_smoke`，`ci.yml` 三平台 |
+| `relayup_delta` 生成 RLDP2 补丁 | 已验证 | 第 8 章真机输出 |
+| RLDP2 补丁应用、结果哈希兜底 | 已验证 | `ctest` 的 `test_binary_delta_patch` / `test_delta_streaming` / `test_delta_update`，`ci.yml` 三平台；未覆盖真实网络大文件下载 |
+| `relayup_helper --check` 配置自检 | 已验证 | 第 6.1 节真机输出 |
+| 安装器页面的真实渲染 | 已验证 | 第 5 章，`assets/installer/index.html?demo=1` 在 Safari 中的实际渲染 |
+| 原生 WebView 宿主集成 | 未验证 | 未在 WKWebView/WebView2 中运行；缺宿主嵌入与消息桥 E2E |
+| 完整 `--apply` 替换、重启、健康握手、回滚 | 已验证 | `ci.yml` 三平台 Real-process E2E：提交、早退回滚、显式 failure 回滚、健康超时 → recover；macOS helper 真机提交与回滚见 [06-helper.md](06-helper.md) |
+| 目录产物、归档、`expanded_size` | 已验证 | `ci.yml` https-e2e：`archive=true`、`expanded_size`、`tree_sha256` 经公网 HTTPS 拉取；另有 `ctest` 归档用例 |
+| HTTP 远端源（真实 HTTPS） | 已验证 | `ci.yml` https-e2e：上传 OSS 后经 `https://dl.xiaotu.online` 拉取并完成 check/stage/apply |
+| 多 CDN 故障转移、断点续传 | 未验证 | 只有假传输单测（`test_http.cpp` 的 `manifest_urls`/`mirrors`、`Range`/206/416）；缺真实网络下的多源切换与断点续传演练 |
+| macOS LaunchDaemon helper 安装、更新 | 已验证 | [06-helper.md](06-helper.md)：本机安装/运行/卸载，以及 Mach service 成功提交、健康失败回滚、提前退出回滚 |
+| Windows UAC helper（一次性提权） | 已验证 | [06-helper.md](06-helper.md)：12600K 非提权客户端经 UAC 一次性提权完成真实替换（默认 `C:\Program Files`） |
+| Windows 服务命名管道真实替换 | 未验证 | [06-helper.md](06-helper.md)：服务安装、断 SSH 存活、ACL、自更新已验；缺经命名管道完成一次真实替换 |
+| Linux systemd helper | 已验证 | [06-helper.md](06-helper.md)：Debian 13 安装/运行、伪签名拒绝、有效更新提交、卸载清理 |
+| Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows UAC 真机替换；Debian 13 helper 真实提交 |
+| 更新器自更新 | 未验证 | 仅有 self-update 清单签名单测（`test_self_update_ed25519`）；缺旧更新器 → 新更新器 ack 交接的端到端演练 |
+| `relayup_boot` 恢复 | 已验证 | `ci.yml` 三平台 E2E 的健康超时用例：`rollback_pending` → `relayup_boot --recover-pending` → `rolled_back`；macOS 真机也执行过 |
 
 ## 目录
 
