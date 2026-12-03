@@ -148,15 +148,28 @@ void test_protocol_vectors()
         for (const auto &vector : requests->children) {
             const std::string name = vector_name(vector);
             const auto *expected_journal = vector.find("journal");
-            const std::string expected_json = vector.find("expected")->as_string();
+            std::string expected_json = vector.find("expected")->as_string();
+            std::string expected_payload = vector.find("payload_path")->as_string();
+#if defined(_WIN32)
+            // 向量中的 POSIX 根路径在 Windows 上不是绝对路径（is_absolute
+            // 需要盘符）。helper 的"payload 必须是绝对路径"是产品语义，
+            // 不应放松；Windows 侧改写为等价的带盘符路径后再解析。
+            auto rewritten = relayup::json::parse(expected_json);
+            CHECK(rewritten.ok());
+            if (rewritten.ok()) {
+                expected_payload = "C:" + expected_payload;
+                rewritten.value().set("payload",
+                                      relayup::json::Value::make_string(expected_payload));
+                expected_json = relayup::json::dump(rewritten.value(), 0);
+            }
+#endif
 
             auto request = relayup::parse_helper_request(expected_json);
             CHECK(request.ok());
             if (!request.ok())
                 continue;
             journal_fields_check(request.value().update, *expected_journal);
-            CHECK(request.value().payload_path.generic_string() ==
-                  vector.find("payload_path")->as_string());
+            CHECK(request.value().payload_path.generic_string() == expected_payload);
 
             auto dumped = relayup::helper_request_json(request.value().update,
                                                        request.value().payload_path);
