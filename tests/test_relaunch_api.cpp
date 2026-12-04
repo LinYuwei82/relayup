@@ -27,10 +27,9 @@ std::vector<BYTE> copy_token_dacl(HANDLE token)
     if (!GetTokenInformation(token, TokenDefaultDacl, blob.data(), needed, &needed))
         return {};
     const PACL dacl = reinterpret_cast<PTOKEN_DEFAULT_DACL>(blob.data())->DefaultDacl;
-    DWORD length = 0;
-    if (dacl == nullptr || !GetAclLength(dacl, &length))
+    if (dacl == nullptr || dacl->AclSize == 0)
         return {};
-    std::vector<BYTE> acl(static_cast<std::size_t>(length));
+    std::vector<BYTE> acl(static_cast<std::size_t>(dacl->AclSize));
     std::memcpy(acl.data(), dacl, acl.size());
     return acl;
 }
@@ -47,7 +46,7 @@ bool dacl_has_grant(const std::vector<BYTE> &acl, DWORD access_mask, PSID sid)
         const auto *header = static_cast<PACE_HEADER>(ace);
         if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
             continue;
-        const auto *grant = static_cast<PACCESS_ALLOWED_ACE>(ace);
+        auto *grant = static_cast<PACCESS_ALLOWED_ACE>(ace);
         if (grant->Mask != access_mask)
             continue;
         const PSID ace_sid = reinterpret_cast<PSID>(&grant->SidStart);
