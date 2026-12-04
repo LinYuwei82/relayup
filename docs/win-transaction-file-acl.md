@@ -121,6 +121,17 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   剧本侧**不得**再给祖先加 Users RX）取三份事实——① `icacls` 暂存事务目录的实际 DACL；
   ② 换入后安装根实体的实际 DACL（预期无 Users）；③ helper 服务账户对安装根的有效权限是否含
   `WRITE_DAC`（预期不含，佐证 §3 的 E 优于 F 的取舍）。任一与预期不符，本文 §1 的链条要改写。
+  - **2026-12-05 只读探针：③ 已答且与预期一致**。安装根形状为 owner＝`BUILTIN\Administrators`、
+    DACL 四条全显式（SYSTEM 与 Administrators 各 `FullControl`、Users `ReadAndExecute|Synchronize`、
+    helper 服务账户同样只有 `ReadAndExecute|Synchronize`）⇒ helper 账户既非 owner 也无 `WRITE_DAC`，
+    F 方案（让 applier 改安装根自身的 DACL）在这套形状下必然 `ACCESS_DENIED`；E 写的是 helper 在
+    `work_root` 下自建的 `new_path`，创建者即 owner、天然可改自己对象的 DACL——§6 第一条风险就此结清。
+    同一探针还读到 `%ProgramData%\relayup` 只有 SYSTEM 与 Administrators 两条 `FullControl`（无 Users），
+    与二分轮的根因链一致。**② 本轮取不到**：探针时该机上既无 `relayup*` 服务也无 `work` 目录（上轮卸场干净），
+    存量安装根是部署期形状而非"换入后"形状 ⇒ ② 改由判据 A 首跑时剧本 dump 的 `install-acl-after.txt`
+    与 `install-exe-acl-after.txt` 落地，不再单独补跑。取证口径提醒：`Get-Acl` 对象的
+    `.DiscretionaryAcl.ToString()` 在这两个目录上抛"不能对 Null 值表达式调用方法"，而 `.Access` 枚举完整
+    ⇒ 结论以 `.Access` 为准（或改读 `Sddl` 属性），别把该异常误读成"DACL 为空"。
 - **判据 A（服务模式，回归 + 新面）**：`run_windows_service_pipe.ps1` 在**去掉祖先 Users RX 掩盖**的
   布置下 `case=success PASS`，且换入实体 `icacls` 含 Users RX、日志仍为
   `relaunch api=create-process-as-user` + `adjusted=1`。
@@ -145,6 +156,11 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
 - **owner 隐含 `WRITE_DAC` 的适用面**：helper 是暂存实体的创建者，按 Windows 规则所有者总可改 DACL；
   但若 `new_path` 的创建路径上出现"继承来的 `CREATOR OWNER` 被剥掉"的布置（`/inheritance:r` 正是剥继承），
   仍需判据 0 实测坐实，别把它当公理。
+  - **2026-12-05 判据 0 ③ 已实测，本条按 E 的施加点结清**：安装根侧 helper 服务账户确实无 `WRITE_DAC`
+    （见 §5 判据 0 的 dated 块）⇒ 若把施加点放在安装根上，本条就是硬阻塞；E 的施加点是 helper 自建的
+    `new_path`，`SetNamedSecurityInfoW` 走的是创建者对自己对象的隐式 `WRITE_DAC`，与祖先是否被剥继承无关。
+    剧本首跑（判据 A）仍以日志出现 `transaction acl staged: … failed=` 缺失为准——**若真出现因所有权被拒，
+    表现就是该行 `failed=1`＋随即 `rolled_back`，而不是静默起不来**，这正是把施加点留在 `new_path` 的取证收益。
 - **tree 模式的既有子项**：`new_path` 下若存在上一轮残留（`remove_entity` 已清，`:310`），
   施加时机必须晚于清理，否则子项按旧形状继承。
 - **复制旧根策略的"过宽"风险**：若运维手工收紧过安装根 DACL，E 会把收紧结果原样带进新版本文件——
@@ -166,8 +182,10 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     整份替换会把未重放的继承型 SYSTEM/Administrators 删掉（同卷 rename 不会补回来）。
     选择器改为**allow/deny 整份重放、只剥 `SE_INHERITED_ACE`**（§4 第 1 点），审计新增 `inherit=`
     把两支来源分开记账；单测相应改成三条夹具（helper 显式支 / Git 纯继承支 / 掩码为 0 的不可投影支）。
-  - 判据 0 的进度：① 与"安装根形状"已由本探针答完（两支都存在）；仍缺 ② **换入后落地实体的
-    实际 DACL**（必须带新码跑一轮才有）与 ③ helper 服务账户对安装根是否持 `WRITE_DAC`。
+  - 判据 0 的进度：① 与"安装根形状"已由本探针答完（两支都存在）；③ 亦由 2026-12-05 的
+    `Get-Acl` 只读探针答完（helper 服务账户对安装根**无** `WRITE_DAC`，见 §5 判据 0 dated 块）；
+    只剩 ② **换入后落地实体的实际 DACL**——必须带新码跑一轮才有，且本轮探针时该机已无在役服务与
+    `work` 目录，存量安装根是部署期形状不是换入后形状，故 ② 并入判据 A 首跑的剧本 dump，不单独补跑。
 - **`SetNamedSecurityInfoW` 的传播语义**：它会把可继承 ACE 往**已存在**的子项推。`copy_payload`
   的施加在子项创建之前，故不依赖该行为；`swap_transaction` 的再施加发生在子项已存在之后，
   此时它会把显式集推给整棵暂存树——这正是恢复路径（旧版本 materialize 的载体）需要的效果，
@@ -217,5 +235,8 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
 - 回写已随本批 docs 落：`docs/win-relaunch-token-privileges.md` §5.2 追加"判据 2 归因翻案"dated 块、
   §8 改 #6 掩码行为"必要非充分"并新增落地权一行；`docs/state-machine.md` §3.1 补换入前落定访问权的
   不变量；README 的 Windows 状态段同步改成两条根因口径。历史 dated 块一律保留不删。
-- 待办：判据 A/B/C 真机轮（含 §5「剧本防掩盖」的新断言首跑）与判据 0 的 ②③ 两项（① 与安装根
-  形状两支已由只读探针结清，见 §6）；跨卷剧本的同形状断言已随本批落（见 §6 末条），待真机跑一轮。
+- 待办：判据 A/B/C 真机轮（含 §5「剧本防掩盖」的新断言首跑）；判据 0 的 ①③ 两支已由只读探针结清
+  （① 与安装根形状见 §6，③ 与"helper 无 `WRITE_DAC`"见 §5），② 已并入判据 A 的剧本 dump 不再单独补跑；
+  跨卷剧本的同形状断言已随本批落（见 §6 末条），待真机跑一轮。
+  **首跑前置门**：`windows-latest` 的 Build 步骤必须先出现 `transaction_acl_win.cpp` 的编译行——该 TU
+  受 `_WIN32` 隔离，mac 本机从未编译过，本地绿不构成任何 Windows 侧证据。
