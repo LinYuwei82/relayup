@@ -76,7 +76,7 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
    的写法：纯判定部分跨平台可单测，WinAPI 探测只在 `#ifdef _WIN32` 实现；POSIX 侧 no-op，
    因 `chmod` 分支已覆盖）。纯函数职责单一：
    *从一份已保存的 DACL 中挑出"应当显式落到新载体"的 ACE 集合*——保留 allow/deny 两类
-   （**含继承项**，2026-12-05 修订见 §6）、剥掉 `SE_INHERITED_ACE` 使其成为显式项、目录目标保留
+   （**含继承项**，2026-12-05 修订见 §6）、剥掉 `INHERITED_ACE` 使其成为显式项、目录目标保留
    OI/CI 而文件目标清零、保留 deny 项次序、忽略完整性级别标签（只动 DACL，不动 SACL/label/owner）。
    这一段必须能在 mac 上穷举断言。
    初稿写的是"只重放非继承项"，理由（不把祖先策略冻进安装树）站不住：写入是**整份 DACL 替换**，
@@ -180,7 +180,7 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     （`tests/e2e/run_local_update.sh` 在临时目录做真换入）与跨卷剧本的现场。
   - 因此按初稿实现会有两个后果：纯继承根被 fail closed，**回归直接变红**；而混合根只抄显式项时，
     整份替换会把未重放的继承型 SYSTEM/Administrators 删掉（同卷 rename 不会补回来）。
-    选择器改为**allow/deny 整份重放、只剥 `SE_INHERITED_ACE`**（§4 第 1 点），审计新增 `inherit=`
+    选择器改为**allow/deny 整份重放、只剥 `INHERITED_ACE`**（§4 第 1 点），审计新增 `inherit=`
     把两支来源分开记账；单测相应改成三条夹具（helper 显式支 / Git 纯继承支 / 掩码为 0 的不可投影支）。
   - 判据 0 的进度：① 与"安装根形状"已由本探针答完（两支都存在）；③ 亦由 2026-12-05 的
     `Get-Acl` 只读探针答完（helper 服务账户对安装根**无** `WRITE_DAC`，见 §5 判据 0 dated 块）；
@@ -214,13 +214,26 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   swap 二次定型的位置从"紧贴 `new → install`"上移到"旧根挪走之前"（理由见该点与第 3 点），
   审计 `users=` 由二值改为定宽掩码（理由见 §4 第 4 点）。
 - **评审后修订（2026-12-05，只读真机探针驱动，非顺手改）**：选择器由"只重放显式项"改为
-  "allow/deny 整份重放、剥 `SE_INHERITED_ACE`"，审计新增 `inherit=` 位，file 模式的写入对象明确为
+  "allow/deny 整份重放、剥 `INHERITED_ACE`"，审计新增 `inherit=` 位，file 模式的写入对象明确为
   `transaction.new_path` 本身（不是 `target.parent_path()`）。触发点是探针实测：纯继承安装根
   （第三方安装器产物与所有临时根）在新写法下会被 fail closed 或丢掉继承型 SYSTEM/Administrators，
   CI 的 `windows-latest` E2E 与跨卷剧本正落在这一支——证据与推理见 §6 同条修订块。
   §4 第 1 点、§4 第 4 点、§3-E 行已按实现改写，初稿口径以"初稿"字样保留在文内。
 - §6「tree 模式的既有子项」这条风险已核掉：`materialize_transaction` 的 `remove_entity(new_path)`
   在 `copy_payload` 之前，施加点在 `create_directories` / `copy_file` 之后，顺序满足要求。
+- **首条 `windows-latest` 编译红（run 47388044737，Build 步骤）与修复（`2fed520`）**：该 TU 首次进
+  MSVC 即失败，两层根因都属"`_WIN32` 段本机编译不到"的账。① `transaction_acl_internal.h` 把
+  `#ifdef _WIN32` 的 windows.h 包含写在了 `namespace relayup::detail` 内部——哨位在命名空间里被消耗，
+  包含方后续的全局包含变空操作，于是全局 `HANDLE`/`MoveFileExW`/`GetLastError` 全线未声明，SDK 自身的
+  `rpcdce.h`/`rpcasync.h` 还报 `UUID`/`ULONG_PTR` 不认识；这层崩解**掩盖了同批的其它错误**。
+  ② `SE_INHERITED_ACE` 是 `accctrl.h` 的 ACL 编辑器别名，`WIN32_LEAN_AND_MEAN` 下 windows.h 不拉它，
+  `AceFlags` 的正名是 `winnt.h` 的 `INHERITED_ACE`（同值 0x10，断言语义不变）；文中与注释里的旧名已一并
+  改正。①修好后真机又暴露两处纯签名错：`GetNamedSecurityInfoW` 八个参数（漏传 `ppSacl`）、
+  `GetSecurityDescriptorControl` 第二参是 `PSECURITY_DESCRIPTOR_CONTROL`（`typedef WORD`）不是 `DWORD`。
+  三处契约均按机上 SDK 头核实（`um/aclapi.h:175`、`um/securitybaseapi.h:837`、`um/winnt.h:11167`/`:11500`）。
+  修复后的本机证据：真机 MSVC Release `relayup_core` 编译过且 0 警告、机器全量 ctest 9/9（58.88s）、
+  mac ctest 9/9。**这只结清"能不能编译"，不结清"行为对不对"**——八参里两个 `_Out_opt_` 传 `nullptr`、
+  重放后重读复核的真实效果，仍由判据 A/B/C 真机轮验收；§5 的「首跑前置门」至此第一次被真正满足。
 - 本地证据：mac `ctest` 9/9 绿（纯函数层跨平台；`_WIN32` 段本机不编译，
   Windows 侧只认 `windows-latest` 的 Build 行与真机判据，见 §5「单测」）。断言有效性用变异校验过
   （把夹具期望值改坏必红，改回必绿）；期间踩到一次 `mv` 恢复旧 mtime 让 CMake 跳过重编、
