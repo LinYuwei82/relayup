@@ -150,6 +150,18 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   `install-acl-after.txt` 与 `install-exe-acl-after.txt`，并断言落地 `MyApp.exe` 带 Users 允许项、
   日志含 `transaction acl staged:` 且无 `failed=1`/`users=absent`。
   本轮的教训正是：一个方便脚本的祖先 ACE 会让整条验收链对生产形状失真。
+- **CI 承接（本地用户模式，2026-12-05 落）**：`tests/e2e/run_local_update.sh` 在四个终态用例
+  （commit、rollback、failure、timeout 走 recover 之后）各调一次 `assert_acl_audit`，审计行缺失或含
+  `failed=1` 即整轮红；非 Windows 打 `acl-audit: skipped platform=…` 后跳过——跳过必须可见，否则该变量
+  一旦因执行器换型被误判成 posix，断言就静默退化成假绿。
+  通道事实决定断言落点：updater 以 `DETACHED_PROCESS` 启动（`src/process_win.cpp:402`），stderr 没有读者，
+  所以 `$ROOT/logs/*.log` 里永远看不到这行；唯一可靠实读点是 `report_transaction_acl` 追加写的
+  `<work>/relayup.log`。
+  **CI 侧的判据强度低于服务模式**：不要求 `users!=absent`，也不要求换入实体带 Users 允许项——runner 的
+  安装根在临时根之下（真机实测 explicit=0、纯继承形状），Users 位本来就可能不存在，而本地用户模式的重启
+  由同一用户完成、不依赖它。那两条属判据 A 的契约，混进 CI 只会稳定假红。
+  因此这条断言证明的是"定型分支被真实走到且没有 fail closed"与"审计通道完好"，**不**证明桌面用户起得来；
+  服务模式的落地权面仍只能由真机判据 A 结清。
 
 ## 6. 风险与未决
 
@@ -248,8 +260,19 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
 - 回写已随本批 docs 落：`docs/win-relaunch-token-privileges.md` §5.2 追加"判据 2 归因翻案"dated 块、
   §8 改 #6 掩码行为"必要非充分"并新增落地权一行；`docs/state-machine.md` §3.1 补换入前落定访问权的
   不变量；README 的 Windows 状态段同步改成两条根因口径。历史 dated 块一律保留不删。
+- **`windows-latest` 全绿与首条编译实证（`71285c2`＝run 47390734735）**：逐 job
+  判读 6/6 success。windows-latest 的 Build 步骤日志出现 `transaction_acl_win.cpp`（17:52:46Z）与
+  `test_transaction_acl.cpp` 两行——§5「单测」那条"必须出现该 TU 的编译行"的门至此有据可查；
+  ctest 9/9；Real-process E2E 走 `run_local_update.sh` 的本地用户模式，五态（commit/rollback/failure/
+  timeout/tamper）全过。**该次 E2E 里定型分支实际被走到过**（`stage_landed_acl` 的调用点在
+  `src/transaction_apply.cpp:208/:223/:401/:432`，只按 `_WIN32` 分叉、不按服务模式分叉，而 swap 一旦
+  fail closed 就到不了 `committed`），但审计行当时无处可读，故 §5 新增「CI 承接」一条把这条断言钉进剧本。
+  记账一条自纠：本轮曾把本地后台任务 id 误当 CI job id 报过"全绿"，且据其误判出"CI 缺
+  `source-archive.sh`"这一不存在的缺陷（仓内与三条 workflow 全文无此名，`ci.yml` 的 `source-package`
+  用内联 `git archive`）——报 CI 结论前一律先 `gh run list` 取真 run id 再逐 job 读。
 - 待办：判据 A/B/C 真机轮（含 §5「剧本防掩盖」的新断言首跑）；判据 0 的 ①③ 两支已由只读探针结清
   （① 与安装根形状见 §6，③ 与"helper 无 `WRITE_DAC`"见 §5），② 已并入判据 A 的剧本 dump 不再单独补跑；
   跨卷剧本的同形状断言已随本批落（见 §6 末条），待真机跑一轮。
-  **首跑前置门**：`windows-latest` 的 Build 步骤必须先出现 `transaction_acl_win.cpp` 的编译行——该 TU
-  受 `_WIN32` 隔离，mac 本机从未编译过，本地绿不构成任何 Windows 侧证据。
+  **首跑前置门已满足**（run 47390734735 的 Build 步骤含该 TU 编译行，见上条）：该 TU 受 `_WIN32` 隔离，
+  mac 本机从未编译过，本地绿不构成任何 Windows 侧证据；真机轮之前仍须以此为准，不得因"CI 绿"跳过 §5 的
+  服务模式判据。
