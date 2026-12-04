@@ -99,6 +99,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 - 回滚不先删除安装根：先把当前新实体改名为 `rejected`，再把 `old` rename 回原位。第二步失败时旧版仍在事务目录。
 - `rollback_pending` 是可恢复状态，不是人工终态。`relayup_boot --recover` 恢复指定事务，`--recover-pending` 扫描本产品所有未终态事务。
 - bootstrap 只允许终止卡住的 relayup worker，绝不自动终止业务应用。
+- Windows 换入的实体在 `rename` 之前必须先落定访问权：同卷 `MoveFileExW` 保留对象自身的安全描述符、不按新父目录重算继承，而暂存区按部署策略刻意不授予桌面用户，因此物化出的新载体要在换入前把旧安装根 DACL 的 allow/deny 项**整份**按显式身份重放（含来源的继承项，只剥继承标记——写入是整份替换，未重放的项等于被删；真机探针证明纯继承安装根是主流形状，见 docs/win-transaction-file-acl.md §6）（tree 模式靠创建顺序让子项继承，不逐文件改写），读不到来源形状即 fail closed 回滚，绝不把"标准用户起不来"留给重启 API 的 `ERROR_ACCESS_DENIED`。设计与判据见 [win-transaction-file-acl.md](win-transaction-file-acl.md)。
 - Windows 换入/回滚后的重启 API 由助手自身令牌的特权（§3.6 acquisition 之后的启用态）与所在会话决定：持 `SeAssignPrimaryToken` 用 `CreateProcessAsUserW`，否则仅在交互会话改用 `CreateProcessWithTokenW`；两者皆不可用即拒绝重启并按 `rollback_pending → rolled_back` 处理，不做静默降级（选择规则见 [win-relaunch-token-privileges.md](win-relaunch-token-privileges.md)）。部署期授权只让特权"存在于令牌"，`SeAssignPrimaryToken`/`SeIncreaseQuota` 由本进程在重启前后临时启用并还原，还原失败同样 fail closed 到 `rolled_back`。
 
 ## 4. 健康握手

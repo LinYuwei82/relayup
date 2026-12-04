@@ -1,0 +1,221 @@
+# Windows 事务落地文件的访问权放置（v0.4.2 设计）
+
+对应缺陷：[relayup#6](https://github.com/LinYuwei82/relayup/issues/6) 判据 2 归因（dated 追加 2026-12-05）。
+姊妹文档：[win-relaunch-token-privileges.md](win-relaunch-token-privileges.md)（重启 API 选择与令牌特权）。
+
+一次性 UAC 提权路径在令牌副本掩码补齐（`0x18B`，已落 `81fb5f2`）之后，真机仍必然
+`CreateProcessWithTokenW → ERROR_ACCESS_DENIED(5)`。本文件定义另一半充分条件的修复设计：
+**换入后的应用实体必须携带"安装根应然的访问权"，而不是暂存区（`work_root`）的访问权**。
+
+范围与不变更项：journal schema 3、helper protocol 3、health protocol 2、C ABI 5、RLDP2 全部不变；
+不动重启 API 选择逻辑（§2 of 姊妹文档）；**不改 Windows 权限策略、不改 `install-helper.ps1` 的部署期 ACL 契约**。
+
+## 1. 根因链（逐环节锚到代码）
+
+1. **事务目录优先落在 `work_root`**：`src/transaction.cpp:145-155` 的 `transaction_root_for` 在
+   `work_root` 与安装根同卷时返回 `work_root / ".relayup-<product>-<update_id>"`（`:152`）。这是
+   `165bd74` 那笔为解决"安装根父目录只读"而定的放置规则，本身正确。
+2. **部署期 `work_root` 按设计不含 Users ACE**：`platform/windows/install-helper.ps1:339`
+   `Set-DirectoryAcl $resolvedWorkRoot $serviceAccountSid $false $true`——第三参
+   `$AllowUsersRead=$false`，且函数内部先 `/inheritance:r` 再只授三条显式 ACE
+   （`Administrators:(OI)(CI)F`、`SYSTEM:(OI)(CI)F`、`服务账户:(OI)(CI)M`，`:83-90`）。
+   对照：安装根走的是同一函数的 `$true` 分支（`:338`），所以**安装根有 Users RX、暂存区没有**——
+   这是刻意的（`work_root` 含 journal、日志与口令邻接），不是遗漏。
+3. **物化阶段在 Windows 上不写任何对象访问权**：`src/transaction_apply.cpp` 里所有权限设定都在
+   `#ifndef _WIN32` 分支（`:212` 单文件 `0755`、`:229` `new` 目录 `0755`、`:276-285`
+   按源可执行位选 `0755/0644`）。POSIX 侧那句注释正是本问题的镜像："copy_file 生成的权限受更新进程
+   umask 影响……避免 root helper 产出的应用无法被降权进程执行"——**Windows 侧没有对应维度**：
+   `copy_file` 出来的实体继承的是暂存区的 DACL（无 Users），而产品代码里根本没有
+   `SetFileSecurity`/`SetNamedSecurityInfo` 的调用点（全仓 WinSecurity 只作用在令牌默认 DACL、
+   命名管道与进程/线程对象：`src/spawn_token_win.cpp:241`、`src/process_win.cpp:214`、
+   `src/health_win.cpp:186`、`app/helper_win_pipe.cpp:224`、`src/helper_config_file.cpp:99`）。
+4. **同卷重命名不重算继承**：换入用 `MoveFileExW`（`src/transaction_apply.cpp:37`，调用点
+   `:417` tree 模式、`:448` file 模式）。NTFS 上"移动保留对象既有安全描述符、不会按新父重算继承
+   ACE"（与"复制才继承新父"相反），所以 `new` 树一旦被重命名成安装根，就**顶替**了部署期精心
+   设置的安装根 DACL。真机直接证据：2026-12-05 判据 2 二分轮回滚现场
+   `…\p7-*\.relayup-…\rejected\app.exe` 的 DACL 是 `服务账户:(I)(M) + SYSTEM:(I)(F) +
+   Administrators:(I)(F)`——三条全带 `(I)` 标记、来源是暂存区祖先，而它当时所在安装根的父目录
+   明明授予了 `Users:(OI)(CI)RX`。
+5. **失败表现落在重启 API**：`CreateProcessWithTokenW` 要求副本令牌用户对目标映像具备读/执行，
+   桌面用户没有 ⇒ `gle=5`。换入本身已成功（文件在位、哈希对、journal 推进到 applied），
+   失败却发生在"起进程"这一步，所以归因极易被误读到令牌/特权上——这正是 issue #6 前期判读走偏的原因。
+
+**服务/管道路径同样受影响**，只是既有验收剧本看不见：`tests/e2e/run_windows_service_pipe.ps1:423`
+先跑 `install-helper.ps1`（把 `helper-work` 锁成无 Users 的显式策略），`:435` 随后对
+`$success`（`helper-work` 的父）施加含 `Users:(OI)(CI)RX` 的规则，父目录变更会向已有子项重传播
+⇒ 暂存区实际带上了 Users RX ⇒ 换入树也带上 ⇒ `CreateProcessAsUserW` 的映像检查通过、
+判据 3/4 两轮 `SERVICE_PIPE_OK`。**姊妹文档 §5.2 判据 4 那条"AsUser 反证轮与 WithToken 轮同放置却
+一绿一红"的未结项，就此以代码行号解释完毕**：差异不在 API，而在两轮暂存区的祖先是否恰好有 Users ACE；
+生产默认部署（`%ProgramData%\relayup\work`，`install-helper.ps1:339`）属"无 Users"一侧。
+
+## 2. 不变式
+
+- **I1（本设计要立的）**：换入完成后，安装卷内的目标应用实体对将要运行它的用户可 RX，
+  且该结论**不依赖**"部署脚本恰好在暂存区祖先留了 Users ACE"这种巧合。
+- **I2（不得为了 I1 牺牲）**：`work_root` 保持服务私有，不放宽给普通用户。
+- **I3（fail closed）**：落地授权做不到就明确拒绝并回滚，附可读归因；不得留给重启 API 抛
+  `gle=5` 让人反推（§5.2 判据 4 的取证教训：解释性审计行只在动作成功后写＝失败态无取证）。
+
+## 3. 候选方案
+
+| 方案 | 做法 | 判定 |
+| --- | --- | --- |
+| A 落地后清 DACL 取新父继承 | 换入后对安装根实体执行"等价 `icacls /reset`" | **不成立**：§1 第 4 环节，重命名不重算继承；且 `/reset` 语义要求先剥掉随对象进来的继承项，等于仍要显式改写 |
+| B 产品里硬编码部署策略 | 物化时直接写 `SY F / BA F / 服务 M / Users RX` | 语义确定，但把 `install-helper.ps1` 的策略复制进 C++，两处必然漂移；且"服务 M"对应用运行并非必要 |
+| C 事务目录回退放安装根旁 | 回到 `install_root.parent_path()` 放置 | **不成立**：那里继承虽对，但父目录（`C:\Program Files`）对服务账户不可写，正是 `165bd74` 要摆脱的前提 |
+| D 给 `work_root` 加 Users RX | 改 `install-helper.ps1:339` 传 `$true` | 违反 I2（暂存区含 journal/日志/口令邻接），且把掩盖固化成契约 |
+| **E 复制"换入前安装根的访问权"到暂存实体** | 重命名**之前**读取 `install_root` 的 DACL，把应然 ACE 显式写到 `transaction.new_path`（tree 模式的目录根与 file 模式的那个可执行文件本身，两者都是 helper 自己创建的载体；不写 `target.parent_path()`——目录形状本来就对，需要修的是随 rename 进来的实体），子实体靠继承获得 | **推荐**：语义＝"更新不改变安装根的权限面貌"；不动部署脚本；作用对象是 helper 自己创建的实体（owner 隐含 `WRITE_DAC`），绕开"服务账户对安装根只有 `M`、无 `WRITE_DAC`"的死结；无需递归改写子项 |
+
+E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复制）：回落到"读取
+`install_root.parent_path()` 的可继承 ACE 并显式物化"，即人工在该目录新装时本应得到的形状；
+两者都取不到有效形状时按 I3 拒绝。
+
+## 4. 设计要点（已按本文实现，落点见 §7）
+
+1. **分层与落点**：新增内部头 + Windows TU（沿用 `src/spawn_token_internal.h` / `spawn_token_win.cpp`
+   的写法：纯判定部分跨平台可单测，WinAPI 探测只在 `#ifdef _WIN32` 实现；POSIX 侧 no-op，
+   因 `chmod` 分支已覆盖）。纯函数职责单一：
+   *从一份已保存的 DACL 中挑出"应当显式落到新载体"的 ACE 集合*——保留 allow/deny 两类
+   （**含继承项**，2026-12-05 修订见 §6）、剥掉 `SE_INHERITED_ACE` 使其成为显式项、目录目标保留
+   OI/CI 而文件目标清零、保留 deny 项次序、忽略完整性级别标签（只动 DACL，不动 SACL/label/owner）。
+   这一段必须能在 mac 上穷举断言。
+   初稿写的是"只重放非继承项"，理由（不把祖先策略冻进安装树）站不住：写入是**整份 DACL 替换**，
+   而换入用的同卷 rename 不重算继承，于是"没抄的项"不等于"由新祖先重算"，等于**被删除**——
+   纯继承形状的载体（真机实测占多数，见 §6 修订块）会连 SYSTEM/Administrators 一起丢。
+2. **时序**：在 `copy_payload` 建好 `new_path`（tree 模式 `create_directories`、file 模式
+   `copy_file` 之后）立刻施加，再复制任何子项（顺序敏感：先设 `(OI)(CI)` 显式集，
+   后续 `copy_file` 的子项才自动继承，无需递归）。
+   `swap_transaction` 在 `rename_same_volume(new_path → 安装位)` 之前**再施加一次**：
+   恢复路径可以接手旧版本 materialize 出的载体（状态已是 `ready`，本轮不重跑 `copy_payload`），
+   不变量必须对每次换入成立；该次调用对已定型的载体幂等。
+   这次施加的位置在**旧根被挪走之前**（下面第 3 点），不是紧贴 `new → install` 那行：
+   实现初稿把钩子放在 `install → old/rejected` 之后，那一刻 `install_root` 已不存在，
+   定型只能回落 `parent`（形状与旧根不同源，还可能无可重放项而 fail closed 把可用更新判死）；
+   现已上移到挪动之前，副作用是定型失败时安装根仍在位，回滚起点更干净。
+   `rejected_path`/`old_path` 不定型：它们是"旧安装根整体搬进事务根"，安全描述符随对象走，
+   形状与在位时相同；给事务根补 Users 反而会把桌面用户引进备份树，违反 I2。
+   写入后重读复核显式条目数，形状不符即按 I3 拒绝。
+3. **快照来源生命周期**：旧安装根的 `GetNamedSecurityInfoW` 必须在
+   `rename_same_volume(install → old/rejected)` 之前完成（`src/transaction_apply.cpp:406/412`
+   tree、`:437/443` file），否则来源自己已被移走。恢复路径（`recover_pending_transactions` 续跑 pending 事务）同样要能在
+   "旧根已不在位"时成立——此时回落父继承集，并在审计行标明来源，两种来源不得混同。
+4. **审计行（成功与失败都写）**：
+   `transaction acl staged: source=<install-root|parent> users=<0x 定宽 8 位掩码|absent> entries=<重放数/来源读数> inherit=<来源继承项数>`
+   落 `<work>/relayup.log`（并同步 stderr），与姊妹文档 §3.5 的 `relaunch api=` / §3.6 的
+   `relaunch privilege acquire:` 同规则：**缺行等于该分支未被验证**，失败态不得只在成功路径留痕。
+   失败行形如 `source=none users=absent entries=0/0 inherit=0 failed=1 code=<ErrorCode> sys=<GetLastError>`。
+   `inherit=` 用来把两支来源分开记账：helper 部署的显式策略（`inherit=0`）与"整份从祖先冻下来"
+   （`inherit=n`）——两者都要重放，但真机日志必须能看出落地形状是哪种。
+   `users=` 取**十六进制定宽掩码**而不是 `<rx|absent>` 二值：判据 2 二分轮证明
+   `0x200a9`（RX 少 `SYNCHRONIZE`）与 `0x1200a9` 在"是否有读执行位"上无法区分，实测却一绿一红；
+   审计位必须能把这类差异显式出来，不充当"能否启动"的判定。
+5. **安全边界**：写 ACL 的目标路径必须已通过既有 `reject_symlinks`（`src/transaction.cpp:113-141`）；
+   不得跟随 reparse point；只接受绝对路径；从 DACL 复制 ACE 时**不得**把来源对象的 owner/SACL 一并带过；
+   `install_root` 的边界校验（`validate_helper_directory`）不受影响（只改 DACL 不改 owner）。
+6. **不做的事**：不改 `install-helper.ps1` 的任何 `Set-DirectoryAcl` 调用；不给 `work_root` 放宽；
+   不动 §2 重启 API 选择；不引入 `icacls.exe` 外部进程（产品侧走 WinAPI，避免控制台与 GBK 依赖）。
+
+## 5. 验收判据
+
+- **判据 0（只读探针，先于实现）**：真机按生产默认部署（`-WorkRoot %ProgramData%\relayup\work`，
+  剧本侧**不得**再给祖先加 Users RX）取三份事实——① `icacls` 暂存事务目录的实际 DACL；
+  ② 换入后安装根实体的实际 DACL（预期无 Users）；③ helper 服务账户对安装根的有效权限是否含
+  `WRITE_DAC`（预期不含，佐证 §3 的 E 优于 F 的取舍）。任一与预期不符，本文 §1 的链条要改写。
+- **判据 A（服务模式，回归 + 新面）**：`run_windows_service_pipe.ps1` 在**去掉祖先 Users RX 掩盖**的
+  布置下 `case=success PASS`，且换入实体 `icacls` 含 Users RX、日志仍为
+  `relaunch api=create-process-as-user` + `adjusted=1`。
+- **判据 B（即原判据 2）**：一次性 UAC 路径同树取
+  `relaunch privilege acquire: … adjusted=1` + `relaunch api=create-process-with-token` 的**成功样本**，
+  `journal.state=committed`。判据 1（真人点同意）与 B 同轮可一并取。
+- **判据 C（负例）**：人为把"来源 DACL 读取"置空/让写 ACL 失败（scratch 副本，不进仓）时，
+  必须看到 `transaction acl staged:` 失败行 + `rolled_back` + 客户端可读拒绝原因，而不是 `gle=5`。
+- **单测**：§4 第 1 点的纯函数在任意平台穷举（含空 DACL、NULL DACL、仅 deny、无继承位、超上限 ACE 数）；
+  Windows-only 的施加路径按姊妹文档惯例编译期断言锁常量，`windows-latest` Build 步骤出现该 TU
+  的编译行才算覆盖（本地 mac 绿不算）。
+- **剧本防掩盖（必须同批落）**：e2e 断言"换入实体的 Users RX 来自产品逻辑而非祖先传播"。
+  `tests/e2e/run_windows_service_pipe.ps1` 的落地做法：`Set-DirAcl $success` 之后按生产 work_root
+  形状重设 `$helperWork`（`/inheritance:r` 语义，剥掉 `$success` 传播进来的 Users），并在同处断言
+  暂存根**不含**任何 Users 允许项（含即 `throw`＝本轮无效）；success 案在换入后 dump
+  `install-acl-after.txt` 与 `install-exe-acl-after.txt`，并断言落地 `MyApp.exe` 带 Users 允许项、
+  日志含 `transaction acl staged:` 且无 `failed=1`/`users=absent`。
+  本轮的教训正是：一个方便脚本的祖先 ACE 会让整条验收链对生产形状失真。
+
+## 6. 风险与未决
+
+- **owner 隐含 `WRITE_DAC` 的适用面**：helper 是暂存实体的创建者，按 Windows 规则所有者总可改 DACL；
+  但若 `new_path` 的创建路径上出现"继承来的 `CREATOR OWNER` 被剥掉"的布置（`/inheritance:r` 正是剥继承），
+  仍需判据 0 实测坐实，别把它当公理。
+- **tree 模式的既有子项**：`new_path` 下若存在上一轮残留（`remove_entity` 已清，`:310`），
+  施加时机必须晚于清理，否则子项按旧形状继承。
+- **复制旧根策略的"过宽"风险**：若运维手工收紧过安装根 DACL，E 会把收紧结果原样带进新版本文件——
+  这是设计意图（不擅自放宽），但要在发布说明里写明"更新保留安装根权限面貌"。
+- **来源 Users 授予若是继承型，E 不覆盖**：初稿的 §4 第 1 点只重放显式项，继承项交给新位置重算。
+  真机若某部署的安装根**完全没有**显式 Users 项（读执行位纯从 `C:\Program Files` 之类祖先继承），
+  换入载体拿不到 Users，`transaction acl staged:` 会显式记成 `entries=<少一条>/n`，物化随即失败回滚
+  （fail closed，不是静默起不来）。判据 0 的 ① 必须带 `(I)` 标记列，就是为量出这一支存不存在；
+  真存在再议"是否允许重放特定 well-known 继承项"（届时别顺手写死掩码，§3-B 的理由仍然成立）。
+  - **2026-12-05 只读探针后本条已改设计，不再是"再议"**：真机 `icacls` 三份事实——
+    ① `C:\Program Files\relayup`（`install-helper.ps1` 部署根）`explicit=4 / inherited=0`
+    （SYSTEM、Administrators、`BUILTIN\Users` RX、服务账户 RX 全显式）；
+    ② `C:\Program Files\Git`（第三方安装器产物）`explicit=0 / inherited=13`，`Users` 读执行位
+    纯继承；③ 临时根（`%TEMP%` 与本仓跨卷剧本遗留的 `…\cross\cases\commit\app\install`）
+    同样 `explicit=0`，且 Temp 的继承集里**根本没有 `BUILTIN\Users`**（只有 SYSTEM/Administrators/属主）。
+    ②③ 说明"纯继承"不是边缘部署而是主流形状，且 ③ 正是 CI 的 `windows-latest` E2E
+    （`tests/e2e/run_local_update.sh` 在临时目录做真换入）与跨卷剧本的现场。
+  - 因此按初稿实现会有两个后果：纯继承根被 fail closed，**回归直接变红**；而混合根只抄显式项时，
+    整份替换会把未重放的继承型 SYSTEM/Administrators 删掉（同卷 rename 不会补回来）。
+    选择器改为**allow/deny 整份重放、只剥 `SE_INHERITED_ACE`**（§4 第 1 点），审计新增 `inherit=`
+    把两支来源分开记账；单测相应改成三条夹具（helper 显式支 / Git 纯继承支 / 掩码为 0 的不可投影支）。
+  - 判据 0 的进度：① 与"安装根形状"已由本探针答完（两支都存在）；仍缺 ② **换入后落地实体的
+    实际 DACL**（必须带新码跑一轮才有）与 ③ helper 服务账户对安装根是否持 `WRITE_DAC`。
+- **`SetNamedSecurityInfoW` 的传播语义**：它会把可继承 ACE 往**已存在**的子项推。`copy_payload`
+  的施加在子项创建之前，故不依赖该行为；`swap_transaction` 的再施加发生在子项已存在之后，
+  此时它会把显式集推给整棵暂存树——这正是恢复路径（旧版本 materialize 的载体）需要的效果，
+  但也意味着子项上的锁（占用文件）能让这一步失败，按 I3 回滚，不得吞掉。
+- **`rejected`/`old` 备份留在 `work_root`**：不授权、形状不变；`keep_backups` 语义不受影响。
+- **跨卷 payload 与 VHD 场景**（`run_windows_cross_volume.ps1`）：物化在 `staging_root`，
+  换入仍在安装卷；E 的作用点在换入卷的暂存实体。**同形状断言已落该剧本（2026-12-05）**：
+  换入前后各 dump 一次 `icacls`（`install-acl-{before,after}.txt` 与 `install-exe-acl-*.txt`），
+  并按 SID 比对"带读执行位的身份集合"——落地实体不得丢掉旧安装根原本拥有的任何读执行身份
+  （含 `S-1-5-32-545`），同时要求日志出现 `transaction acl staged:` 且无 `failed=1`。
+  该剧本的安装根正是探针 ③ 那种纯继承形状，因此它同时是"修订后选择器不会 fail closed"的回归位。
+  剧本侧无 relaunch，故 DACL 本身就是判据；PS 5.1 已在真机 `ParseFile` 过且读执行集合函数现场跑过
+  （Git/Temp/relayup 三份形状的集合与预期一致），但**整剧本带新二进制的真跑仍待放行**。
+- **与 issue #2 的关系**：#2 的特权选择结论不变、不需要重开；本文只补"映像可读性"这一维。
+
+## 7. 版本归属与记账
+
+- 归属：v0.4.2 与 #6 掩码修复同批（掩码是必要前提，本文是其充分条件补齐）；是否再拆一版由用户裁。
+- 评审结论（2026-12-05）：设计通过，归属 v0.4.2，与 #6 掩码修复同批（掩码是必要前提，
+  本文是其充分条件补齐）。
+- 实现落点：`src/transaction_acl_internal.h`（纯判定 + `_WIN32` 声明与常量对齐断言）、
+  `src/transaction_acl_win.cpp`（DACL 读取/显式重放/重读复核）、
+  `src/transaction_apply.cpp`（`copy_payload` 两分支 + `swap_transaction` 两分支施加并写审计行）、
+  `tests/test_transaction_acl.cpp`（纯函数穷举，挂 `relayup_tests_apply`）。
+  与本文 §4 第 2 点的初稿差异：不再给 `rejected_path` 与事务根定型（理由见该点），
+  swap 二次定型的位置从"紧贴 `new → install`"上移到"旧根挪走之前"（理由见该点与第 3 点），
+  审计 `users=` 由二值改为定宽掩码（理由见 §4 第 4 点）。
+- **评审后修订（2026-12-05，只读真机探针驱动，非顺手改）**：选择器由"只重放显式项"改为
+  "allow/deny 整份重放、剥 `SE_INHERITED_ACE`"，审计新增 `inherit=` 位，file 模式的写入对象明确为
+  `transaction.new_path` 本身（不是 `target.parent_path()`）。触发点是探针实测：纯继承安装根
+  （第三方安装器产物与所有临时根）在新写法下会被 fail closed 或丢掉继承型 SYSTEM/Administrators，
+  CI 的 `windows-latest` E2E 与跨卷剧本正落在这一支——证据与推理见 §6 同条修订块。
+  §4 第 1 点、§4 第 4 点、§3-E 行已按实现改写，初稿口径以"初稿"字样保留在文内。
+- §6「tree 模式的既有子项」这条风险已核掉：`materialize_transaction` 的 `remove_entity(new_path)`
+  在 `copy_payload` 之前，施加点在 `create_directories` / `copy_file` 之后，顺序满足要求。
+- 本地证据：mac `ctest` 9/9 绿（纯函数层跨平台；`_WIN32` 段本机不编译，
+  Windows 侧只认 `windows-latest` 的 Build 行与真机判据，见 §5「单测」）。断言有效性用变异校验过
+  （把夹具期望值改坏必红，改回必绿）；期间踩到一次 `mv` 恢复旧 mtime 让 CMake 跳过重编、
+  测试跑的是上一个二进制——恢复后必须 `touch` 再重编才算数。
+- 已落地的公开记账：issue #6 dated 追加两条——`#issuecomment-7416800213`（归因翻案轮：参数轴 14/14、
+  干净 ACL 轴四态、AsUser 差异当时未解）与 `#issuecomment-7418805096`（2026-12-05 第二轮：AsUser 差异
+  结清为剧本掩盖、**服务模式在生产形状下的影响面**、纯继承来源导致的选择器修订、以及"Windows 侧
+  未编译"的状态声明）；本轮证据归档
+  `~/relayup-evidence/win-p7-bisect/`（本机私有，含机名与路径，不进仓）；只读访问权探针另存
+  `~/relayup-evidence/win-acl-probe-20261205/`（同上，含 `MANIFEST.txt`）；经验蒸馏已提交 lin-notes
+  `b35a26f`（未推）。
+- 回写已随本批 docs 落：`docs/win-relaunch-token-privileges.md` §5.2 追加"判据 2 归因翻案"dated 块、
+  §8 改 #6 掩码行为"必要非充分"并新增落地权一行；`docs/state-machine.md` §3.1 补换入前落定访问权的
+  不变量；README 的 Windows 状态段同步改成两条根因口径。历史 dated 块一律保留不删。
+- 待办：判据 A/B/C 真机轮（含 §5「剧本防掩盖」的新断言首跑）与判据 0 的 ②③ 两项（① 与安装根
+  形状两支已由只读探针结清，见 §6）；跨卷剧本的同形状断言已随本批落（见 §6 末条），待真机跑一轮。

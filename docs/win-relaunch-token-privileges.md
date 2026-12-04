@@ -598,6 +598,33 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 >   `summary.json` `852bf89c…`）与 `~/relayup-evidence/win-p4-control/`（`relayup-helper.log` `cabe1ed4…`、
 >   `journal.json` `c0baa43f…`）。原文一律以 UTF-8 取回本地读，不用 cp936 控制台回显。
 
+> **dated 复核（2026-12-05，判据 2 归因翻案轮；产品码与机器权限策略均未动）**：19:25 块把判据 2 的红归到
+> #6 的副本掩码，本轮同上下文二分**推翻该归因的充分性**——`0x18B` 是必要前提，不是判据 2 的门。
+>
+> - **参数轴无残留问题**：同一提权会话 1、同一令牌来源（`S-1-16-12288`、`elevationType=2`、assign
+>   `未授予`/`gle=1300`），14 组 `DuplicateTokenEx` 掩码 × `dwLogonFlags` 组合全部 `ok=True gle=0`；
+>   链路轴两例（`LOGON_WITH_PROFILE` 与不带）亦全绿。位→gle 对照表与两块剧本输出已归档
+>   （`~/relayup-evidence/win-p7-bisect/`，含 `MANIFEST.txt` 与失败/假红轮原文）。
+> - **真因在映像可读性**：事务换入的新载体带的是**暂存区（`work_root`）的受限 DACL**——桌面用户在里头
+>   没有读执行位，`CreateProcessWithTokenW` 在映像映射阶段即 `ERROR_ACCESS_DENIED(5)`。干净 ACL 轴四态
+>   实测：`无用户 ACE→5` / `仅 0x200a9→5` / `0x1200a9 RX→0` / `icacls /reset 继承→0`。
+>   产品侧真实现场同形：`helper --config --request` 报 `CreateProcessWithTokenW 失败（GetLastError=5）`，
+>   换入的 `rejected\app.exe` DACL 无 Users 项。
+> - **AsUser 与 WithToken 一绿一红的差异已结清（19:25 块留的未解项）**：e2e 剧本在 `install-helper`
+>   把 work root 锁成"服务可写、用户不可读"（`platform/windows/install-helper.ps1:339`）之后，又给暂存区的
+>   祖先补了 `Users:(OI)(CI)RX`（`tests/e2e/run_windows_service_pipe.ps1:435`），`Set-Acl` 把它传播进
+>   `helper-work`，于是暂存树白拿 Users。**生产没有这一步**，所以服务模式在真机上同样会落地一棵
+>   标准用户起不来的树——此前每一轮"服务模式绿"都被这层掩盖。严重度因此高于原判据 2 本身。
+>   其中"服务模式换入后起进程失败 → 回滚"这一形态是按机制推断，**尚待剥掉掩盖的判据 A 首跑坐实**
+>   （掩盖机制本身有 `install-helper.ps1` 的 `$AllowUsersRead` 分支与 §4 现场 ACL 佐证，不是猜测）。
+> - **归属**：修复在 applier/事务放置侧，不在重启 API 与权限策略；设计与判据见
+>   [win-transaction-file-acl.md](win-transaction-file-acl.md)（判据 0 只读探针先于实现验收）。
+>   #6 保持 open，两条 dated 追加：`#issuecomment-7416800213`（归因翻案，当时留的 AsUser 未解项）与
+>   `#issuecomment-7418805096`（结清 AsUser＝剧本掩盖、服务模式生产影响、纯继承来源的设计修订）。
+>
+> 本块只改**归因与范围**：判据 3（acquisition）与判据 4（服务侧 fail-closed）的绿不受影响，
+> v0.4.1 已发布的事实也不受影响——被改写的是"判据 1/2 只等 #6 掩码"这一条预期。
+
 Windows 侧无法在 macOS 交叉编译验证（`ring`/MSVC 依赖同理），上述分支的首次真跑以真机与
 windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 
@@ -777,7 +804,8 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 | `AdjustTokenPrivileges` 对不含该权的令牌必然失败，不能被当作"授权丢失"重试 | 只启用已存在于令牌中的权；三态文案区分 `未授予` / `已授予但启用失败(N)` / `已启用`，失败即 §3.5 拒绝，不循环不降级 |
 | 常驻服务长期持有 `SeAssignPrimaryToken` 扩大能力面 | `EnabledPrivileges` 是 RAII，`CreateProcess*` 返回即按 `PreviousState` 逆序还原并实读属性位复核；还原失败 fail closed（本次重启判失败 → `rolled_back` + exit 8），已在桌面的新进程按"绝不强杀业务进程"不回收，代价见 §3.6 |
 | `CreateProcessWithTokenW` 对 `TokenPrimary` + `SecurityImpersonation` 副本是否报 `ERROR_BAD_IMPERSONATION_LEVEL` | §3.4 已固定掩码；列为真机首验项，若失败则副本改 `SecurityImpersonation`→按 API 文档要求的级别重取，不改变选择规则。**2026-12-04 判据 2 轮实测：不报 1346**——副本复制与 `SetTokenInformation(TokenDefaultDacl)` 均成功，失败在其后的 `CreateProcessWithTokenW`，错码 5 |
-| **WithToken 的副本 `DuplicateTokenEx` 掩码不足**（2026-12-04 判据 2 轮真机命中，`src/spawn_token_win.cpp:257-260`） | 缺 `TOKEN_ADJUST_SESSIONID` 时 `CreateProcessWithTokenW` 恒 `ERROR_ACCESS_DENIED(5)`；实测二分：`0x8B`/`0x9B`(+QUERY_SOURCE)/`0xAB`/`0xBB`/`0xDB`/`0x9F`/`0xF009B` 全失败，`0x18B` 起成功，`TOKEN_ALL_ACCESS` 与叠加 `LOGON_WITH_PROFILE` 亦成功 → 最小充分集即补 `TOKEN_ADJUST_SESSIONID` 一位。修复**落 v0.4.2（issue #6）、不入 v0.4.1**（用户裁决），本笔不改代码；影响面＝一次性 UAC 路径的判据 1/2 全阻塞，服务模式 AsUser 分支不受波及。**2026-12-04 21:40 更新（v0.4.2 修复轮）**：代码已落——副本掩码抽成 `detail::kWithTokenDuplicateAccess`（`0x18B`），配 §3.4 末块的编译期位断言与 §5.1 `check_with_token_spawn` 的真启动正/负例；本行为当时记录，保留原文。**真机 `api=create-process-with-token` 成功样本仍未取**，判据 1/2 待该轮验收 |
+| **WithToken 的副本 `DuplicateTokenEx` 掩码不足**（2026-12-04 判据 2 轮真机命中，`src/spawn_token_win.cpp:257-260`） | 缺 `TOKEN_ADJUST_SESSIONID` 时 `CreateProcessWithTokenW` 恒 `ERROR_ACCESS_DENIED(5)`；实测二分：`0x8B`/`0x9B`(+QUERY_SOURCE)/`0xAB`/`0xBB`/`0xDB`/`0x9F`/`0xF009B` 全失败，`0x18B` 起成功，`TOKEN_ALL_ACCESS` 与叠加 `LOGON_WITH_PROFILE` 亦成功 → 最小充分集即补 `TOKEN_ADJUST_SESSIONID` 一位。修复**落 v0.4.2（issue #6）、不入 v0.4.1**（用户裁决），本笔不改代码；影响面＝一次性 UAC 路径的判据 1/2 全阻塞，服务模式 AsUser 分支不受波及。**2026-12-04 21:40 更新（v0.4.2 修复轮）**：代码已落——副本掩码抽成 `detail::kWithTokenDuplicateAccess`（`0x18B`），配 §3.4 末块的编译期位断言与 §5.1 `check_with_token_spawn` 的真启动正/负例；本行为当时记录，保留原文。**真机 `api=create-process-with-token` 成功样本仍未取**，判据 1/2 待该轮验收。**2026-12-05 归因翻案**：该行"最小充分集即补 `TOKEN_ADJUST_SESSIONID` 一位"只成立到"必要"为止——同上下文二分证明补齐后 `CreateProcessWithTokenW` 仍 `gle=5`，14 组掩码 × `dwLogonFlags` 全绿而产品现场仍红，门在下面的"落地文件访问权"一行；#6 的修复本身保留（缺它连副本都建不出来），但发布说明与 issue 措辞不得把判据 2 的绿记在它名下 |
+| **换入实体保留暂存区（`work_root`）的受限 DACL，桌面用户无读执行位**（2026-12-05 同上下文二分命中，判据 2 的真因；亦即服务模式的生产缺陷） | 同卷 `MoveFileExW` 保留对象自身安全描述符、不按新父重算继承，而 `install-helper.ps1:339` 故意不给 work root 授予 Users → 落地树无 Users。修复在 applier/事务放置侧：换入前把旧安装根的显式 DACL 重放到新载体，设计、判据与验收见 [win-transaction-file-acl.md](win-transaction-file-acl.md)；e2e 祖先 `Users:(OI)(CI)RX` 的掩盖同批拆除。**不改 `install-helper.ps1` 的授权形状、不给 `work_root` 放宽** |
 | `SetTokenInformation(TokenDefaultDacl)` 在提升令牌上是否被拒 | 需 `TOKEN_ADJUST_DEFAULT`；被拒即 fail closed 并给明确文案，绝不"跳过 DACL 直接启动" |
 | 不带 profile 时 MyApp 依赖 session 侧副作用 | 观察 §5.2 第 1 案；有依赖再单独裁决 `LOGON_WITH_PROFILE` |
 | acquisition 让一次性 UAC 路径也满足 §2 第 1 行，`CreateProcessWithTokenW` 分支失去默认真机覆盖 | 覆盖范围显式收窄：WithToken 只在"assign 未授予/启用被拒 + 持 SeImpersonate"的交互令牌里被选中，属可选分支。§3.3 的副本 DACL 改写由 §5.1 `check_token_duplicate_dacl` 在 CI 与真机双覆盖；本笔不为它保留第二条默认真机路径，也不为此推迟 AsUser 修复。若验收要求实测 WithToken，须按判据 4 的方式另建一个不授 `SeAssignPrimaryToken` 的交互账户，单独放行。**2026-12-04 更新**：单测侧已补 §5.1 的 WithToken 两例（纯判定 + 令牌副本载体），保证该分支不会被静默丢证；真机 `api=create-process-with-token` 仍需一次会话 1 且 assign 起不来的 run，见 §5.2 载体 run 记账。**2026-12-04 判据 2 轮更新**：该分支的"选中"已在真机确证（一次性提升令牌的 assign 属"不在令牌"，acquisition 无从启用，故恒落 WithToken），但停在上面那行新缺陷，`api=create-process-with-token` 至今**没有成功样本**；判据 1/2 与之同因阻塞 |

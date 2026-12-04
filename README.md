@@ -1038,9 +1038,11 @@ feed/
 撤销 `SeAssignPrimaryToken` 主动构造并配同配置反证结清（拒绝文案点名 `不在令牌`、`rolled_back`、exit 8）。
 真实 Authenticode 证书签名、杀毒软件锁文件和系统服务故障矩阵仍需在发布目标环境验证。UAC 一次性提权路径
 在 v0.4.1 二进制上**仍未通过**：特权启用（acquisition）之后落 `CreateProcessWithTokenW` 报
-`ERROR_ACCESS_DENIED(5)`，根因是令牌副本的 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`；
-修复与真机验收随 v0.4.2（issue #6），重启 API 选择规则见
-[docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)。
+`ERROR_ACCESS_DENIED(5)`，根因有两条——令牌副本的 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`
+（必要前提，issue #6 已修），以及换入实体保留了暂存区的受限访问权导致桌面用户读不到映像
+（真机判据 2 的门，且同样影响服务模式的落地结果）。修复与真机验收随 v0.4.2，重启 API 选择规则见
+[docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)，落地文件访问权设计见
+[docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 
 **Windows 特权助手（服务优先 + 命名管道）**
 
