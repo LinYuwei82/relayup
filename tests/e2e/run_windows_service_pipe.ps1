@@ -502,8 +502,7 @@ try {
   # 重启审计走 append_platform_log：既进 helper stderr（relayup-helper.log），也落事务
   # work 目录的 relayup.log。两处都收，判据只认本 run 的日志集合；work 目录按同卷放置
   # 可能多深一层，故递归找，不硬编码路径。
-  $workRelaunchLogs = @(Get-ChildItem -LiteralPath $helperWork -Recurse -Filter relayup.log
-    -ErrorAction SilentlyContinue)
+  $workRelaunchLogs = @(Get-ChildItem -LiteralPath $helperWork -Recurse -Filter relayup.log -ErrorAction SilentlyContinue)
   $relaunchAuditText = "$helperLog`n"
   foreach ($workLog in $workRelaunchLogs) {
     $relaunchAuditText += [IO.File]::ReadAllText($workLog.FullName, [Text.Encoding]::UTF8) + "`n"
