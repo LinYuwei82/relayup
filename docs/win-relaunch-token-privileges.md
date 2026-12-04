@@ -660,6 +660,51 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 > 背书**（该分支至今无成功样本，与判据 1/2 同阻塞于 issue #6，落 v0.4.2）；发布说明仍不得写"一次性 UAC 已修"。
 > 下一步＝版本号、发布说明、资产，按 §7 既有顺序走，提交与推送另等指令。
 
+> **dated 复核（2026-12-04 21:11–21:21，发布闭环记账）**：三门全绿后按本节顺序执行到资产补齐，逐条对账：
+>
+> - **第 2 条的 bump 走工具**，产出 4 处声明（`CMakeLists.txt:3`、`README.md:5`、手册首页标题与
+>   「手册验证基线」）。工具本身先单独修了一笔 `7758d7d`：它原先要求改写 `docs/v2-protocol.md` 的
+>   「当前版本 0.3.9」——该文件第 3 行已声明「本文已被取代（0.4.0 起）」，那句是 v2 适用末版的历史锚，
+>   不是仓库现行版本声明；手册侧匹配串写作文件中不存在的「当前仓库版本：X」。两处叠加使脚本必然
+>   `exit 1` 且不写任何文件——对照结果：0.4.0 的版本串是折在 feat 提交 `1bde92a` 里的（其正文第 15 行
+>   「版本 0.3.9→0.4.0」），没有独立 bump 提交，`7758d7d` 之前该工具也没有能跑通的迹象。
+>   历史锚已改述为「RLDP2（v2 适用至 0.3.9）」消掉歧义来源。
+> - **第 1 条的两 commit 分笔**：`7758d7d`（bump 工具，code）＋ `753d713`（版本号、发行说明、
+>   Windows 状态口径 8 处，docs）。双推后两端 `ls-remote --heads` 同为 `753d713`。
+> - **第 4 条满足**：正式 `scripts/preflight-release.sh` 失败 0 / 警告 0（此前的两条警告就是未提交与
+>   未推送本身）。annotated tag `v0.4.1` 对象 `dc8cf6f65a8980a7b876cfd82e0be47b3ae71f66` → 提交
+>   `753d713669eb6db881a7e4eb39aed1d852e3919b`，双推后 GitHub 与 Gitee 两个 SHA 逐字节相同。
+> - **CI 按 per-job 判读**（不以 run 级结论收口）：tag 构建 run `47339174380` 的
+>   `corresponding source` / `package (windows)` / `package (linux)` success，`publish (manual)` 与
+>   `package (macos)` 按 `release.yml` 设计 skipped；main 的 CI run `47339081695` 6/6 success
+>   （含真实 HTTPS feed E2E、ASan+UBSan、独立源码包归档构建）。
+> - **第 5 条的 dispatch**：run `47340491446` 的 `publish (manual)` success → GitHub Release 非草稿、
+>   `publishedAt=2026-12-04T13:06:38Z`，正文与 `docs/release-notes/v0.4.1.md` 逐字节等值
+>   （唯一差异是 `gh ... --jq '.body'` 在取回端补的结尾换行）。
+> - **第 5 条「补传三件」按实际资产面更正为 5 件**：CI 那批只有 10 件（source / windows / linux 三产物 +
+>   `sdk-linux` / `sdk-windows` + 各自 SUMS），macOS 侧缺 `relayup-v0.4.1-macos-arm64.tar.gz`、
+>   `relayup-v0.4.1-macos-arm64.dmg`、`SHA256SUMS-macos.txt`、`relayup-v0.4.1-sdk-macos-arm64.tar.gz`、
+>   `SHA256SUMS-sdk-macos.txt`。**照「三件」执行会停在 13 件**，与 v0.4.0 的 15 件资产集不齐平——
+>   漏的是 macOS SDK 那一组两件。SDK 用 `scripts/package-sdk.sh --no-build --version v0.4.1
+>   --platform macos --output dist/v0.4.1` 复用同一次 Release 构建产出，脚本自带
+>   `SHA256SUMS-sdk-macos.txt`；须在 `package-macos.sh` 结束后再跑（两者共用 `build-release`）。
+> - 本机公证链留痕：`package-macos.sh` 打出「公证记录校验通过：7 个 CDHash」、`stapler` staple+validate
+>   通过、`spctl` 判 `accepted source=Notarized Developer ID`；上传后 GitHub 侧共 **15 件**
+>   （CI 10 + macOS 5），与 v0.4.0 的资产名集合完全齐平，且 macOS 5 件尺寸与本机产物逐件相符。
+> - Gitee 镜像：release id `1407733`。正文文字与仓内说明相同，唯一差异是少文件末尾那个换行
+>   （`gitee-mirror.yml` 用 `body=$(… | python3 -c 'print(...)')` 取值，命令替换会剥掉结尾换行）；
+>   GitHub 侧正文则与 `docs/release-notes/v0.4.1.md` 逐字节相同。
+> - **镜像由 `gitee-mirror.yml` 异步执行，且附件清单在它自己下载那一刻定死**：本次 dispatch
+>   run `47340585122` 的 `Download published assets` 于 `13:06:57Z→13:06:59Z` 完成，而 macOS 5 件
+>   是 `13:07:29–30Z` 才落到 GitHub，所以那一轮 `dist/` 只有 CI 的 10 件，跑到结束也只会有 10 件。
+>   该脚本对同名同大小附件直接 `skip`（文件级续传，幂等），故 macOS 补传的正确做法是等这轮结束后
+>   **按同一 tag 再 dispatch 一次** `gitee-mirror.yml`，由它只补缺失的 5 件，而不是本机另走一套上传。
+>   dispatch 只需 `GITEE_TOKEN` 已在仓库 secrets 里（本机凭据在 `~/.config/release/gitee.env`，0600，
+>   不入库、不入日志）。收口判据取「两端各 15 件」。对照：v0.4.0 的 Gitee 镜像最终为 15 件
+>   （含 10 MB 级 `source.tar.gz`）。**入库件数递增需要时间**（Gitee 上传吞吐实测 10 MiB 约
+>   17–38 KiB/s），某次查询少于预期不等于同步失败。
+> - 本节三门与第 1-6 条至此结清。**仍开**：判据 1/2 与 #6 修复（v0.4.2）、§9 关账清理。
+
 ## 8. 风险与未决
 
 | 项 | 处置 |
