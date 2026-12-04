@@ -14,7 +14,9 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
   macOS arm64 工具
 - Windows/Linux 的运行时结论来自 `ci.yml` 的矩阵 E2E 与各自真机记录（Windows 11 / Ubuntu 22.04 /
   Debian 13），不代表逐条示例已在对应平台复跑
-- 0.4.0 发布包尚未产出；发布计划包含 Windows x64 与 Linux x86_64 产物；平台签名与 helper 的真机结论见第 6、9 章
+- 0.4.0 发布包已上线（GitHub Release + Gitee 镜像）：macOS arm64（tar.gz 与 dmg，本机签名公证后补传）、
+  Windows x64、Linux x86_64、source、三平台 SDK（含 macOS SDK，本机按 tag `dcba505` 重建签名后补传）
+  及各自校验和。平台签名与 helper 的真机结论见第 6、9 章
 - 仓库已配置 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，同仓 PR / push 会执行真实 HTTPS feed E2E；
   fork PR 拿不到 secrets，会跳过该作业
 
@@ -24,6 +26,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | --- | --- |
 | 已验证 | 有可复核依据：`ci.yml` 运行、`ctest`、E2E 脚本或真机记录 |
 | 未验证 | 没有对应依据，并在表中写清缺什么 |
+| 未通过 | 有真机或 E2E 依据且判定为失败，属已知缺陷，表中写明现象与修复计划 |
 | 不支持 | 当前实现明确不支持 |
 
 | 能力 | 状态 | 依据 / 缺口 |
@@ -44,10 +47,11 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | HTTP 远端源（真实 HTTPS） | 已验证 | `ci.yml` https-e2e：上传 OSS 后经 `https://dl.xiaotu.online` 拉取并完成 check/stage/apply |
 | 多 CDN 故障转移、断点续传 | 未验证 | 只有假传输单测（`test_http.cpp` 的 `manifest_urls`/`mirrors`、`Range`/206/416）；缺真实网络下的多源切换与断点续传演练 |
 | macOS LaunchDaemon helper 安装、更新 | 已验证 | [06-helper.md](06-helper.md)：本机安装/运行/卸载，以及 Mach service 成功提交、健康失败回滚、提前退出回滚 |
-| Windows UAC helper（一次性提权） | 已验证 | [06-helper.md](06-helper.md)：12600K 非提权客户端经 UAC 一次性提权完成真实替换（默认 `C:\Program Files`） |
-| Windows 服务命名管道真实替换 | 未验证 | [06-helper.md](06-helper.md)：服务安装、断 SSH 存活、ACL、自更新已验；缺经命名管道完成一次真实替换 |
+| Windows UAC helper（一次性提权） | 未通过（已知缺陷） | [06-helper.md](06-helper.md)：v0.4.0 真机换入成功后以桌面用户重启应用报 `ERROR_PRIVILEGE_NOT_HELD(1314)`，秒级 `rolled_back`、客户端 exit 8；根因是提权令牌缺 `SeAssignPrimaryToken`，重启 API 选择规则见 [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)（v0.4.1 修复后重验） |
+| Windows 服务命名管道真实替换 | 已验证 | [06-helper.md](06-helper.md)：12600K 真机 `run_windows_service_pipe.ps1` 两案通过（成功案 journal `committed` 且 `health_passed`，失败案 `rolled_back` 加客户端 exit 8），全程无 UAC 同意弹窗；服务安装、断 SSH 存活、ACL、自更新同批复验 |
+| Windows 文件占用与真实跨卷恢复 | 已验证 | [06-helper.md](06-helper.md)：`run_windows_file_lock.ps1`（占用 / 重试 / 健康失败回滚）与 `run_windows_cross_volume.ps1`（自建 VHD：commit / rollback / materialize）真机三案通过 |
 | Linux systemd helper | 已验证 | [06-helper.md](06-helper.md)：Debian 13 安装/运行、伪签名拒绝、有效更新提交、卸载清理 |
-| Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows UAC 真机替换；Debian 13 helper 真实提交 |
+| Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows 服务命名管道真机替换；Debian 13 helper 真实提交 |
 | 更新器自更新 | 未验证 | 仅有 self-update 清单签名单测（`test_self_update_ed25519`）；缺旧更新器 → 新更新器 ack 交接的端到端演练 |
 | `relayup_boot` 恢复 | 已验证 | `ci.yml` 三平台 E2E 的健康超时用例：`rollback_pending` → `relayup_boot --recover-pending` → `rolled_back`；macOS 真机也执行过 |
 

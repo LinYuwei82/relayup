@@ -7,8 +7,8 @@
 | 0.4.0 发布产物 | arm64 | x64 | x86_64 |
 | 本机构建 + `ctest` | 已验证（macOS 15.8.3） | 已验证（Windows 11 / MSVC 2022） | 已验证（Ubuntu 22.04 / Debian 13） |
 | CI 构建 + `ctest` + 真实进程 E2E | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） |
-| 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；UAC 一次性提权真实替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
-| 系统级安装 | XPC + LaunchDaemon（已验证） | UAC helper（一次性提权已验证；服务命名管道真实替换未验证） | 不在承诺范围（唯一支持形态是用户级安装） |
+| 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；服务命名管道真机替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
+| 系统级安装 | XPC + LaunchDaemon（已验证） | SCM 服务 + 命名管道（真机替换已验证）；UAC 一次性提权未通过（重启令牌缺 `SeAssignPrimaryToken`，待 v0.4.1） | 不在承诺范围（唯一支持形态是用户级安装） |
 | 平台签名 | codesign / 公证 CDHash（已验证） | Authenticode / WinVerifyTrust（真实证书签名未验证） | 无统一系统签名 |
 
 平台签名行为：
@@ -59,8 +59,10 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
 - 框架不会强杀业务进程；文件占用或不协作退出会延长 `rollback_pending`，需要恢复入口。
 - 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
-- 真实 Authenticode 证书签名、Windows 服务命名管道真实替换、杀毒软件锁文件、真实跨卷、桌面会话
-  和系统服务故障矩阵仍需在目标环境验证；UAC 一次性提权真实替换已在 Windows 11 真机完成。
+- 真实 Authenticode 证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵仍需在目标环境验证；
+  Windows 服务命名管道真实替换、文件占用与真实跨卷已在 Windows 11（12600K）真机通过，
+  UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（换入后重启报 1314，修复设计见
+  [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)）。
 - Rust 用户请使用独立维护的 relayup-rs（独立的 Rust 实现，不是本仓库 C ABI 的绑定）；本仓库不再内置 crate。
 - HTTP 代理与 SPKI pinning 已实现：C ABI 字段见 [abi-contract.md](../abi-contract.md) §2.2，
   语义与平台差异见 [http-provider.md](../http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。

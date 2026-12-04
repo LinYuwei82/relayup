@@ -10,8 +10,15 @@
 | Linux | systemd 服务 + Unix socket，`SO_PEERCRED` 校验 uid | `platform/linux/install-helper.sh` |
 
 > Windows 侧已在 12600K 上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
-> helper 自更新停服替换、计划任务降级模式，以及非提权客户端经 UAC 一次性提权完成真实替换
-> （默认 `C:\Program Files` 路径，服务账户 SID 白名单）。经命名管道执行一次真实替换尚未验证。
+> helper 自更新停服替换、计划任务降级模式与 helper profile 稳定性（`test_windows_helper_profile.ps1`
+> 23 断言 0 失败），并已由 `run_windows_service_pipe.ps1` **经服务命名管道完成一次真实替换**：
+> 成功案 journal `committed` 且 `health_passed`、客户端 exit 0，失败案 `rolled_back`、客户端 exit 8，
+> 全程无 UAC 同意弹窗。`run_windows_file_lock.ps1`（占用 / 重试 / 健康失败回滚）与
+> `run_windows_cross_volume.ps1`（自建 VHD：commit / rollback / materialize）也各三案通过。
+> **非提权客户端经 UAC 一次性提权的真实替换在 v0.4.0 二进制上未通过**：换入成功后以桌面用户重启应用报
+> `ERROR_PRIVILEGE_NOT_HELD(1314)`——一次性提升令牌缺 `SeAssignPrimaryToken`，且 LSA 授权无法注入
+> UAC 过滤令牌，事务秒级 `rolled_back`、客户端 exit 8。属产品缺陷，重启 API 选择规则与真机判据见
+> [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)。
 > macOS 已在本机验证 LaunchDaemon 安装/运行/卸载，以及经 Mach service 完成真实更新
 > （成功提交、健康失败回滚、提前退出回滚，客户端与重启进程均以 `501:20` 运行）；
 > 并验证 Developer ID 签名 + 公证装订的 dmg、Team ID 客户端签名校验、平台签名

@@ -8,8 +8,10 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
-> 未验证：真实桌面会话、Windows Authenticode 真实证书签名、文件占用与真实跨卷；
-> Windows 服务命名管道真实替换仍待验证（UAC 一次性提权真实替换已在 Windows 11 / 12600K 真机完成）。
+> Windows 11（12600K）真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD）。
+> 未验证：真实桌面会话、Windows Authenticode 真实证书签名、杀毒软件锁文件、系统服务故障矩阵；
+> UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（换入后重启应用报 1314，
+> 见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)）。
 > 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
 
@@ -109,7 +111,8 @@ tests/
   test_support.h      CHECK、临时目录、二进制/文本读写、签名/传输测试替身
   fake_http.h         假 HTTP 传输与本地测试服务器辅助
   fake_worker.cpp     健康握手/回滚 E2E 的假业务进程
-  test_main.cpp       用例调度入口
+  test_main_core.cpp / test_main_http.cpp / test_main_archive.cpp / test_main_apply.cpp
+                      四个测试域的调度入口（用例按域拆成 core/http/archive/apply 四个二进制）
   test_core.cpp       SHA、JSON、journal、版本比较、锁、提交/回滚
   test_manager.cpp    状态机、Ed25519、统一信封签名、防降级
   test_manager_features.cpp Release Notes、跳过版本、自动检查、UI 流程、渠道/灰度
@@ -126,8 +129,8 @@ tests/
   test_c_abi.c       纯 C 冒烟测试：仅含公开 ffi.h，校验 ABI 版本、check 与 stage
   c_abi_fixture.cpp  为 C 冒烟测试生成离线签名 feed
   run_c_abi_smoke.cmake / run_sdk_c_consumer.cmake C ABI 与安装后 SDK 冒烟
-  e2e/                真实进程更新、HTTPS feed、Windows UAC helper 的端到端脚本
-  vectors/            vendored 共享向量（rollout 分桶、树哈希），与 relayup-rs 同步
+  e2e/                真实进程更新、HTTPS feed、Windows 服务命名管道/UAC/文件占用/跨卷的端到端脚本
+  vectors/            vendored 共享向量（协议线格式、rollout 分桶、树哈希），与 relayup-rs 同步
   fuzz/               攻击面 fuzz harness：manifest 解析 / 归档解包 / RLDP2 补丁；
                       默认以确定性冒烟驱动进 ctest，RELAYUP_ENABLE_FUZZ=ON 构建 libFuzzer 目标
 scripts/
@@ -1026,8 +1029,12 @@ feed/
 - 普通用户级安装把更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`；系统级 helper 场景使用机器级路径（示例为 `C:\ProgramData\relayup\bin\`）。两种位置都不得放进安装根。
 
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
-UAC 一次性提权真实替换已在 12600K 真机完成；真实 Authenticode 证书签名、服务命名管道真实替换、
-健康重连和文件占用/跨卷恢复矩阵仍需在发布目标环境验证。
+12600K 真机已验证服务命名管道真实替换（成功提交与健康失败回滚两案，全程无 UAC 同意弹窗）、
+文件占用重试与恢复、真实跨卷（自建 VHD）和 helper profile 稳定性；真实 Authenticode 证书签名、
+杀毒软件锁文件和系统服务故障矩阵仍需在发布目标环境验证。UAC 一次性提权路径在 v0.4.0 二进制上
+**未通过**：换入成功后以桌面用户重启应用报 `ERROR_PRIVILEGE_NOT_HELD(1314)`（提权令牌缺
+`SeAssignPrimaryToken`），重启 API 选择规则见
+[docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)。
 
 **Windows 特权助手（服务优先 + 命名管道）**
 
@@ -1196,8 +1203,9 @@ sudo platform/linux/install-helper.sh \
 - **备份没有时间/容量配额**：`keep_backups=0` 提交时清理旧实体，非零保留本次旧实体；长期清理由宿主制定。
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
-  三平台 CI 也执行真实进程 E2E；但真实 Authenticode 证书签名、Windows 服务命名管道真实替换、
-  杀毒软件锁文件、真实跨卷、桌面会话和系统服务故障矩阵仍需在发布目标环境验证。
+  三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、文件占用与真实跨卷已在 12600K
+  真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵；
+  UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（重启令牌特权缺陷，修复后需重验）。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的
   Rust 实现（不是本仓库 C ABI 的绑定），其 MSRV 与发布节奏由该仓库负责。
 - **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning
