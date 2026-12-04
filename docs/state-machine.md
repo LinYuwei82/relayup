@@ -99,6 +99,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 - 回滚不先删除安装根：先把当前新实体改名为 `rejected`，再把 `old` rename 回原位。第二步失败时旧版仍在事务目录。
 - `rollback_pending` 是可恢复状态，不是人工终态。`relayup_boot --recover` 恢复指定事务，`--recover-pending` 扫描本产品所有未终态事务。
 - bootstrap 只允许终止卡住的 relayup worker，绝不自动终止业务应用。
+- Windows 换入/回滚后的重启 API 由助手自身令牌的特权与所在会话决定：持 `SeAssignPrimaryToken` 用 `CreateProcessAsUserW`，否则仅在交互会话改用 `CreateProcessWithTokenW`；两者皆不可用即拒绝重启并按 `rollback_pending → rolled_back` 处理，不做静默降级（选择规则见 [win-relaunch-token-privileges.md](win-relaunch-token-privileges.md)）。
 
 ## 4. 健康握手
 
