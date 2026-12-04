@@ -40,7 +40,7 @@ SHA256(domain || len(product) || product ||
 
 schema 2 保存更新身份、签名清单及 key id、from/to 版本与 build、产物摘要（`artifact_sha256` / `artifact_size`、`archive_sha256` / `archive_size` / `archive_expanded_size`）、`install_mode`（`tree` / `file`）与 `payload_file`、事务状态、`revision`、健康 nonce/`health_passed`、子进程身份、恢复计数，以及 `platform_signature_mode/status/code/reason` 审计字段。它不保存 `install_root`、staging/backup/relaunch 路径或启动参数；这些均来自可信 `ApplyPolicy` / `HelperConfig`，或按 `update_id` 派生。
 
-事务 journal 位于安装根旁的事务目录内：
+事务 journal 位于事务目录内。事务目录默认放在与安装根**同卷**的 `work_root` 下（那里是更新器/helper 已可写的工作区）；未设 `work_root` 或与之不同卷时回退到安装根旁：
 
 ```text
 .relayup-<safe-product>-<update_id>/
@@ -59,7 +59,7 @@ schema 2 保存更新身份、签名清单及 key id、from/to 版本与 build�
 `ApplyPolicy` 包含：
 
 - `product`、`install_root`、`work_root`、可选 `staging_root` / `payload_path`；
-- 可选 `transaction_root`，但必须位于安装根旁；
+- 可选 `transaction_root`，但必须与安装根同卷（换入/回滚依赖同卷 rename）；
 - `relaunch_exe`（安装根内安全相对路径）、`relaunch_args`；
 - 清单公钥、平台签名/签名身份策略（含签名降级开关），以及 macOS 可选的公证 CDHash 记录路径；
 - 备份保留、健康超时、最大 payload 字节数和文件数；

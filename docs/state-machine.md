@@ -68,7 +68,7 @@ helper protocol 3 请求只携带 `Journal + payload_path`。helper 先把 paylo
 
 ## 3. 安装事务状态
 
-事务根默认为安装根旁的 `.relayup-<safe-product>-<update_id>`，包含 `new`、`old`、`rejected` 和 `journal/journal.json`。`safe-product` 会把非字母数字/`-`/`_` 字符替换为 `-`，截断到 48 字节并追加 `-<sha256(product) 前 8 位>`，避免不同 product 规范化后撞名。交接 journal 与事务 journal 通过递增 `revision` 镜像，打开事务时采用较新的实体；进入未终态事务还会递增 `recovery_count`，`rolled_back` 之后的同一更新会重新开始事务。
+事务根默认放在与安装根同卷的 `work_root` 下（未设或不同卷时回退到安装根旁），名为 `.relayup-<safe-product>-<update_id>`，包含 `new`、`old`、`rejected` 和 `journal/journal.json`；恢复扫描覆盖两处放置位置。`safe-product` 会把非字母数字/`-`/`_` 字符替换为 `-`，截断到 48 字节并追加 `-<sha256(product) 前 8 位>`，避免不同 product 规范化后撞名。交接 journal 与事务 journal 通过递增 `revision` 镜像，打开事务时采用较新的实体；进入未终态事务还会递增 `recovery_count`，`rolled_back` 之后的同一更新会重新开始事务。
 
 ```text
 prepared → materializing → ready → applying → applied
