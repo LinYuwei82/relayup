@@ -390,9 +390,9 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 
 > **dated 复核（2026-12-04，二进制＝本笔 HEAD，源码 1920/1920 SHA-256 与仓内清单一致）**
 >
-> - 判据 3：**未通过**。`run_windows_service_pipe.ps1` 的 `success` 案客户端 exit 8、journal
+> - 判据 3：**未通过**（结论已由下方 18:47 复核结清）。`run_windows_service_pipe.ps1` 的 `success` 案客户端 exit 8、journal
 >   `rolled_back`、无 `relaunch api=` 行；helper 日志给出 §2 第 3 行拒绝原文（"存在但未启用"）。
->   同轮 `case=failure` 报 `install/new.txt disappeared`，**尚未单独归因**，待判据 3 转绿后复看。
+>   同轮 `case=failure` 报 `install/new.txt disappeared`，**尚未单独归因**，待判据 3 转绿后复看（已复看，见下）。
 >   该 run 里 `助手协议版本不匹配` 一行来自剧本自带的帧格式负向探针（`run_windows_service_pipe.ps1:295-305`
 >   故意发 `{}`），不计入失败。
 >   转绿判据在本笔后扩为：同一次 run 的 `<work>/relayup.log` 里**同时**出现
@@ -423,6 +423,27 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 >   WithToken 的 `api=create-process-with-token` 实测同理需要一次会话 1 且 assign 起不来的 run，
 >   §8 风险行给的是它的构造方式，不与本条合并结算。
 
+> **dated 复核（2026-12-04 18:47，判据 3 转绿轮；`relayup_helper.exe` 18:31:28 `4e4d4ce9…`）**
+>
+> - 判据 3：**通过**。`run_windows_service_pipe.ps1` 出 `SERVICE_PIPE_OK`，`success-result.json`
+>   `Problems=[]`、`ClientExit=0`，`case=success PASS`（`states=committed`、无 UAC 同意框）且
+>   `case=failure PASS`（`states=rolled_back`、`exit=8`）。本 run 的 `<work>/relayup.log` 里两行同现，
+>   审计行为三态 full 文案且带 **`adjusted=1`**：
+>   `relaunch privilege acquire: assign_primary=已授予→已启用 increase_quota=已授予→已启用 impersonate=已启用 adjusted=1`
+>   ＋ `relaunch api=create-process-as-user`。
+> - **载体 run 记账结清（按上面条件 ①）**：生产形态的服务主令牌确实走完了启用与还原，`adjusted=1`
+>   而非 `carrier=skipped`；条件 ②（会话 1 手跑 `relayup_tests_apply.exe`）因此不再必需，剩余单测侧
+>   记账只有 WithToken 的真机 `api=create-process-with-token`，仍按 §8 风险行单独结算，不与本条合并。
+> - **回滚分支同获覆盖（本轮新增观测）**：`helper-work/relayup.log` 里审计对出现**两次**，第二对来自
+>   failure 案回滚后的那次重启，内容同为 `adjusted=1` + `create-process-as-user`——§2 的"换入后重启"
+>   与"回滚后重启"两条分支的启用/还原都被真机跑过。evidence 内日志副本与源文件哈希不同即源于此：
+>   副本是 success 案的时点快照，源文件随后被 failure 案追加，属快照口径差异，不是取证失真。
+> - **`install/new.txt disappeared` 归因结清**：该断言（`tests/e2e/run_windows_service_pipe.ps1:646`）
+>   检查的是 **success 案**的安装根（`:60` 的 `$install`）。上一轮 success 案自身 `rolled_back`，
+>   `new.txt` 从未产生，于是报"消失"——是判据 3 变红的连带产物，非独立缺陷；本轮 success committed
+>   后同一条断言直接 PASS，不另立 issue。
+> - 判据 1 / 2 / 4 状态不变（未跑 / 未跑 / 待主动构造），§7 的 bump 与 tag 门仍在其后。
+
 Windows 侧无法在 macOS 交叉编译验证（`ring`/MSVC 依赖同理），上述分支的首次真跑以真机与
 windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 
@@ -438,6 +459,19 @@ windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 PS5.1 的三条老坑照旧适用：子脚本 `exit 1` 不中断父脚本、以产物而非退出码判绿、含中文的 .ps1 必须
 UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；剧本语法只能在 Windows 侧 `ParseFile`
 实测，macOS 本机无 PowerShell）。
+
+> **dated 补记（2026-12-04，判据 3 两轮实测）**
+>
+> - **`ParseFile` 语法通过 ≠ 运行时正确**：首跑红的直接原因不是产品，而是本笔为取证新增的取证语句本身——
+>   `@(Get-ChildItem -LiteralPath … -Recurse -Filter relayup.log` 换行后接 `-ErrorAction SilentlyContinue)`，
+>   PS5.1 在 `@(...)` 里不把它当续行，运行时把 `-ErrorAction` 当新命令报 `CommandNotFoundException`，
+>   于是 `success-result.json` 没写出、failure 案整段没执行（`e2e-exit=1` 但日志只到 success 案）。
+>   Windows 侧 `ParseFile` 当时报 `parse-errors=0`。教训：**多行管道/参数一律收成单行**，剧本改动以
+>   产物（结果 JSON 存在且 `Problems` 为空）判绿，退出码与语法检查都不算。本笔已改回单行并重传校验哈希。
+> - **三态语义只在 raw log 副本里保真**：`Convert-SafeText`（`:90-93`）把非 ASCII 净化为 `?`，所以
+>   `success-result.json` 内嵌的 `RelaunchAudit` 中文三态全部变成问号。读判据必须看随 evidence 复制的
+>   `*-relayup.log` 原始副本——只读 JSON 会把 `已授予→已启用` 与 `已启用` 混成同一串 `?`，判定失效。
+>   控制台同理：ssh/PowerShell 输出层的乱码不代表日志字节坏了，本轮已以 scp 取回后按 UTF-8 校验。
 
 ## 7. v0.4.1 发布计划（裁决：进 v0.4.1）
 
@@ -460,6 +494,11 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 > **dated 复核（2026-12-04）**：判据 3 首跑未过（§5.2），根因见 §3.6。**§3.6 未落地并复跑判据 3 转绿之前，
 > 不 bump、不 tag、不写 v0.4.1 发布说明**。第 3 条的发布说明范围届时需从"一次性 UAC 重启失败修复"扩为
 > "一次性 UAC 与服务模式重启特权启用（acquisition）"，两处路径同属"令牌持有特权但未启用"这一类根因。
+>
+> **dated 复核（2026-12-04 18:47）**：§3.6 已落地（`7ffb9c2`，设计回写 `4439c51`），判据 3 已转绿并结清
+> 载体 run 记账（§5.2）。发布说明范围因此按上面第 3 条扩写执行。**剩余门只剩判据 1（真人点击同意框）、
+> 判据 2（三阶段 + v0.4.0 正向 exit 8 归因）、判据 4（最低配置主动构造，需单独放行改权限策略）**；
+> 三条未结之前仍不 bump、不 tag、不写发布说明。
 
 ## 8. 风险与未决
 
