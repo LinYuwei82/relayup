@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace relayup_tests {
@@ -227,9 +228,9 @@ void check_acquisition_labels()
     CHECK(rejected_refused.find("SeImpersonate 未授予") != std::string::npos);
 }
 
-// WithToken 行在真机默认路径上已不再自然出现（§3.6 启用后，一次性 UAC 改走 AsUser），
-// 所以把"只有 SeImpersonate 由本次启用"的语义钉在单测里：还原责任、审计串、
-// 交互会话选 WithToken、会话 0 仍然 fail closed，四件事都要留证据。
+// 一次性 UAC 在真机上仍恒落 WithToken（12-04 19:25 的复核证伪了"acquisition 后改走 AsUser"的预期：
+// 那台机的提升令牌里 SeAssignPrimaryToken 是"不在令牌"，acquisition 无从启用）。单测仍要钉住矩阵之外
+// 的形态：只有 SeImpersonate 由本次启用时的还原责任与审计串、交互会话选 WithToken、会话 0 fail closed。
 void check_with_token_selection()
 {
     using relayup::detail::privilege_acquire_audit;
@@ -379,6 +380,131 @@ void check_token_duplicate_dacl()
     CloseHandle(token);
 }
 
+// 副本掩码的两道编译期锚点（issue #6）：掩码回退成四位时 `DuplicateTokenEx` 照样成功，失败要到
+// `CreateProcessWithTokenW` 才以 `ERROR_ACCESS_DENIED(5)` 暴露，只有编译期断言挡得住。
+// `0x18B` 是 §3.3/§8 逐位实测出的**最小充分集**（更大的 `TOKEN_ALL_ACCESS` 也能起，但不是本框架要的），
+// 动任何一位都要先回写设计文档。
+static_assert((relayup::detail::kWithTokenDuplicateAccess & TOKEN_ADJUST_SESSIONID) != 0,
+              "WithToken 副本掩码缺少 TOKEN_ADJUST_SESSIONID（issue #6 根因位）");
+static_assert(relayup::detail::kWithTokenDuplicateAccess == 0x18B,
+              "WithToken 副本掩码与 §3.3 实测最小充分值 0x18B 不一致");
+
+// 真令牌 + 真启动（§5.1）：正例走生产掩码，断言 `CreateProcessWithTokenW` 真能起来——这是副本掩码
+// 唯一可判的形式。负例只摘掉 SESSIONID、其余（含副本默认 DACL）完全相同，按 §5.1 的载体口径**只记日志
+// 不作门禁**：这里的启动令牌是本进程自己的副本，与真机那个跨用户桌面令牌不同源，"环境没复现位表"
+// 不该把测试判红。非交互会话下 WithToken 本就不该被选中，故整体按 skip 计。
+void check_with_token_spawn()
+{
+    const auto interactive = relayup::detail::caller_in_interactive_session();
+    if (!interactive.ok() || !interactive.value()) {
+        std::cerr << "with-token spawn: skipped (non-interactive)\n";
+        return;
+    }
+
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+                              TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                          &token)) {
+        std::cerr << "with-token spawn: skipped (open-token, error " << GetLastError() << ")\n";
+        return;
+    }
+    std::vector<BYTE> sid_buffer(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE);
+    DWORD sid_needed = 0;
+    const BOOL has_sid =
+        GetTokenInformation(token, TokenUser, sid_buffer.data(),
+                            static_cast<DWORD>(sid_buffer.size()), &sid_needed);
+    if (!has_sid) {
+        std::cerr << "with-token spawn: skipped (token-user)\n";
+        CloseHandle(token);
+        return;
+    }
+    const PSID self_sid = reinterpret_cast<PTOKEN_USER>(sid_buffer.data())->User.Sid;
+    const std::wstring sddl = L"D:(A;;GA;;;" + sid_text(self_sid) + L")";
+    PSECURITY_DESCRIPTOR child_sd = nullptr;
+    const BOOL built = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl.c_str(), SDDL_REVISION_1, &child_sd, nullptr);
+    if (!built) {
+        std::cerr << "with-token spawn: skipped (security-descriptor)\n";
+        CloseHandle(token);
+        return;
+    }
+
+    const auto spawn_with = [](HANDLE launch_token) -> std::pair<bool, DWORD> {
+        wchar_t system_dir[MAX_PATH] = {};
+        const UINT length = GetSystemDirectoryW(system_dir, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH)
+            return {false, static_cast<DWORD>(GetLastError())};
+        const std::wstring exe = std::wstring(system_dir) + L"\\cmd.exe";
+        const std::wstring line = L"\"" + exe + L"\" /c exit 0";
+        std::vector<wchar_t> command_line(line.begin(), line.end());
+        command_line.push_back(L'\0');
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        startup.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Default");
+        PROCESS_INFORMATION info{};
+        // 参数形态对齐生产分支 `start_with_user_token`（绝对路径 + 可写命令行缓冲 +
+        // `CREATE_NO_WINDOW`）：该 API 没有 lpProcessAttributes，子进程安全只能来自副本默认 DACL；
+        // dwLogonFlags 传 0，不索取 profile。
+        const BOOL created = CreateProcessWithTokenW(launch_token, 0, exe.c_str(),
+                                                    command_line.data(), CREATE_NO_WINDOW, nullptr,
+                                                    nullptr, &startup, &info);
+        const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+        if (created) {
+            WaitForSingleObject(info.hProcess, 5000);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+        }
+        return {created != FALSE, error};
+    };
+
+    bool positive_created = false;
+    DWORD positive_error = 0;
+    auto prepared = relayup::detail::duplicate_token_with_default_dacl(token, child_sd);
+    CHECK(prepared.ok());
+    if (prepared.ok()) {
+        const auto spawned = spawn_with(prepared.value());
+        positive_created = spawned.first;
+        positive_error = spawned.second;
+        CHECK(spawned.first);
+        CloseHandle(prepared.value());
+    }
+
+    bool negative_created = true;
+    DWORD negative_error = 0;
+    if (positive_created) {
+        HANDLE reduced = nullptr;
+        const BOOL duplicated = DuplicateTokenEx(
+            token, relayup::detail::kWithTokenDuplicateAccess & ~TOKEN_ADJUST_SESSIONID, nullptr,
+            SecurityImpersonation, TokenPrimary, &reduced);
+        CHECK(duplicated);
+        if (duplicated) {
+            PACL dacl = nullptr;
+            BOOL present = FALSE;
+            BOOL defaulted = FALSE;
+            if (GetSecurityDescriptorDacl(child_sd, &present, &dacl, &defaulted) && present &&
+                dacl != nullptr) {
+                TOKEN_DEFAULT_DACL default_dacl{};
+                default_dacl.DefaultDacl = dacl;
+                CHECK(SetTokenInformation(reduced, TokenDefaultDacl, &default_dacl,
+                                          sizeof(default_dacl)));
+            }
+            const auto without_sessionid = spawn_with(reduced);
+            negative_created = without_sessionid.first;
+            negative_error = without_sessionid.second;
+            CloseHandle(reduced);
+        }
+    }
+
+    std::cerr << "with-token spawn: positive=" << (positive_created ? "ok" : "denied")
+              << " positive_gle=" << positive_error
+              << " negative(mask-0x100)=" << (negative_created ? "created" : "denied")
+              << " negative_gle=" << negative_error << "\n";
+
+    LocalFree(child_sd);
+    CloseHandle(token);
+}
+
 // §3.6 acquisition 断言（§5.1）：三态可判、还原不变量、不新增能力、观测集合封闭。
 // 断言一律重读令牌属性位，不信 AdjustTokenPrivileges 的返回值。
 void check_privilege_acquisition()
@@ -472,9 +598,10 @@ void check_privilege_acquisition()
               << " count=" << count_before << "/" << privilege_count(token) << "\n";
     CloseHandle(token);
 }
-// WithToken 的真令牌覆盖：§3.6 之后一次性 UAC 改走 AsUser，WithToken 不再自然出现，
-// 只能在进程令牌的副本上把 SeImpersonate 压回未启用（人为造出载体），让
-// "启用 → acquisition 后判定 → 还原" 三步在非交互会话下也被实际执行，而不是 skipped carrier。
+// WithToken 的 acquisition 覆盖：真机一次性 UAC 的提升令牌里 assign 常常"不在令牌"，WithToken 就是
+// 默认分支（issue #6）；但 CI 的 ctest 上下文按 §5.1 只给非交互判定，启用→判定→还原不会被自然跑一遍，
+// 只能在进程令牌的副本上把 SeImpersonate 压回未启用（人为造出载体），让这三步也被实际执行。
+// 本用例不触 CreateProcessWithTokenW，副本掩码够不够用归 check_with_token_spawn 判。
 void check_with_token_carrier()
 {
     constexpr LPCWSTR impersonate_name = relayup::detail::kImpersonatePrivilege;
@@ -589,6 +716,7 @@ void test_relaunch_api_selection()
 #ifdef _WIN32
     check_token_privilege_probe();
     check_token_duplicate_dacl();
+    check_with_token_spawn();
     check_privilege_acquisition();
     check_with_token_carrier();
 #endif

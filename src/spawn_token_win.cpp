@@ -251,13 +251,12 @@ Result<HANDLE> duplicate_token_with_default_dacl(HANDLE primary, PSECURITY_DESCR
         return make_error(ErrorCode::Internal, "子进程安全描述符中没有 DACL，无法写入令牌副本",
                           "spawn", false, static_cast<int>(GetLastError()));
 
-    // CreateProcessWithTokenW 要求主令牌；TOKEN_ADJUST_DEFAULT 是本函数改写默认 DACL 的前提，
-    // 缺该权时 SetTokenInformation 会失败并按拒绝处理，绝不跳过 DACL 直接启动。
+    // 副本主令牌 + §3.3 固定前置（含 TOKEN_ADJUST_SESSIONID，缺它 CreateProcessWithTokenW
+    // 直接 ERROR_ACCESS_DENIED）。TOKEN_ADJUST_DEFAULT 是本函数改写默认 DACL 的前提，缺该权时
+    // SetTokenInformation 会失败并按拒绝处理，绝不跳过 DACL 直接启动。
     HANDLE duplicate = nullptr;
-    if (!DuplicateTokenEx(primary,
-                          TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_DUPLICATE |
-                              TOKEN_ADJUST_DEFAULT,
-                          nullptr, SecurityImpersonation, TokenPrimary, &duplicate)) {
+    if (!DuplicateTokenEx(primary, kWithTokenDuplicateAccess, nullptr, SecurityImpersonation,
+                          TokenPrimary, &duplicate)) {
         const DWORD error = GetLastError();
         return make_error(ErrorCode::PermissionDenied,
                           "复制桌面用户令牌失败（GetLastError=" + std::to_string(error) + "）",

@@ -177,6 +177,15 @@ inline constexpr LPCWSTR kAssignPrimaryTokenPrivilege = L"SeAssignPrimaryTokenPr
 inline constexpr LPCWSTR kImpersonatePrivilege = L"SeImpersonatePrivilege";
 inline constexpr LPCWSTR kIncreaseQuotaPrivilege = L"SeIncreaseQuotaPrivilege";
 
+// WithToken 分支里 DuplicateTokenEx 的副本前置权，逐位理由：
+// AssignPrimary/Query/Duplicate 是 CreateProcessWithTokenW 的入口要求；AdjustDefault 是本框架
+// 写副本默认 DACL 的前提（缺它 SetTokenInformation 就失败）；AdjustSessionId 是实测补位——
+// 缺这一位时前四位齐备仍返回 ERROR_ACCESS_DENIED(5)，而官方文档只列前三位。单独加
+// QuerySource（0x9B）或再叠 Impersonate/AdjustPrivileges/StandardRightsRequired 都仍是 5。
+inline constexpr DWORD kWithTokenDuplicateAccess =
+    TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT |
+    TOKEN_ADJUST_SESSIONID;
+
 // 只有 Attributes 含 SE_PRIVILEGE_ENABLED 才算已启用。句柄非法或令牌不可读时报错，
 // 不把查询失败误判成"特权不存在"。
 Result<PrivilegeState> token_privilege_state(HANDLE token, LPCWSTR name);

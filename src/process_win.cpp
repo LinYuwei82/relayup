@@ -230,6 +230,14 @@ Result<TokenLaunch> start_with_user_token(HANDLE user_token, const std::wstring 
     const detail::RelaunchApi api = access.value().capability().api;
     const std::string privilege_audit = "relaunch privilege acquire: " + access.value().audit_text();
     std::cerr << "[relayup] " << privilege_audit << '\n';
+    // 选完分支之后的失败必须自带分支身份与 acquisition 现场：只留一句
+    // 「CreateProcessWithTokenW 失败（GetLastError=5）」时分不清是副本前置权不足还是 DACL 改写被拒。
+    const std::string launch_context =
+        std::string(detail::relaunch_api_name(api)) + "；" + privilege_audit;
+    auto with_launch_context = [&launch_context](Error error) {
+        error.message += "（" + launch_context + "）";
+        return error;
+    };
     if (api == detail::RelaunchApi::kUnsupported) {
         // 服务上下文走 WithToken 实测返回 ERROR_ACCESS_DENIED(5)，且会话 0 的 GUI 子进程
         // 成为无桌面孤儿；宁可更新显式失败，也不产出"已提交但用户看不见"的状态。
@@ -246,7 +254,7 @@ Result<TokenLaunch> start_with_user_token(HANDLE user_token, const std::wstring 
         auto prepared = detail::duplicate_token_with_default_dacl(user_token, child_sd);
         if (!prepared) {
             LocalFree(child_sd);
-            return prepared.error();
+            return with_launch_context(prepared.error());
         }
         duplicate = prepared.value();
         token = duplicate;
@@ -289,17 +297,19 @@ Result<TokenLaunch> start_with_user_token(HANDLE user_token, const std::wstring 
         // 子进程按"绝不强杀业务进程"保留，这里只收回本进程持有的句柄。
         CloseHandle(info.hThread);
         CloseHandle(info.hProcess);
-        return make_error(ErrorCode::PermissionDenied,
-                          "重启已完成但提权令牌的特权未能还原（" + restored.error().message + "）",
-                          "spawn", false, restored.error().sys_error);
+        return with_launch_context(make_error(
+            ErrorCode::PermissionDenied,
+            "重启已完成但提权令牌的特权未能还原（" + restored.error().message + "）", "spawn", false,
+            restored.error().sys_error));
     }
 
     if (!created)
-        return make_error(ErrorCode::Internal,
-                          std::string(api == detail::RelaunchApi::kAsUser ? "CreateProcessAsUserW"
-                                                                          : "CreateProcessWithTokenW") +
-                              " 失败（GetLastError=" + std::to_string(error) + "）",
-                          "spawn", false, static_cast<int>(error));
+        return with_launch_context(make_error(
+            ErrorCode::Internal,
+            std::string(api == detail::RelaunchApi::kAsUser ? "CreateProcessAsUserW"
+                                                            : "CreateProcessWithTokenW") +
+                " 失败（GetLastError=" + std::to_string(error) + "）",
+            "spawn", false, static_cast<int>(error)));
     return TokenLaunch{info, std::string(detail::relaunch_api_name(api)), privilege_audit};
 }
 

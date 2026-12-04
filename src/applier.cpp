@@ -88,6 +88,14 @@ void append_relaunch_audit(const detail::InstallTransaction &transaction,
         append_platform_log(transaction.policy, "relaunch api=" + spawned.relaunch_api);
 }
 
+// 失败路径同样要落一行（§3.5）：成功才有 api/privilege 两行，失败时调用方只拿到返回值，
+// relayup.log 里没有重启分支的现场，"缺 api 行等于该分支未被验证"就分不清是未选中还是起不来。
+void append_relaunch_failure(const detail::InstallTransaction &transaction, const Error &error)
+{
+    append_platform_log(transaction.policy,
+                        "relaunch failed: " + error.stage + ": " + error.message);
+}
+
 Result<void> relaunch_old(detail::InstallTransaction &transaction)
 {
     const auto exe = detail::transaction_executable(transaction);
@@ -97,8 +105,10 @@ Result<void> relaunch_old(detail::InstallTransaction &transaction)
                                      transaction.policy.install_root,
                                      spawn_credentials(transaction.policy),
                                      health_environment(transaction, false));
-    if (!spawned)
+    if (!spawned) {
+        append_relaunch_failure(transaction, spawned.error());
         return spawned.error();
+    }
     append_relaunch_audit(transaction, spawned.value());
     return {};
 }
@@ -255,8 +265,10 @@ Result<void> finish_health(detail::InstallTransaction &transaction)
                                      transaction.policy.install_root,
                                      spawn_credentials(transaction.policy),
                                      health_environment(transaction, true));
-    if (!spawned)
+    if (!spawned) {
+        append_relaunch_failure(transaction, spawned.error());
         return rollback_with_error(transaction, spawned.error());
+    }
     append_relaunch_audit(transaction, spawned.value());
     transaction.journal.child_pid = spawned.value().pid;
     transaction.journal.child_start_id = spawned.value().start_id;
