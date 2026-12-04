@@ -3,7 +3,7 @@
 #
 # 覆盖：Ed25519 签名清单 → demo 检查/下载/暂存 → 独立 updater 进程换入
 #       → 新进程健康握手 → 提交；以及健康失败回滚、显式 failure 回滚、
-#       健康超时回滚、清单篡改拒绝。
+#       健康超时回滚、清单篡改拒绝；Windows 另加事务落地权审计行复核（非 Windows 显式打印跳过）。
 #
 # 所有输入通过环境变量提供，脚本不含任何凭据或证书：
 #   RELAYUP_BIN_DIR      构建产物目录（必填，含 relayup_demo/relayup_app/
@@ -149,6 +149,28 @@ dump_case_state() {
   fi
 }
 
+# 本地用户模式的落地权审计（docs/win-transaction-file-acl.md §5）：这一行只有一条可靠通道。
+# updater 由 DETACHED_PROCESS 启动（src/process_win.cpp:402），stderr 无处可去，所以
+# $ROOT/logs/*.log 里永远看不到它；唯一实读点是 report_transaction_acl 追加写的
+# work_root/relayup.log。缺这行＝定型分支根本没被走到，按 §5「验收时缺这行等于该分支未被
+# 验证」判失败而不是跳过。判据只锁"行在且未 failed=1"：安装根形状由 runner 环境决定
+# （真机实测临时根 explicit=0、纯继承），users=/entries= 不作要求——那是服务模式剧本的契约。
+assert_acl_audit() {
+  local case_dir="$1" log
+  if [ "$PLATFORM" != "windows" ]; then
+    # 跳过必须可见：换用非 Git Bash 的执行器时 PLATFORM 会被判成 posix，静默 return 等于假绿。
+    stage "acl-audit: skipped platform=$PLATFORM case=$(basename "$case_dir")"
+    return 0
+  fi
+  log="$case_dir/work/relayup.log"
+  [ -f "$log" ] || fail "$(basename "$case_dir") 用例缺少 $log（落地权审计无从复核）"
+  grep -q "transaction acl staged:" "$log" ||
+    fail "$(basename "$case_dir") 用例无 transaction acl staged 审计行（定型分支未被走到）"
+  grep -q "transaction acl staged:.*failed=1" "$log" &&
+    fail "$(basename "$case_dir") 用例落地权定型 fail closed（审计行含 failed=1）"
+  stage "acl-audit: ok case=$(basename "$case_dir")"
+}
+
 wait_for_any_state() {
   local case_dir="$1"; shift
   local started now elapsed state
@@ -289,6 +311,7 @@ stage "case=commit 已交接，等待 committed"
 wait_for_state "$COMMIT_DIR" "committed" || fail "commit 用例未在 ${TIMEOUT}s 内提交"
 [ -f "$COMMIT_DIR/install/new.txt" ] || fail "commit 用例缺少新版本文件"
 [ ! -f "$COMMIT_DIR/install/old.txt" ] || fail "commit 用例残留旧版本文件"
+assert_acl_audit "$COMMIT_DIR"
 printf 'E2E commit: ok\n'
 
 # 2) 新进程健康失败：回滚到旧版本，旧文件恢复且新文件不残留。
@@ -302,6 +325,7 @@ stage "case=rollback 已交接，等待 rolled_back"
 wait_for_state "$ROLLBACK_DIR" "rolled_back" || fail "rollback 用例未在 ${TIMEOUT}s 内回滚"
 [ -f "$ROLLBACK_DIR/install/old.txt" ] || fail "rollback 用例旧版本未恢复"
 [ ! -f "$ROLLBACK_DIR/install/new.txt" ] || fail "rollback 用例新版本残留"
+assert_acl_audit "$ROLLBACK_DIR"
 printf 'E2E rollback: ok\n'
 
 # 3) 新进程明确报告 failure：回滚到旧版本，不进入 committed。
@@ -321,6 +345,7 @@ if journal_state_is "$FAILURE_DIR" "rollback_pending"; then
 fi
 [ -f "$FAILURE_DIR/install/old.txt" ] || fail "failure 用例旧版本未恢复"
 [ ! -f "$FAILURE_DIR/install/new.txt" ] || fail "failure 用例新版本残留"
+assert_acl_audit "$FAILURE_DIR"
 printf 'E2E explicit failure rollback: ok\n'
 
 # 4) 新进程健康握手超时（默认 30s）：按设计不强制结束业务进程，先把事务保持在
@@ -333,6 +358,7 @@ wait_for_state "$TIMEOUT_DIR" "rollback_pending" || fail "timeout 用例未检�
 recover_pending "$TIMEOUT_DIR"
 [ -f "$TIMEOUT_DIR/install/old.txt" ] || fail "timeout 用例旧版本未恢复"
 [ ! -f "$TIMEOUT_DIR/install/new.txt" ] || fail "timeout 用例新版本残留"
+assert_acl_audit "$TIMEOUT_DIR"
 printf 'E2E health timeout -> rollback_pending -> recover: ok\n'
 
 # 5) 清单封存后被篡改：改动信封内 payload，签名不再覆盖新字节，检查阶段必须拒绝。
