@@ -19,6 +19,20 @@ LSA 授权无法注入 UAC 过滤令牌，故任何"部署期授予特权"的做
 服务路径不受影响：`platform/windows/install-helper.ps1:279` 在 `sc.exe start` 之前经 LSA 授予
 `SeImpersonate/SeAssignPrimaryToken/SeIncreaseQuota`，登录令牌带特权，`CreateProcessAsUserW` 可用。
 
+> **dated 复核（2026-12-04，§5.2 判据 3 真机首跑）：上一段的前提被实测推翻。**
+> LSA 实时存储确认服务账户五权齐备（`LsaEnumerateAccountRights` 返回
+> `SeServiceLogonRight/SeBatchLogonRight/SeImpersonate/SeAssignPrimaryToken/SeIncreaseQuota`），
+> 但服务进程令牌里 `SeAssignPrimaryTokenPrivilege` 的 `LUID_AND_ATTRIBUTES` **不含
+> `SE_PRIVILEGE_ENABLED`**——"已授予、存在但未启用"。"登录令牌带特权"不等于"特权已启用"，
+> `CreateProcessAsUserW` 要求后者。判据 3 因此落到 §2 第 3 行拒绝：客户端 exit 8、journal
+> `rolled_back`、helper 日志 `SeAssignPrimaryToken 存在但未启用、SeImpersonate 已启用、会话 0`。
+> 补设计见 §3.6。
+>
+> 取证口径同批修正：`secedit /export` 的 `User Rights` 段对这两个账户**条目缺失**，与 LSA 实时存储
+> 直接矛盾（它同时把 `SeImpersonate` 归给 `S-1-5-6`/`S-1-5-32-544`，与实时存储一致），即导出是
+> 部分过期快照。特权类取证一律以 `LsaEnumerateAccountRights`（授权侧）+ 令牌属性位（生效侧）为准，
+> 不得以 `secedit` 导出判定"授权没生效"。
+
 ## 2. 选择规则
 
 探测对象是 **helper 自身进程令牌**，不是被复制的桌面用户令牌。
@@ -36,6 +50,10 @@ LSA 授权无法注入 UAC 过滤令牌，故任何"部署期授予特权"的做
 管道路径，修复面不波及服务模式。
 
 两条拒绝分支都不做静默降级，也不改事务语义：仍走 `rollback_with_error` → `rolled_back`。
+
+> **dated 修正（2026-12-04）：表的两个特权列读的是 acquisition 之后的状态**，即"已启用"可由
+> "已授予但禁用 → §3.6 启用成功"达成，不再只读令牌初始属性位。选择规则本身（四行、优先级、
+> 第 3 行拒绝）不变。
 
 ## 3. 实现设计
 
@@ -104,8 +122,9 @@ if (credentials.windows_token != nullptr) {
 }
 ```
 
-`relaunch_old`（`src/applier.cpp:78`，回滚后重启旧版）与健康等待期的重启共用本函数，无需单独改；
-`spawn_detached_ex` 的签名与 POSIX 侧不变，调用点零改动。
+`relaunch_old`（`src/applier.cpp:88`，回滚后重启旧版）与健康等待期的重启共用本函数，无需单独改；
+`spawn_detached_ex` 的签名与 POSIX 侧不变，调用点零改动。分支内在 `choose_relaunch_api()` 之前构造
+§3.6 的 `EnabledPrivileges` guard，并让 `choose_relaunch_api()` 读 guard 的 acquisition 后状态。
 
 ### 3.3 默认 DACL 补偿（WithToken 分支的必要条件）
 
@@ -168,18 +187,145 @@ TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
 两分支各打一行启动审计到 `relayup.log`：`relaunch api=create-process-as-user` /
 `relaunch api=create-process-with-token`。验收时若日志缺这行，等于该分支未被验证。
 
+### 3.6 令牌特权启用（acquisition，2026-12-04 补设计）
+
+Windows 不把 `SeAssignPrimaryToken` / `SeIncreaseQuota` 作为登录时默认启用的特权下发（对照实测：
+`ALL SERVICES` 组持有 `SeImpersonate`，故服务令牌里它是已启用的；该组不持有 `SeAssignPrimaryToken`）。
+所以**部署期授权只让特权"存在于令牌"，是否启用要进程自己争取**。§3.1 的探测保持只读（纯观测，供审计与
+单测），本笔在选择之前插入一步 acquisition。新增符号全在 `src/spawn_token_win.cpp` +
+`src/spawn_token_internal.h`（§3.1 已开的两个内部文件），不另开编译单元：
+
+```cpp
+namespace relayup::detail {
+
+// 单条特权的采集结果。before/after 都是令牌属性位的实读值（不信 AdjustTokenPrivileges 返回值）；
+// requested 表示本次是否请求该权（会话 0 不请求 SeImpersonate）；enabled_by_us 表示由本次启用，
+// 必须还原。AdjustTokenPrivileges(token, FALSE, desired, size, &previous, &returned)。
+// 绝不尝试启用不在令牌里的权——那属于策略授权，是 install-helper.ps1 的部署期职责，运行期不越界。
+// ERROR_NOT_ALL_ASSIGNED 不算调用失败：逐权状态照常返回，由调用方按三态判定。
+struct PrivilegeAcquisitionEntry {
+    PrivilegeState before = PrivilegeState::kMissing;
+    PrivilegeState after = PrivilegeState::kMissing;
+    bool requested = false;
+    bool enabled_by_us = false;
+    std::uint32_t last_error = 0;   // 启用被拒时的 GetLastError，0=无错误
+};
+
+struct PrivilegeAcquisition {
+    PrivilegeAcquisitionEntry assign_primary;
+    PrivilegeAcquisitionEntry increase_quota;
+    PrivilegeAcquisitionEntry impersonate;
+    // 任一条被本次启用即需要还原；全为原状即 adjusted=0。
+    bool adjusted() const noexcept;
+};
+
+// 三态文案 + 审计串生成都是纯函数（不含 WinAPI 类型），任意平台可断言。
+// 未请求的权用 §3.1 的两态措辞（不在令牌/存在但未启用/已启用）；
+// 请求过的权用 未授予 / 已授予→已启用 / 已授予但启用失败（GetLastError=N） / 已启用。
+std::string privilege_state_label(const PrivilegeAcquisitionEntry &);
+std::string privilege_acquire_audit(const PrivilegeAcquisition &);
+
+// RAII：成功路径必须显式 restore() 并判定返回值（fail closed，见硬约束）；析构只是提前
+// 返回路径的兜底——那些路径本就以失败收尾，兜底再失败不改变判定，只追加日志。
+class EnabledPrivileges {
+public:
+    // 只动"已授予但未启用"的权；names 顺序即启用顺序，还原按逆序。
+    // owns_token 为真时本对象负责 CloseHandle，且时机在析构还原之后——先关句柄就没法还原。
+    static Result<EnabledPrivileges> acquire(HANDLE process_token, std::span<const LPCWSTR> names,
+                                             bool owns_token);
+    // 生产入口：打开当前进程令牌（TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES），按下面的
+    // 两步集合规则启用，返回时 capability() 已是 acquisition 后判定。
+    static Result<EnabledPrivileges> acquire_for_relaunch();
+    // 选择逻辑读这份 acquisition 后状态，替代 §3.1 probe 的只读观测值。
+    const PrivilegeAcquisition &acquisition() const noexcept;
+    // acquisition 后状态 + 自身会话组合出的 §2 判定结果。
+    const RelaunchCapability &capability() const noexcept;
+    std::string audit_text() const;   // relaunch privilege acquire: 之后的部分
+    Result<void> restore();           // 幂等；未改写过任何权时直接成功
+    EnabledPrivileges(EnabledPrivileges &&) noexcept;
+    EnabledPrivileges(const EnabledPrivileges &) = delete;
+    EnabledPrivileges &operator=(EnabledPrivileges &&) = delete;
+    ~EnabledPrivileges();
+
+private:
+    // unconditional 先启；启完仍拿不到 assign_primary 且 fallback 非空（交互会话）才启 fallback。
+    // acquire / acquire_for_relaunch 都收敛到这一个实现，观测→启用→重读只走一遍。
+    static Result<EnabledPrivileges> build(HANDLE process_token, bool owns_token,
+                                          std::span<const LPCWSTR> unconditional,
+                                          std::span<const LPCWSTR> fallback);
+};
+
+} // namespace relayup::detail
+```
+
+`build` 与 §3.1 `probe_relaunch_capability()` 同族：一次 `OpenProcessToken`、启用前后各一次
+`GetTokenInformation` 快照，不逐权重穿 LSA；判定与探测共用同一个 `make_capability()`，避免真机
+分支和 §5.1 矩阵漂移。
+
+启用集合与顺序，全部落在 §3.2 的 `credentials.windows_token != nullptr` 分支内、
+`choose_relaunch_api()` **之前**，guard 存活到两条 `CreateProcess*` 调用返回：
+
+1. 无条件尝试 `SeAssignPrimaryTokenPrivilege` + `SeIncreaseQuotaPrivilege`（后者是
+   `CreateProcessAsUserW` 建新登录会话时的配额权，缺它同样以特权类错误失败）。
+2. 第 1 步后若 `assign_primary` 仍非"已启用"，且 `caller_in_interactive_session()` 为真，
+   再尝试 `SeImpersonatePrivilege`，为 §2 第 2 行 WithToken 创造条件。会话 0 **不启用**
+   `SeImpersonate`：§2 第 3 行的语义是"会话 0 只有 Impersonate 也不给重启"，多开一个常驻特权
+   只会扩大服务令牌的能力面，不改变判定结果。
+3. 两 API 都不可用即按 §3.5 拒绝，`rollback_with_error` 路径不变。
+
+硬约束：
+
+- **只启用、只还原，不强改他人状态**：还原基准是 `PreviousState`，不是"全部置回禁用"。
+  本实现只启用 `before=kDisabled` 的权，故还原动作等价于把该权属性位写回 0（仍在令牌、未启用），
+  不会用 `SE_PRIVILEGE_REMOVED` 把权从令牌里摘掉。
+- **服务模式必须还原**：`app/helper_win_service.cpp` 是常驻进程，反复接客户端；把
+  `SeAssignPrimaryToken` 长期开在令牌里等于给服务进程常驻一项跨会话启动能力。本方案的立项前提
+  是"不新增任何常驻组件"（§8），令牌能力面同理应按需存在、用完即收。
+- **还原失败 fail closed（用户裁定 2026-12-04）**：`CreateProcess*` 返回后必须显式 `restore()`
+  并重读属性位确认已回到 `before`。还原失败即把本次重启判为失败：`start_with_user_token` 返回
+  `PermissionDenied`，事务照 §3.5 收敛为 `rolled_back` + 客户端 exit 8，日志带
+  `relaunch privilege restore failed`。**已接受的代价**：项目立场"绝不强杀业务进程"不变，故新
+  进程已经起来时不会被回收，会出现新旧并存在桌面上一段时间，由真人按 §9 处理——宁可用一次可见的
+  共存换"服务令牌不残留提权"，不把特权残留当成可忽略的日志噪音。
+- 三态必须可判定，`relaunch_api_unavailable_message()` 的文案从现两态（可用/不可用）改为三态：
+  `未授予` / `已授予但启用失败（GetLastError=N）` / `已启用`。判据 3 这次能一眼定位，靠的就是
+  "存在但未启用"这句；文案退化回布尔就等于把取证难度还回去。
+- acquisition 只影响**选择**，不影响事务语义：拒绝仍收敛为 `rolled_back` + exit 8，绝不静默降级。
+- 会话 0 不启用 `SeImpersonate`（用户裁定 1）、判据 4 用新建最小权限临时服务账户复现（用户裁定 3）：
+  两者都只影响取证形态，不改变 §2 的判定表。
+
+审计行在 §3.5 那条 `relaunch api=` 之前追加一行（同落 `<work>/relayup.log` 与 `std::cerr`）：
+
+```
+relaunch privilege acquire: assign_primary=已授予→已启用 increase_quota=已启用 impersonate=未授予 adjusted=1
+```
+
+`adjusted=0` 表示令牌原状态即满足（服务模式首次安装后为 1，特权已启用的进程为 0）。§5.2 判据 3 的
+取证要求据此扩一条：日志里必须同时有 `relaunch privilege acquire:` 与 `relaunch api=create-process-as-user`，
+缺前者等于该分支未被验证。
+
+协议与 ABI 零影响：新增类型（`EnabledPrivileges` / `PrivilegeAcquisition*`）与纯函数都在
+`relayup::detail` 内部头，不进 `include/relayup/` 公共面，也不碰 C ABI。唯一的外溢是审计串要经
+`spawn_detached_ex` 交给 `applier.cpp` 落 `relayup.log`，沿用 §3.2 已开的 `SpawnedProcess` 取证字段
+模式，在同结构追加 `relaunch_privilege_audit`（POSIX 侧留空；纯 C++ 结构，不影响导出符号）。
+
 ## 4. 契约与注释变更
 
 - `include/relayup/process.h:22-25`：现有注释断言"`CreateProcessWithTokenW` 只会把子进程放进服务自己的
   会话 0，不可用"。这句在交互会话中不成立，改写为 §2 的选择规则，并保留"服务（会话 0）不可用"作为
   第 3 行的说明。`windows_token` 字段语义不变。
-- `docs/state-machine.md`：重启段补"重启 API 由调用方令牌特权与会话决定，两权皆缺即回滚"。
-- 真机结论倒置修正（上一轮已闭环但未回写，与本笔同批）：
-  - `README.md:11-12`——服务命名管道真实替换**已验证**（pipe9 + commit `57d8268`）；
-    文件占用与真实跨卷**已验证**（FILE_LOCK_OK / CROSS_VOLUME_OK）；UAC 一次性提权在 v0.4.0 二进制上
-    **未通过**，本笔修复后重验。
-  - `docs/user-manual/06-helper.md:14`、`docs/user-manual/09-platform-and-limits.md:11`、
-    `docs/user-manual/README.md:48` 状态表同步。
+- `include/relayup/process.h:22-25`：注释需补 §3.6——服务模式的 `CreateProcessAsUserW` 依赖**运行期启用**
+  特权，部署期授权只保证特权出现在令牌里。原注释把"已授予"当作"可用"描述服务路径，是判据 3 首次真跑
+  才暴露的措辞漏洞。
+- `docs/state-machine.md`：重启段补"重启 API 由调用方令牌特权（§3.6 acquisition 之后的启用态）与会话决定，
+  两权皆缺即回滚"。
+- `app/helper_win_common.cpp` 新增 `narrow_utf8`，替换 `app/helper_win_pipe.cpp:50,259` 与
+  `app/helper_main_win.cpp:166` 的逐字符窄化（MSVC C4244 的根因，非本轮引入，因这批 TU 重编才暴露）：
+  管道名与 SID 当前虽是 ASCII，窄化路径本身是错的，非 ASCII 名字会在日志里被打碎成不可复原的字节串，
+  取证时反而对不上真实对象。转换失败返回空串，不抛异常——日志与 `--pipe-check` 输出不应因编码而失败。
+- 真机结论倒置修正：**已闭环于 `0b45fc9`**（本笔复核：`README.md:11-14` 与
+  `docs/user-manual/06-helper.md:12-16` 已写明"服务命名管道真实替换已验证 / UAC 一次性在 v0.4.0
+  未通过（1314）"）。本笔不再重复回写；判据 1 转绿后再单独更新 UAC 那两句的结论态。
 
 ## 5. 测试设计
 
@@ -197,11 +343,43 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 - `prepare_token_for_with_token`：副本 default DACL 含 helper SID 且 ACE 掩码为 `0x101001`；
   **原句柄的 default DACL 逐字节未变**。
 
+§3.6 acquisition 专属断言（同为 Windows 门控）：
+
+- 三态各自可判：目标权不在令牌 → `kMissing` 且不报错、属性位无变化；已启用 → `adjusted=false`；
+  已授予但禁用 → 启用后 `kEnabled` 且 `adjusted=true`。**断言必须重新读回令牌属性位**，
+  不接受只看 `AdjustTokenPrivileges` 返回值——`ERROR_NOT_ALL_ASSIGNED` 是部分成功的正常形态。
+- 还原不变量：guard 构造前抓基线快照，析构后逐条比对属性位相等；未改动的权不得被回写。
+- 不新增能力：acquire 一个不在令牌里的权名之后，令牌的 `PrivilegeCount` 必须不变。
+- 载体特权须在测试进程里实测存在（CI 与真机的令牌形态不同，如 `SeIncreaseQuota` 在非提升令牌里可能
+  根本不存在）；找不到可用载体时该断言降级为日志并显式记 skipped，不计入绿。
+- WithToken 一侧的覆盖（§3.6 之后它不再出现在真机默认路径，只能自己造场景）：
+  - 纯判定侧（跨平台，`check_with_token_selection`）：构造"只有 `SeImpersonate` 由本次启用、`SeAssignPrimaryToken` 启用被拒(1300)"
+    的 acquisition，钉住 `adjusted=1`、审计串原文、以及 acquisition 后位值的判定结果
+    （交互 → `kWithToken`，会话 0 → `kUnsupported`）。
+  - 令牌侧（Windows 门控，`check_with_token_carrier`）：在进程令牌的 **TokenPrimary 副本**上先把
+    `SeImpersonate` 压回未启用（人为造载体），再走完整的启用→acquisition 后判定→还原，断言
+    `PrivilegeCount` 前后相等、还原终点即启用前观测值，并**重开真实进程令牌比对状态不变**
+    （副本动作不外溢）。这样三步在非交互会话下也被真实执行，而不是落到 skipped 分支。
+
+> **dated 实现说明（2026-12-04）**：三态文案与审计串是纯函数（`privilege_state_label` /
+> `privilege_acquire_audit` / 基于 acquisition 的 `relaunch_api_unavailable_message` 重载），
+> 断言放在跨平台段，macOS 本机即可跑；`check_privilege_acquisition` 才进 `#ifdef _WIN32`。
+> 采集集合是封闭的三条（观测集 = 判定两条 + `SeIncreaseQuota`），传集合外的名字按编程错误报错而非
+> 静默忽略，测试用 `SeChangeNotifyPrivilege` 钉住这一点。`PrivilegeCount` 前后相等 + 逐权属性位回到
+> 基线 + `restore()` 幂等，是"不新增能力、只还原自己动过的权"的可判定形式。
+>
+> 2026-12-04 真机补测（12600K，ssh 会话 0，二进制 `relayup_tests_apply.exe`）：
+> `with-token carrier: exercised session=non-interactive count=24/24`——启用/判定/还原三步首次在真实
+> 令牌对象上跑通（副本载体，`PrivilegeCount` 不变）；同轮的
+> `privilege acquisition: skipped carrier (assign=不在令牌 quota=已启用)` 仍说明**生产主令牌**没有可用
+> 载体，那条分支要等 §5.2 的判据 3 或会话 1 run 才算覆盖。
+
 ### 5.2 真机验收（对应 issue 判据 1-3）
 
 1. `tests/e2e/run_windows_uac_once.ps1` 出 `UAC_ONCE_OK`：journal `committed`、`new.txt` 换入、
    MyApp 以桌面用户 medium IL 运行（`whoami` / 完整性级别核验）、无残留计划任务，且 `relayup.log` 里
-   出现 `relaunch api=create-process-with-token`。
+   出现 `relaunch privilege acquire:`，其 `relaunch api=` 取值与该行记录的 acquisition 后状态按 §2
+   表自洽。~~固定期望 `create-process-with-token`~~（§3.6 落地后失效，见下方 dated 复核）。
 2. `tests/e2e/run_windows_uac_helper.ps1` 三阶段全过出 `WINDOWS_UAC_HELPER_OK`；**并补齐 v0.4.0 那轮
    正向 exit 8 的确因结论**（抓 helper 侧 stderr/relayup.log 原文）——若并非 1314 同根因，另立 issue，
    不在本笔顺手改。
@@ -210,15 +388,56 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 4. 失败分支也要有一次实测：临时以非交互会话触发第 3 行拒绝（或在能复现的最低配置下核对错误文案），
    确认 fail closed 的落点是 `rolled_back` + exit 8 + 可读日志。
 
+> **dated 复核（2026-12-04，二进制＝本笔 HEAD，源码 1920/1920 SHA-256 与仓内清单一致）**
+>
+> - 判据 3：**未通过**。`run_windows_service_pipe.ps1` 的 `success` 案客户端 exit 8、journal
+>   `rolled_back`、无 `relaunch api=` 行；helper 日志给出 §2 第 3 行拒绝原文（"存在但未启用"）。
+>   同轮 `case=failure` 报 `install/new.txt disappeared`，**尚未单独归因**，待判据 3 转绿后复看。
+>   该 run 里 `助手协议版本不匹配` 一行来自剧本自带的帧格式负向探针（`run_windows_service_pipe.ps1:295-305`
+>   故意发 `{}`），不计入失败。
+>   转绿判据在本笔后扩为：同一次 run 的 `<work>/relayup.log` 里**同时**出现
+>   `relaunch privilege acquire:` 与 `relaunch api=create-process-as-user`，且机器全量 `ctest` 绿。
+> - 判据 4：**已有一次真实命中，但它是判据 3 故障的副产物**（非主动构造的最低配置），四要素齐
+>   （拒绝文案可读 + `rolled_back` + exit 8 + 日志落盘）。按"意外命中须标注污染"的口径，本条**不判结**：
+>   §3.6 落地后仍需主动构造一次——服务账户不授予 `SeAssignPrimaryToken`，只留 `ALL SERVICES` 带来的
+>   `SeImpersonate`，在非交互会话触发。该构造要临时动本机权限策略，**单独放行**。
+> - 判据 1 与判据 2：**未跑**。判据 1 的同意框在安全桌面，须真人处在时间窗内点确认；判据 2 的三阶段与
+>   v0.4.0 正向 exit 8 归因待 §3.6 之后一并做。
+> - 一次性 UAC 路径的令牌入口不受 §3.6 波及，本轮回读源码确认：其令牌源只有
+>   `app/helper_main_win.cpp:93-121` 的 `GetShellWindow()`，会话 0 拿不到 shell 窗口即在 `:203-207`
+>   exit 7，**在到达重启 API 选择之前就 fail closed**；全仓 `WTSQueryUserToken` / `LogonUser` 零命中，
+>   无第二条令牌入口。管道路径的令牌则来自连接方（`app/helper_win_pipe.cpp:55-86`），与会话窗口无关，
+>   这正是判据 3 能走到选择逻辑的原因。
+> - **§3.6 落地后对判据 1 的连带影响（实现当日回写，覆盖上面"波及"一说的适用范围）**：acquisition
+>   落在 `src/process_win.cpp` 的共享分支里，交互会话的一次性 UAC 助手同样会走。默认策略下
+>   `SeAssignPrimaryToken` 授予 Administrators，提升令牌里它是"存在但未启用"，启用后 §2 第 1 行成立，
+>   一次性路径因此改走 `create-process-as-user`；`create-process-with-token` 只在 assign 未授予
+>   （或启用被拒）且持 SeImpersonate 的交互令牌里才被选中。判据 1 的期望随之改为"审计行与 api 自洽"
+>   而非固定值，WithToken 分支的真机覆盖另见 §8 风险行。
+> - **载体 run 记账（2026-12-04，§3.6 实现轮，待办不因单测转绿而消解）**：acquisition 的启用/还原分支
+>   目前只在**令牌副本**载体上被真跑（§5.1）。生产形态的载体 run 仍缺，判据是日志出现 `adjusted=1`
+>   （而非 `carrier=skipped`），二者任一即可结：
+>   ① 判据 3 的服务账户 run——服务令牌里 `SeAssignPrimaryToken`/`SeIncreaseQuota` 已授予但未启用；
+>   ② 交互会话 1 里手跑 `relayup_tests_apply.exe`——提升令牌里 assign 同样"存在但未启用"。
+>   在这之前，判据 3 的 `relaunch privilege acquire:` 门禁只证明"审计行存在"，**不证明启用发生过**；
+>   WithToken 的 `api=create-process-with-token` 实测同理需要一次会话 1 且 assign 起不来的 run，
+>   §8 风险行给的是它的构造方式，不与本条合并结算。
+
 Windows 侧无法在 macOS 交叉编译验证（`ring`/MSVC 依赖同理），上述分支的首次真跑以真机与
 windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 
 ## 6. 脚本与剧本
 
 `run_windows_uac_once.ps1` / `run_windows_uac_helper.ps1` 的 BOM 与非 ASCII 修复已在 `165bd74` 落仓，
-本笔预期**剧本零改动**。若为取证需要临时导出 `whoami /priv`，只在 evidence 目录留文件、不改判定逻辑。
+本笔**只有 `run_windows_service_pipe.ps1` 改了取证门禁**：success 案的 `successProblems` 追加两条
+（`relaunch privilege acquire:` 与 `relaunch api=create-process-as-user` 必须同现于本 run 的日志集合），
+并把事务 work 目录递归找到的 `relayup.log` 一并复制进 evidence（按事务目录名重命名，避免同名覆盖）。
+判据 3 因此由脚本判绿而非人眼读日志——按"以产物判绿"的口径，取证要求写进判定才算数。
+`run_windows_uac_once.ps1` / `run_windows_uac_helper.ps1` 零改动（判据 1 的期望改在本文，不改剧本）。
+若为取证需要临时导出 `whoami /priv`，只在 evidence 目录留文件、不改判定逻辑。
 PS5.1 的三条老坑照旧适用：子脚本 `exit 1` 不中断父脚本、以产物而非退出码判绿、含中文的 .ps1 必须
-UTF-8 带 BOM。
+UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；剧本语法只能在 Windows 侧 `ParseFile`
+实测，macOS 本机无 PowerShell）。
 
 ## 7. v0.4.1 发布计划（裁决：进 v0.4.1）
 
@@ -238,13 +457,21 @@ UTF-8 带 BOM。
    --version v0.4.1 --output dist/v0.4.1` 后 `gh release upload` 补传三件 → Gitee 镜像资产核对补齐。
 6. 真机验收（§5.2）必须先于 tag：v0.4.0 的 Windows 资产不含本修复，发布说明不应让人误以为已含。
 
+> **dated 复核（2026-12-04）**：判据 3 首跑未过（§5.2），根因见 §3.6。**§3.6 未落地并复跑判据 3 转绿之前，
+> 不 bump、不 tag、不写 v0.4.1 发布说明**。第 3 条的发布说明范围届时需从"一次性 UAC 重启失败修复"扩为
+> "一次性 UAC 与服务模式重启特权启用（acquisition）"，两处路径同属"令牌持有特权但未启用"这一类根因。
+
 ## 8. 风险与未决
 
 | 项 | 处置 |
 |---|---|
+| 服务令牌里 `SeAssignPrimaryToken` **已授予但未启用**（2026-12-04 真机命中，判据 3 因此红） | §3.6 acquisition 运行期启用 + 还原；`secedit /export` 不可作授权判据（与 LSA 实时存储矛盾），取证只认 `LsaEnumerateAccountRights` + 令牌属性位 |
+| `AdjustTokenPrivileges` 对不含该权的令牌必然失败，不能被当作"授权丢失"重试 | 只启用已存在于令牌中的权；三态文案区分 `未授予` / `已授予但启用失败(N)` / `已启用`，失败即 §3.5 拒绝，不循环不降级 |
+| 常驻服务长期持有 `SeAssignPrimaryToken` 扩大能力面 | `EnabledPrivileges` 是 RAII，`CreateProcess*` 返回即按 `PreviousState` 逆序还原并实读属性位复核；还原失败 fail closed（本次重启判失败 → `rolled_back` + exit 8），已在桌面的新进程按"绝不强杀业务进程"不回收，代价见 §3.6 |
 | `CreateProcessWithTokenW` 对 `TokenPrimary` + `SecurityImpersonation` 副本是否报 `ERROR_BAD_IMPERSONATION_LEVEL` | §3.4 已固定掩码；列为真机首验项，若失败则副本改 `SecurityImpersonation`→按 API 文档要求的级别重取，不改变选择规则 |
 | `SetTokenInformation(TokenDefaultDacl)` 在提升令牌上是否被拒 | 需 `TOKEN_ADJUST_DEFAULT`；被拒即 fail closed 并给明确文案，绝不"跳过 DACL 直接启动" |
 | 不带 profile 时 MyApp 依赖 session 侧副作用 | 观察 §5.2 第 1 案；有依赖再单独裁决 `LOGON_WITH_PROFILE` |
+| acquisition 让一次性 UAC 路径也满足 §2 第 1 行，`CreateProcessWithTokenW` 分支失去默认真机覆盖 | 覆盖范围显式收窄：WithToken 只在"assign 未授予/启用被拒 + 持 SeImpersonate"的交互令牌里被选中，属可选分支。§3.3 的副本 DACL 改写由 §5.1 `check_token_duplicate_dacl` 在 CI 与真机双覆盖；本笔不为它保留第二条默认真机路径，也不为此推迟 AsUser 修复。若验收要求实测 WithToken，须按判据 4 的方式另建一个不授 `SeAssignPrimaryToken` 的交互账户，单独放行。**2026-12-04 更新**：单测侧已补 §5.1 的 WithToken 两例（纯判定 + 令牌副本载体），保证该分支不会被静默丢证；真机 `api=create-process-with-token` 仍需一次会话 1 且 assign 起不来的 run，见 §5.2 载体 run 记账 |
 | windows-latest CI 无法覆盖 UAC 交互会话 | 该分支只能真机验；CI 覆盖编译与 §5.1 单测矩阵 |
 | 一次性路径与"不装服务、不建常驻件"的设计宣称 | 本方案不新增任何常驻组件（方案 B 的 SYSTEM 代跑被否决即为此） |
 
