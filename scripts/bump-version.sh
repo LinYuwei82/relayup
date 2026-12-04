@@ -14,8 +14,10 @@ usage() {
 同步文件:
   CMakeLists.txt
   README.md
-  docs/v2-protocol.md
   docs/user-manual/README.md
+
+不同步: docs/v2-protocol.md 的「v2 适用至 0.3.9」是已被取代协议的历史锚，不随 bump 改写；
+README 与手册里的历史发布示例（如 v0.3.x / v0.4.0 发布包记录）同理保持原样。
 
 不做: 创建 git tag、提交、推送、生成发行说明。
 EOF
@@ -67,7 +69,6 @@ fi
 FILES=(
   CMakeLists.txt
   README.md
-  docs/v2-protocol.md
   docs/user-manual/README.md
 )
 
@@ -80,10 +81,10 @@ apply_bump() {
     README.md)
       # 只替换版本声明位置；示例命令与历史锚点（如「vX.Y.Z 真实发布」）不随 bump 改写。
       perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
-    docs/v2-protocol.md)
-      perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     docs/user-manual/README.md)
-      perl -pi -e "s/(当前仓库版本：)\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
+      # 只替换版本声明位置。中文前缀按字面量整段匹配（不进字符类，避免多字节被逐字节拆开），
+      # 捕获组原样回写，替换值只有版本号数字。
+      perl -pi -e "s/(手册验证基线：|验证基线 v)\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     *)
       echo "未知文件类型: $kind" >&2
       return 1 ;;
