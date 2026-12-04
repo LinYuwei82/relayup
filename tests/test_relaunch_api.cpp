@@ -18,20 +18,42 @@ using relayup::detail::select_relaunch_api;
 #ifdef _WIN32
 // 令牌默认 DACL 的字节快照：TokenDefaultDacl 返回的结构体里是 PACL 指针，
 // 只能比较指针指向的 ACL 内容，逐字节比较结构体必然不等。
+// 含指针的信息类别不能用"先传 0 取长度"两步法——首次返回长度可能只覆盖结构体本身，
+// 第二次调用即失败，快照退化成空。这里按容量起步并凭错误码扩容，且校验 ACL 整体落在缓冲区内。
 std::vector<BYTE> copy_token_dacl(HANDLE token)
 {
-    DWORD needed = 0;
-    if (!GetTokenInformation(token, TokenDefaultDacl, nullptr, 0, &needed) || needed == 0)
-        return {};
-    std::vector<BYTE> blob(needed);
-    if (!GetTokenInformation(token, TokenDefaultDacl, blob.data(), needed, &needed))
-        return {};
-    const PACL dacl = reinterpret_cast<PTOKEN_DEFAULT_DACL>(blob.data())->DefaultDacl;
-    if (dacl == nullptr || dacl->AclSize == 0)
-        return {};
-    std::vector<BYTE> acl(static_cast<std::size_t>(dacl->AclSize));
-    std::memcpy(acl.data(), dacl, acl.size());
-    return acl;
+    for (DWORD capacity = 1024; capacity <= 65536; capacity *= 2) {
+        std::vector<BYTE> blob(capacity);
+        DWORD needed = 0;
+        if (!GetTokenInformation(token, TokenDefaultDacl, blob.data(), capacity, &needed)) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_BAD_LENGTH || error == ERROR_INSUFFICIENT_BUFFER)
+                continue;
+            return {};
+        }
+        const PACL dacl = reinterpret_cast<PTOKEN_DEFAULT_DACL>(blob.data())->DefaultDacl;
+        if (dacl == nullptr || dacl->AclSize == 0)
+            return {};
+        const BYTE *begin = reinterpret_cast<const BYTE *>(dacl);
+        if (begin < blob.data())
+            return {};
+        const auto offset = static_cast<std::size_t>(begin - blob.data());
+        // 越界判据针对实际缓冲（capacity），不用 Windows 回报的 needed：该值在此信息类别上
+        // 可能只覆盖结构体长度，用它会把可用快照误判成空。
+        if (offset + dacl->AclSize > blob.size())
+            return {};
+        std::vector<BYTE> acl(static_cast<std::size_t>(dacl->AclSize));
+        std::memcpy(acl.data(), dacl, acl.size());
+        return acl;
+    }
+    return {};
+}
+
+DWORD acl_ace_count(const std::vector<BYTE> &acl)
+{
+    if (acl.empty())
+        return 0;
+    return reinterpret_cast<PACL>(const_cast<BYTE *>(acl.data()))->AceCount;
 }
 
 bool dacl_has_grant(const std::vector<BYTE> &acl, DWORD access_mask, PSID sid)
@@ -191,10 +213,17 @@ void check_token_duplicate_dacl()
     }
 
     const std::vector<BYTE> original = copy_token_dacl(token);
+    // 快照为空时后续断言会退化成"空==空"，先固定证明取值本身有效。
+    CHECK(!original.empty());
+    std::cerr << "原令牌默认 DACL：" << original.size() << " 字节 / ACE "
+              << acl_ace_count(original) << "\n";
     auto prepared = relayup::detail::duplicate_token_with_default_dacl(token, child_sd);
     CHECK(prepared.ok());
     if (prepared.ok()) {
         const std::vector<BYTE> copied = copy_token_dacl(prepared.value());
+        CHECK(!copied.empty());
+        std::cerr << "副本默认 DACL：" << copied.size() << " 字节 / ACE "
+                  << acl_ace_count(copied) << "\n";
         // 子进程对象必须授予 helper 自身 终止|同步|受限查询，否则健康侧
         // process_start_id()/transaction_child_alive 在跨用户重启后被拒。
         CHECK(dacl_has_grant(copied, 0x101001, self_sid));
