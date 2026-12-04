@@ -710,6 +710,31 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 >   （1314 成因已由 §3.6 acquisition 结清，残项归 #6）」，并追加一条 dated 评论（指针式，取证真源仍是
 >   本文件 §5.2 与 §7，不在 issue 里复制正文）；#2 保持 open，其验收判据 1/2 随 #6 关闭。
 >   #3 / #4 / #5 归入该里程碑属本轮台账裁决，交付边界仍以各条正文与后续裁决为准。
+> - **dated 复核（2026-12-04 21:55，两端资产齐平与哈希核平）**：发布链收口。
+>   - **齐平判据达成**：GitHub 15 件，Gitee `attach_files` 15 件，两端名字集合完全相同（无重名、
+>     无单侧多缺件），逐件字节数相同。第二轮镜像 run `47346832611` completed success；两轮之间
+>     没有任何本机手工上传，全部由工作流按同名同大小跳过后续传缺失件。
+>   - **件数只能取 `attach_files`，读 `release.assets` 会假绿**：Gitee 的 `releases/tags/<tag>` 里
+>     `assets` 混入平台自动生成的 `v<tag>.tar.gz` / `v<tag>.zip`（`browser_download_url` 指向
+>     `/archive/refs/tags/`），且该端点的 `size` 为 `null`。实测对照：v0.4.0 齐平时 `assets=17` /
+>     `attach_files=15`；v0.4.1 在只传完 13 件时 `assets` 就读到 15，看着像齐平。齐平终态是
+>     `attach_files=15` 且 `assets=17`。
+>   - **哈希三点闭合，且不必回拉 GitHub**：GitHub 资产 API 带服务端 `digest` 字段，15 件都有取值。
+>     其中 8 件二进制的 digest 与各自 `SHA256SUMS-*.txt` 的内文声明逐件相等；两个 SDK 在「平台 SUMS」
+>     与「SDK SUMS」里的声明也互相一致（`4f4c953f…` / `6a748149…`）。Gitee 侧则逐件下载实算 SHA-256，
+>     15 件（含 7 份 SUMS 本体）全部与 GitHub digest 相同、字节数与 API `size` 相同，无失败件。
+>     macOS 三件因此是本机产物 → GitHub → Gitee 三点同值：`relayup-v0.4.1-macos-arm64.tar.gz`
+>     `c3d6a0fba35f9d34…`、`relayup-v0.4.1-macos-arm64.dmg` `1eff9dc5601739c6…`、
+>     `relayup-v0.4.1-sdk-macos-arm64.tar.gz` `9c2cff3c79ec0312…`。**本条把上文「macOS 5 件尺寸与本机
+>     产物逐件相符」升级为哈希级结论**，原句保留作为当时的取证强度记录。
+>   - **Release 与 tag 的口径**：GitHub Release 的 `target_commitish` 记的是创建时所用分支（`main`），
+>     不随 tag 收紧；权威 linkage 是 annotated tag 对象 `dc8cf6f65a8980a7b876cfd82e0be47b3ae71f66`
+>     （`git cat-file -t` = `tag`）→ 提交 `753d713669eb6db881a7e4eb39aed1d852e3919b`，两端一致。
+>     `v0.4.1` 之后 main 上的四笔文档提交（`6eb9254` / `2825244` / `0767363` / `1a8986f`）不入本发布物。
+>   - 取证口径附记：首轮用 `curl -sSL -o` 批量取 7 份 SUMS，其中 2 份**静默没落盘而整条命令退出 0**，
+>     一度被误读成「linux/windows 产物没有校验和声明」；按产物存在性与件数判绿才发现。校验脚本自身
+>     也要按产物判，不能按退出码判。
+>   - 发布链至此全部结清。**仍开**：判据 1/2 与 #6 修复（已挂里程碑 v0.4.2 `#1`）、§9 关账清理。
 
 ## 8. 风险与未决
 
