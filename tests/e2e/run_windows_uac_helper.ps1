@@ -1,4 +1,4 @@
-# Windows UAC 提权安装器端到端验证（需要管理员权限）。
+﻿# Windows UAC 提权安装器端到端验证（需要管理员权限）。
 #
 # 验证内容：
 #   1. install-helper.ps1 以 -AllowUnsigned 安装（复制、配置、ACL、SYSTEM 恢复任务）

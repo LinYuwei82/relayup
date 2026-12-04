@@ -98,7 +98,7 @@ if ($RemoveAccount) {
           -Message "removed helper profile root: $helperProfileRoot"
       } catch {
         Write-RelayupHelperProfileLog -LogPath $installLog `
-          -Message "could not remove helper profile root $helperProfileRoot: $($_.Exception.Message)"
+          -Message "could not remove helper profile root ${helperProfileRoot}: $($_.Exception.Message)"
       }
     }
   }

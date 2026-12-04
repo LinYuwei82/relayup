@@ -1,4 +1,4 @@
-# Windows service named-pipe E2E for the privileged helper.
+﻿# Windows service named-pipe E2E for the privileged helper.
 #
 # Cases:
 #   success   install-helper.ps1 installs the SCM service; a non-elevated client
@@ -83,6 +83,13 @@ function Write-Log([string]$Message) {
       Add-Content -LiteralPath (Join-Path $dir 'run.log') -Value $line -Encoding UTF8
     }
   }
+}
+
+# PS5.1 ConvertTo-Json expands certain strings (backslashes + curly quotes) exponentially
+# and stalls the run; normalize external free text before it enters any evidence JSON.
+function Convert-SafeText([string]$Text) {
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  return ($Text -replace '[^\x20-\x7E\r\n]', '?')
 }
 
 function Get-Sha256([string]$Path) {
@@ -174,7 +181,8 @@ function New-Journal([string]$CaseRoot, [string]$KeySpec) {
 }
 
 function Find-TransactionJournal([string]$CaseRoot, [string]$UpdateId) {
-  $dirs = @(Get-ChildItem -LiteralPath $CaseRoot -Directory -Force -Filter '.relayup-*' `
+  # 事务目录可能在安装根旁（回退放置）或同卷 work_root（helper-work）下，递归查找两种布局。
+  $dirs = @(Get-ChildItem -LiteralPath $CaseRoot -Directory -Force -Recurse -Filter '.relayup-*' `
       -ErrorAction SilentlyContinue)
   foreach ($dir in $dirs) {
     $candidate = Join-Path $dir.FullName 'journal\journal.json'
@@ -252,9 +260,9 @@ function Invoke-LimitedClient([string]$Wrapper, [string]$Label, [string]$ClientE
 }
 
 function New-ClientWrapper([string]$Label, [string]$Journal, [string]$PayloadPath,
-                           [string]$Work, [bool]$Probe) {
-  $evidence = Join-Path $success 'evidence'
-  $wrapper = Join-Path $success "run-client-$Label.ps1"
+                           [string]$Work, [bool]$Probe, [string]$EvidenceDir) {
+  $evidence = $EvidenceDir
+  $wrapper = Join-Path $EvidenceDir "run-client-$Label.ps1"
   $text = @'
 $ErrorActionPreference = 'Continue'
 $evidence = '__EVIDENCE__'
@@ -462,7 +470,8 @@ try {
   Write-Log "success before: install MyApp.exe sha256=$($oldApp.Sha256) length=$($oldApp.Length) mtime=$($oldApp.LastWriteUtc)"
   Write-Log "success payload: MyApp.exe sha256=$($newApp.Sha256) length=$($newApp.Length) mtime=$($newApp.LastWriteUtc)"
 
-  $successWrapper = New-ClientWrapper 'success' $successJournal $payload $clientWork $true
+  $successWrapper = New-ClientWrapper 'success' $successJournal $payload $clientWork $true `
+    $successEvidence
   $successRun = Invoke-LimitedClient $successWrapper 'success' `
     (Join-Path $successEvidence 'success-client-exit.txt') $TimeoutSeconds
   Write-Log "success client exit=$($successRun.Exit) consent=$($successRun.ConsentDetected)"
@@ -524,10 +533,10 @@ try {
     Case = 'success'
     ClientExit = $successRun.Exit
     ConsentDetected = $successRun.ConsentDetected
-    ClientIdentity = $whoami
-    ClientWriteProbe = $writeProbe
+    ClientIdentity = Convert-SafeText $whoami
+    ClientWriteProbe = Convert-SafeText $writeProbe
     PipeFraming = if (Test-Path -LiteralPath (Join-Path $successEvidence 'success-pipe-framing.txt')) {
-      [IO.File]::ReadAllText((Join-Path $successEvidence 'success-pipe-framing.txt'), [Text.Encoding]::UTF8)
+      Convert-SafeText ([IO.File]::ReadAllText((Join-Path $successEvidence 'success-pipe-framing.txt'), [Text.Encoding]::UTF8))
     } else { '' }
     Journal = $successJournalPath
     JournalStates = @($successWait.States)
@@ -538,11 +547,11 @@ try {
     Backup = $successBackup
     BackupOldTxt = $successOldTxtBackup
     InstallRecords = Get-TreeRecords $install
-    HelperLog = $helperLog
-    ClientLog = $successClientText
-    Problems = @($successProblems)
+    HelperLog = Convert-SafeText $helperLog
+    ClientLog = Convert-SafeText $successClientText
+    Problems = @($successProblems | ForEach-Object { Convert-SafeText $_ })
   }
-  $successResult | ConvertTo-Json -Depth 8 |
+  $successResult | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $successEvidence 'success-result.json') -Encoding UTF8
   foreach ($source in @($helperLogPath, $successJournalPath)) {
     if ($source -and (Test-Path -LiteralPath $source)) {
@@ -565,11 +574,13 @@ try {
   try {
     Write-Log 'target locked: install\MyApp.exe opened read-only with FileShare.ReadWrite (no delete sharing)'
     $failureWrapper = New-ClientWrapper 'failure' $failureJournal $failurePayload `
-      $clientWorkFailure $false
+      $clientWorkFailure $false $failureEvidence
     $failureRun = Invoke-LimitedClient $failureWrapper 'failure' `
       (Join-Path $failureEvidence 'failure-client-exit.txt') $TimeoutSeconds
     Write-Log "failure client exit=$($failureRun.Exit) consent=$($failureRun.ConsentDetected)"
-    $failureWait = Wait-Journal $failure $failureUpdateId $JournalTimeoutSeconds
+    # 服务模式事务目录统一落在服务 work_root（success\helper-work）下，失败用例也一样，
+    # 所以 journal 要扫 helper-work 而不是 failure 根。
+    $failureWait = Wait-Journal $helperWork $failureUpdateId $JournalTimeoutSeconds
     Write-Log "failure journal states=$($failureWait.States -join '>')"
   }
   finally {
@@ -587,10 +598,16 @@ try {
   $helperLogFailure = if (Test-Path -LiteralPath $helperLogPath) {
     [IO.File]::ReadAllText($helperLogPath, [Text.Encoding]::UTF8)
   } else { '' }
+  # relayup_main 的 "helper rejected:" 走 append_log 写到 --work 目录的 relayup.log，
+  # stdout 重定向的 failure-client.log 是空的，检查必须读应用自己的日志。
+  $failureAppLogPath = Join-Path $clientWorkFailure 'relayup.log'
   $failureClientLog = Join-Path $failureEvidence 'failure-client.log'
-  $failureClientText = if (Test-Path -LiteralPath $failureClientLog) {
-    [IO.File]::ReadAllText($failureClientLog, [Text.Encoding]::UTF8)
+  $failureClientText = if (Test-Path -LiteralPath $failureAppLogPath) {
+    [IO.File]::ReadAllText($failureAppLogPath, [Text.Encoding]::UTF8)
   } else { '' }
+  if (Test-Path -LiteralPath $failureAppLogPath) {
+    Copy-Item -LiteralPath $failureAppLogPath -Destination (Join-Path $failureEvidence 'failure-relayup.log') -Force
+  }
 
   $failureProblems = @()
   if ($failureRun.Exit -ne 8) { $failureProblems += "client exit $($failureRun.Exit) != 8" }
@@ -640,11 +657,11 @@ try {
     TransactionRoot = $failureTransaction
     TransactionNewExists = if ($failureTransaction) { Test-Path -LiteralPath (Join-Path $failureTransaction 'new') } else { $false }
     TransactionOldExists = if ($failureTransaction) { Test-Path -LiteralPath (Join-Path $failureTransaction 'old') } else { $false }
-    HelperLogTail = $helperLogFailure
-    ClientLog = $failureClientText
-    Problems = @($failureProblems)
+    HelperLogTail = Convert-SafeText $helperLogFailure
+    ClientLog = Convert-SafeText $failureClientText
+    Problems = @($failureProblems | ForEach-Object { Convert-SafeText $_ })
   }
-  $failureResult | ConvertTo-Json -Depth 8 |
+  $failureResult | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $failureEvidence 'failure-result.json') -Encoding UTF8
   foreach ($source in @($helperLogPath, $failureJournalPath)) {
     if ($source -and (Test-Path -LiteralPath $source)) {
@@ -660,8 +677,8 @@ try {
   $summary = [ordered]@{
     Success = ($successProblems.Count -eq 0)
     Failure = ($failureProblems.Count -eq 0)
-    SuccessProblems = @($successProblems)
-    FailureProblems = @($failureProblems)
+    SuccessProblems = @($successProblems | ForEach-Object { Convert-SafeText $_ })
+    FailureProblems = @($failureProblems | ForEach-Object { Convert-SafeText $_ })
     Evidence = @($successEvidence, $failureEvidence)
   }
   $summary | ConvertTo-Json -Depth 4 |

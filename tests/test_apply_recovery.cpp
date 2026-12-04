@@ -791,6 +791,37 @@ void test_apply_downgrade_rejected()
     remove_tree(fixture.root);
 }
 
+void test_transaction_root_placement()
+{
+    auto fixture = make_apply_fixture("txn-placement");
+    const auto &id = fixture.binding.journal.update_id;
+    // work_root 与安装根同卷：事务目录放 work_root 下，而不是安装根旁。
+    const auto under_work = relayup::transaction_root_for(fixture.policy, id);
+    CHECK(under_work.parent_path() == fixture.work);
+    CHECK(under_work.filename().string().starts_with(".relayup-"));
+    // 无 work_root：回退到安装根旁。
+    auto no_work = fixture.policy;
+    no_work.work_root.clear();
+    CHECK(relayup::transaction_root_for(no_work, id).parent_path() ==
+          fixture.install.parent_path());
+    // 显式 transaction_root 放宽为同卷即可（不再要求紧邻安装根）。
+    auto override_policy = fixture.policy;
+    override_policy.transaction_root = fixture.root / "deep" / "transactions";
+    CHECK(relayup::validate_apply_policy(override_policy).ok());
+    // 相对路径仍被拒绝。
+    auto bad = override_policy;
+    bad.transaction_root = std::filesystem::path("relative") / "txn";
+    CHECK(!relayup::validate_apply_policy(bad).ok());
+    // 事务目录实际创建位置与 placement 一致（apply 全链路在新位置可恢复）。
+    CHECK(under_work != relayup::transaction_root_for(no_work, id));
+    set_test_env("RELAYUP_FAKE_MODE", "ready");
+    CHECK(relayup::apply_journal(fixture.binding.journal, fixture.journal_path, fixture.policy)
+              .ok());
+    clear_test_env("RELAYUP_FAKE_MODE");
+    CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+    remove_tree(fixture.root);
+}
+
 void test_recover_continues_after_corrupt_transaction()
 {
     auto fixture = make_apply_fixture("recover-corrupt");

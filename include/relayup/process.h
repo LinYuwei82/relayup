@@ -19,7 +19,9 @@ std::uint64_t current_pid();
 struct SpawnCredentials {
     std::optional<std::uint32_t> uid;
     std::optional<std::uint32_t> gid;
-    // 仅 Windows：借用主令牌句柄，用 CreateProcessWithTokenW 以桌面用户身份启动。
+    // 仅 Windows：客户端主令牌句柄，用 CreateProcessAsUserW 跨会话以桌面用户身份重启
+    // （要求服务账户持 SeAssignPrimaryToken/SeImpersonate/SeIncreaseQuota；
+    // CreateProcessWithTokenW 只会把子进程放进服务自己的会话 0，不可用）。
     void *windows_token = nullptr;
 };
 

@@ -1,4 +1,4 @@
-# Windows file-lock E2E for the install transaction.
+﻿# Windows file-lock E2E for the install transaction.
 #
 # Cases:
 #   locked           a PowerShell process holds install\MyApp.exe open with
@@ -47,6 +47,13 @@ function Write-Log([string]$Message) {
   $line = '{0} {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff'), $Message
   Write-Host $line
   Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8
+}
+
+# PS5.1 ConvertTo-Json expands certain strings (backslashes + curly quotes) exponentially
+# and stalls the run; normalize external free text before it enters any evidence JSON.
+function Convert-SafeText([string]$Text) {
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  return ($Text -replace '[^\x20-\x7E\r\n]', '?')
 }
 
 function Get-Sha256([string]$Path) {
@@ -160,9 +167,9 @@ function New-SignedFeed([string]$CaseDir, [string]$Mode) {
 }
 
 function Find-Journal([string]$CaseDir) {
-  $appRoot = Join-Path $CaseDir 'app'
-  if (-not (Test-Path -LiteralPath $appRoot)) { return $null }
-  $journals = @(Get-ChildItem -LiteralPath $appRoot -Directory -Filter '.relayup-demo-*' -Force `
+  if (-not (Test-Path -LiteralPath $CaseDir)) { return $null }
+  # 事务目录可能在安装根旁（回退）或同卷 work 下，递归查找两种布局。
+  $journals = @(Get-ChildItem -LiteralPath $CaseDir -Directory -Recurse -Filter '.relayup-demo-*' -Force `
       -ErrorAction SilentlyContinue |
     ForEach-Object { Join-Path $_.FullName 'journal\journal.json' } |
     Where-Object { Test-Path -LiteralPath $_ })
@@ -355,7 +362,7 @@ try {
     TransactionRoot = $transactionRoot
     TransactionNewExists = if ($transactionNew) { Test-Path -LiteralPath $transactionNew } else { $false }
     TransactionOldExists = if ($transactionOld) { Test-Path -LiteralPath $transactionOld } else { $false }
-    RelayupLog = $logText
+    RelayupLog = Convert-SafeText $logText
   }
   $lockedResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $evidence 'locked-result.json') -Encoding UTF8
   if ($journal) { Copy-Item -LiteralPath $journal -Destination (Join-Path $evidence 'locked-journal.json') -Force -ErrorAction SilentlyContinue }

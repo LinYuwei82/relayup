@@ -80,9 +80,11 @@ void test_json()
         const std::string expected_cjk = "\xF0\xA0\x80\x80";
         CHECK(cjk_ext_b.value().as_string() == expected_cjk);
     }
-    CHECK(!relayup::json::parse(R"("\uD800")").ok());
-    CHECK(!relayup::json::parse(R"("\uDE00")").ok());
-    CHECK(!relayup::json::parse(R"("\uD800\uD800")").ok());
+    // MSVC 经典预处理器在 CHECK 宏实参里解析不好 R"(...)"，把 \uD800 当真实 UCN 报 C3850；
+    // 改用转义普通字符串表达同样的 JSON 输入。
+    CHECK(!relayup::json::parse("\"\\uD800\"").ok());
+    CHECK(!relayup::json::parse("\"\\uDE00\"").ok());
+    CHECK(!relayup::json::parse("\"\\uD800\\uD800\"").ok());
 
     // 数字解析不得依赖进程全局 locale：宿主 GUI 常执行 setlocale(LC_ALL, "")，
     // 逗号小数 locale 下旧实现（strtod）会拒绝所有小数。环境缺目标 locale

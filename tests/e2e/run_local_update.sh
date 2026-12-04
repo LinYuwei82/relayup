@@ -112,18 +112,18 @@ tree_sha256() {
 
 journal_state_is() {
   local case_dir="$1" state="$2" journal
-  for journal in "$case_dir"/.relayup-demo-*/journal/journal.json; do
+  # 事务目录可能在安装根旁（回退）或同卷 work 下，递归查找两种布局。
+  while IFS= read -r journal; do
     [ -f "$journal" ] || continue
     grep -q "\"state\": \"$state\"" "$journal" && return 0
-  done
+  done < <(find "$case_dir" -path '*/.relayup-demo-*/journal/journal.json' 2>/dev/null)
   return 1
 }
 
 latest_journal() {
   local case_dir="$1" journal
-  for journal in "$case_dir"/.relayup-demo-*/journal/journal.json; do
-    [ -f "$journal" ] && { printf '%s\n' "$journal"; return 0; }
-  done
+  journal="$(find "$case_dir" -path '*/.relayup-demo-*/journal/journal.json' 2>/dev/null | head -1 || true)"
+  [ -n "$journal" ] && { printf '%s\n' "$journal"; return 0; }
   return 1
 }
 
@@ -346,7 +346,11 @@ fi
 if run_demo "$TAMPER_DIR" > "$ROOT/logs/tamper.log" 2>&1; then
   fail "篡改后的清单未被拒绝"
 fi
-if grep -q '"committed"' "$TAMPER_DIR"/.relayup-demo-*/journal/journal.json 2>/dev/null; then
+tamper_committed=0
+while IFS= read -r journal; do
+  grep -q '"committed"' "$journal" && tamper_committed=1
+done < <(find "$TAMPER_DIR" -path '*/.relayup-demo-*/journal/journal.json' 2>/dev/null)
+if [ "$tamper_committed" -eq 1 ]; then
   fail "篡改清单产生了事务提交"
 fi
 printf 'E2E tamper: rejected\n'

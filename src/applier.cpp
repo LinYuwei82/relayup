@@ -95,11 +95,19 @@ Result<void> rollback_with_error(detail::InstallTransaction &transaction, Error 
     if (detail::transaction_child_alive(transaction))
         (void)wait_for_exit(transaction.journal.child_pid, std::chrono::milliseconds(500));
     auto rolled = detail::rollback_transaction(transaction);
-    if (!rolled)
-        return rolled.error();
+    if (!rolled) {
+        // 回滚自身失败时保留触发回滚的原始错误，否则调用方只能看到回滚的
+        // 次生错误（如 "同卷 rename 失败"），真实原因（健康检查失败等）被吞掉。
+        auto error = rolled.error();
+        error.message += "；回滚前原因：" + cause.stage + ": " + cause.message;
+        return error;
+    }
     auto restarted = relaunch_old(transaction);
-    if (!restarted)
-        return restarted.error();
+    if (!restarted) {
+        auto error = restarted.error();
+        error.message += "；回滚前原因：" + cause.stage + ": " + cause.message;
+        return error;
+    }
     return cause;
 }
 

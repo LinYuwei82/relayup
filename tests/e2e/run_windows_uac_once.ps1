@@ -1,4 +1,4 @@
-# Windows one-shot UAC helper E2E (interactive session required).
+﻿# Windows one-shot UAC helper E2E (interactive session required).
 #
 # The client (relayup_app.exe) is started by a scheduled task in the logged-on
 # interactive session with RunLevel Limited, so ShellExecuteEx("runas") raises a
@@ -111,9 +111,9 @@ function Get-TreeRecords([string]$Path) {
 }
 
 function Find-Journal {
-  $appRoot = Join-Path $Root 'app'
-  if (-not (Test-Path -LiteralPath $appRoot)) { return $null }
-  $journals = @(Get-ChildItem -LiteralPath $appRoot -Directory -Filter ".relayup-$product-*" -Force `
+  if (-not (Test-Path -LiteralPath $Root)) { return $null }
+  # 事务目录可能在安装根旁（回退）或同卷 work/helper-work 下，递归查找两种布局。
+  $journals = @(Get-ChildItem -LiteralPath $Root -Directory -Recurse -Filter ".relayup-$product-*" -Force `
       -ErrorAction SilentlyContinue |
     ForEach-Object { Join-Path $_.FullName 'journal\journal.json' } |
     Where-Object { Test-Path -LiteralPath $_ })

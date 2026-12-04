@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #ifdef _WIN32
@@ -42,6 +44,41 @@ std::string safe_product(std::string_view product)
 std::string transaction_prefix(std::string_view product)
 {
     return ".relayup-" + safe_product(product) + "-";
+}
+
+// 取路径所在卷的标识：沿最近存在的祖先打开句柄比较卷号。无法确定时返回
+// nullopt，调用方按「不同卷」fail closed（同卷 rename 是事务交换的前提）。
+std::optional<std::uint64_t> volume_id(const std::filesystem::path &path)
+{
+    std::error_code ec;
+    auto current = path;
+    while (!std::filesystem::exists(current, ec) && current != current.root_path())
+        current = current.parent_path();
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(current.wstring().c_str(), FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool queried = GetFileInformationByHandle(handle, &info) != FALSE;
+    CloseHandle(handle);
+    if (!queried || info.dwVolumeSerialNumber == 0)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
+#else
+    struct stat st{};
+    if (::stat(current.c_str(), &st) != 0)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(st.st_dev);
+#endif
+}
+
+bool same_volume(const std::filesystem::path &a, const std::filesystem::path &b)
+{
+    const auto left = volume_id(a);
+    const auto right = volume_id(b);
+    return left && right && *left == *right;
 }
 
 Result<void> check_safe_relative(const std::filesystem::path &relative)
@@ -106,8 +143,12 @@ std::filesystem::path transaction_root_for(const ApplyPolicy &policy, std::strin
 {
     if (policy.transaction_root)
         return *policy.transaction_root;
-    return policy.install_root.parent_path() /
-           (transaction_prefix(policy.product) + std::string(update_id));
+    const std::filesystem::path name = transaction_prefix(policy.product) + std::string(update_id);
+    // work_root 与安装根同卷时优先放 work_root：那里是更新器/helper 已可写的工作区，
+    // 避免在只读的父目录里建事务目录。rename 必须同卷，跨卷时回退到安装根旁。
+    if (!policy.work_root.empty() && same_volume(policy.work_root, policy.install_root))
+        return policy.work_root / name;
+    return policy.install_root.parent_path() / name;
 }
 
 Result<void> validate_apply_policy(const ApplyPolicy &policy)
@@ -149,10 +190,9 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
                 return trusted_work.error();
         }
     }
-    if (policy.transaction_root &&
-        (!policy.transaction_root->is_absolute() ||
-         policy.transaction_root->parent_path().lexically_normal() != parent.lexically_normal()))
-        return make_error(ErrorCode::InvalidState, "事务目录必须位于安装根旁", "apply");
+    if (policy.transaction_root && (!policy.transaction_root->is_absolute() ||
+                                    !same_volume(*policy.transaction_root, policy.install_root)))
+        return make_error(ErrorCode::InvalidState, "事务目录必须与安装根同卷", "apply");
     if (policy.max_payload_bytes == 0 || policy.max_payload_files == 0)
         return make_error(ErrorCode::InvalidState, "payload 资源上限必须大于零", "apply");
     return {};
@@ -232,15 +272,31 @@ Result<void> recover_pending_transactions(const ApplyPolicy &policy)
         return valid.error();
     const std::string prefix = transaction_prefix(policy.product);
     std::error_code ec;
+    // 与 transaction_root_for 的放置规则保持一致：同卷 work_root 优先，父目录兜底。
+    std::vector<std::filesystem::path> scan_roots{policy.install_root.parent_path()};
+    if (!policy.work_root.empty() &&
+        policy.work_root.lexically_normal() != scan_roots.front().lexically_normal() &&
+        same_volume(policy.work_root, policy.install_root))
+        scan_roots.push_back(policy.work_root);
     std::vector<std::filesystem::path> pending;
-    for (std::filesystem::directory_iterator it(policy.install_root.parent_path(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (name.starts_with(prefix) && std::filesystem::is_directory(it->path(), ec))
-            pending.push_back(it->path());
+    for (const auto &scan_root : scan_roots) {
+        std::filesystem::directory_iterator it(scan_root, ec);
+        const std::filesystem::directory_iterator end;
+        for (; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (name.starts_with(prefix) && std::filesystem::is_directory(it->path(), ec))
+                pending.push_back(it->path());
+        }
+        // work_root 可能尚未创建：不存在视作无 pending，扫描出错才失败。
+        std::error_code probe;
+        if (ec && scan_root != scan_roots.front() && !std::filesystem::exists(scan_root, probe)) {
+            ec.clear();
+            continue;
+        }
+        if (ec)
+            return make_error(ErrorCode::Internal,
+                              "扫描 pending 事务失败：" + ec.message(), "recover");
     }
-    if (ec)
-        return make_error(ErrorCode::Internal, "扫描 pending 事务失败：" + ec.message(), "recover");
     std::sort(pending.begin(), pending.end());
     bool failed = false;
     std::size_t failed_count = 0;
