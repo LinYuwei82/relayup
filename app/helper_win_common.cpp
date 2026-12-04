@@ -105,6 +105,24 @@ std::string read_text(const std::filesystem::path &path)
                        std::istreambuf_iterator<char>());
 }
 
+// 宽字符转 UTF-8：逐字符窄化（std::string(wide.begin(), wide.end())）丢的不只是高位字节，
+// 非 ASCII 的管道名/SID 会被静默打碎成不可复原的字节串，日志里也就再也对不上真实对象。
+std::string narrow_utf8(const std::wstring &text)
+{
+    if (text.empty())
+        return {};
+    const int length = static_cast<int>(text.size());
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), length, nullptr, 0, nullptr,
+                                         nullptr);
+    if (size <= 0)
+        return {};
+    std::string output(static_cast<std::size_t>(size), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, text.data(), length, output.data(), size, nullptr,
+                            nullptr) <= 0)
+        return {};
+    return output;
+}
+
 bool verify_client(const HelperConfig &config, std::optional<std::uint64_t> client_pid)
 {
     // 受信任更新器必须显式配置镜像路径；缺配置时无法完成任何身份校验。

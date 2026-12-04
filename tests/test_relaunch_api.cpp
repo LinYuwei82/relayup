@@ -4,6 +4,7 @@
 
 #include "spawn_token_internal.h"
 
+#include <array>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -87,6 +88,39 @@ std::wstring sid_text(PSID sid)
     LocalFree(text);
     return result;
 }
+
+// 令牌特权条数：acquire/restore 全程不得新增或摘除权（§5.1"不新增能力"）。
+DWORD privilege_count(HANDLE token)
+{
+    std::vector<BYTE> buffer(sizeof(TOKEN_PRIVILEGES) + 64 * sizeof(LUID_AND_ATTRIBUTES));
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        DWORD needed = 0;
+        if (GetTokenInformation(token, TokenPrivileges, buffer.data(),
+                                static_cast<DWORD>(buffer.size()), &needed))
+            return reinterpret_cast<const TOKEN_PRIVILEGES *>(buffer.data())->PrivilegeCount;
+        const DWORD error = GetLastError();
+        if ((error == ERROR_INSUFFICIENT_BUFFER || error == ERROR_BAD_LENGTH) &&
+            needed > static_cast<DWORD>(buffer.size())) {
+            buffer.resize(static_cast<std::size_t>(needed));
+            continue;
+        }
+        return 0;
+    }
+    return 0;
+}
+// 把令牌副本上的一条权压回"存在但未启用"：§3.6 的启用/还原分支要有载体才算真跑过。
+bool disable_privilege(HANDLE token, LPCWSTR name)
+{
+    LUID luid{};
+    if (!LookupPrivilegeValueW(nullptr, name, &luid))
+        return false;
+    TOKEN_PRIVILEGES desired{};
+    desired.PrivilegeCount = 1;
+    desired.Privileges[0].Luid = luid;
+    desired.Privileges[0].Attributes = 0;
+    return AdjustTokenPrivileges(token, FALSE, &desired, static_cast<DWORD>(sizeof(desired)),
+                                 nullptr, nullptr) != FALSE;
+}
 #endif
 
 void check_selection_matrix()
@@ -125,6 +159,104 @@ void check_unavailable_message()
     CHECK(std::string(relayup::detail::relaunch_api_name(RelaunchApi::kWithToken)) ==
           "create-process-with-token");
     CHECK(std::string(relayup::detail::relaunch_api_name(RelaunchApi::kUnsupported)).empty());
+}
+
+// §3.6 三态文案与审计串：判据 3 靠这几句定位，退化回布尔等于把取证难度还回去。
+void check_acquisition_labels()
+{
+    using relayup::detail::PrivilegeAcquisition;
+    using relayup::detail::PrivilegeAcquisitionEntry;
+    using relayup::detail::privilege_acquire_audit;
+    using relayup::detail::privilege_state_label;
+
+    PrivilegeAcquisitionEntry granted{};
+    granted.requested = true;
+    granted.enabled_by_us = true;
+    granted.before = PrivilegeState::kDisabled;
+    granted.after = PrivilegeState::kEnabled;
+    CHECK(privilege_state_label(granted) == "已授予→已启用");
+
+    PrivilegeAcquisitionEntry refused{};
+    refused.requested = true;
+    refused.before = PrivilegeState::kDisabled;
+    refused.after = PrivilegeState::kDisabled;
+    refused.last_error = 1300;
+    CHECK(privilege_state_label(refused) == "已授予但启用失败（GetLastError=1300）");
+
+    PrivilegeAcquisitionEntry absent{};
+    absent.requested = true;
+    CHECK(privilege_state_label(absent) == "未授予");
+
+    // 已启用（无需改动）与未请求的权走 §2 的两态措辞。
+    PrivilegeAcquisitionEntry already{};
+    already.requested = true;
+    already.before = PrivilegeState::kEnabled;
+    already.after = PrivilegeState::kEnabled;
+    CHECK(privilege_state_label(already) == "已启用");
+    PrivilegeAcquisitionEntry observed_only{};
+    observed_only.after = PrivilegeState::kDisabled;
+    CHECK(privilege_state_label(observed_only) == "存在但未启用");
+
+    PrivilegeAcquisition acquisition;
+    acquisition.assign_primary = granted;
+    acquisition.increase_quota = already;
+    acquisition.impersonate = absent;
+    CHECK(acquisition.adjusted());
+    const std::string audit = privilege_acquire_audit(acquisition);
+    CHECK(audit == "assign_primary=已授予→已启用 increase_quota=已启用 impersonate=未授予 "
+                   "adjusted=1");
+
+    PrivilegeAcquisition untouched;
+    untouched.assign_primary = already;
+    CHECK(!untouched.adjusted());
+    CHECK(privilege_acquire_audit(untouched).find("adjusted=0") != std::string::npos);
+
+    // 拒绝文案同样三态化：启用被拒要带错误码，真人才能区分"没授权"和"授权了启不起来"。
+    const std::string rejected = relayup::detail::relaunch_api_unavailable_message(
+        acquisition, "0");
+    CHECK(rejected.find("SeAssignPrimaryToken 已授予→已启用") != std::string::npos);
+    CHECK(rejected.find("SeImpersonate 未授予") != std::string::npos);
+    const std::string rejected_refused = [&] {
+        PrivilegeAcquisition refused_acquisition;
+        refused_acquisition.assign_primary = refused;
+        refused_acquisition.impersonate = absent;
+        return relayup::detail::relaunch_api_unavailable_message(refused_acquisition, "未知");
+    }();
+    CHECK(rejected_refused.find("SeAssignPrimaryToken 已授予但启用失败（GetLastError=1300）") !=
+          std::string::npos);
+    CHECK(rejected_refused.find("SeImpersonate 未授予") != std::string::npos);
+}
+
+// WithToken 行在真机默认路径上已不再自然出现（§3.6 启用后，一次性 UAC 改走 AsUser），
+// 所以把"只有 SeImpersonate 由本次启用"的语义钉在单测里：还原责任、审计串、
+// 交互会话选 WithToken、会话 0 仍然 fail closed，四件事都要留证据。
+void check_with_token_selection()
+{
+    using relayup::detail::privilege_acquire_audit;
+    using relayup::detail::privilege_is_enabled;
+    using relayup::detail::PrivilegeAcquisition;
+
+    PrivilegeAcquisition acquisition;
+    acquisition.assign_primary.requested = true;
+    acquisition.assign_primary.before = PrivilegeState::kDisabled;
+    acquisition.assign_primary.after = PrivilegeState::kDisabled;
+    acquisition.assign_primary.last_error = 1300;
+    acquisition.impersonate.requested = true;
+    acquisition.impersonate.enabled_by_us = true;
+    acquisition.impersonate.before = PrivilegeState::kDisabled;
+    acquisition.impersonate.after = PrivilegeState::kEnabled;
+
+    // 只动过 SeImpersonate 也算"本次改过令牌"：还原责任不能只挂在 AsUser 那两条权上。
+    CHECK(acquisition.adjusted());
+    CHECK(privilege_acquire_audit(acquisition) ==
+          "assign_primary=已授予但启用失败（GetLastError=1300） increase_quota=不在令牌 "
+          "impersonate=已授予→已启用 adjusted=1");
+
+    const bool assign = privilege_is_enabled(acquisition.assign_primary.after);
+    const bool impersonate = privilege_is_enabled(acquisition.impersonate.after);
+    CHECK(select_relaunch_api(assign, impersonate, true) == RelaunchApi::kWithToken);
+    // §3.6 裁定 1 的动机：会话 0 即使把 SeImpersonate 启起来也照样拒绝。
+    CHECK(select_relaunch_api(assign, impersonate, false) == RelaunchApi::kUnsupported);
 }
 
 #ifdef _WIN32
@@ -246,6 +378,204 @@ void check_token_duplicate_dacl()
     LocalFree(child_sd);
     CloseHandle(token);
 }
+
+// §3.6 acquisition 断言（§5.1）：三态可判、还原不变量、不新增能力、观测集合封闭。
+// 断言一律重读令牌属性位，不信 AdjustTokenPrivileges 的返回值。
+void check_privilege_acquisition()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &token)) {
+        // 拿不到 TOKEN_ADJUST_PRIVILEGES 的进程无法验证本分支：显式记 skipped，不计入绿。
+        std::cerr << "privilege acquisition: skipped (open-token)\n";
+        return;
+    }
+
+    constexpr std::array<LPCWSTR, 3> names = {relayup::detail::kAssignPrimaryTokenPrivilege,
+                                              relayup::detail::kIncreaseQuotaPrivilege,
+                                              relayup::detail::kImpersonatePrivilege};
+    std::array<PrivilegeState, 3> baseline{};
+    bool readable = true;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        auto state = relayup::detail::token_privilege_state(token, names[i]);
+        if (!state) {
+            readable = false;
+            break;
+        }
+        baseline[i] = state.value();
+    }
+    CHECK(readable);
+    const DWORD count_before = privilege_count(token);
+    CHECK(count_before > 0);
+    if (!readable || count_before == 0) {
+        CloseHandle(token);
+        return;
+    }
+
+    // 观测集合之外的特权名必须报错：静默忽略等于把"启用集合写错"伪装成"权限不足"。
+    constexpr std::array<LPCWSTR, 1> outside = {L"SeChangeNotifyPrivilege"};
+    CHECK(!relayup::detail::EnabledPrivileges::acquire(token, outside, false).ok());
+    CHECK(privilege_count(token) == count_before);
+
+    constexpr std::array<LPCWSTR, 2> requested = {names[0], names[1]};
+    auto guard = relayup::detail::EnabledPrivileges::acquire(token, requested, false);
+    CHECK(guard.ok());
+    if (!guard) {
+        CloseHandle(token);
+        return;
+    }
+
+    const auto &acquisition = guard.value().acquisition();
+    CHECK(acquisition.assign_primary.before == baseline[0]);
+    CHECK(acquisition.increase_quota.before == baseline[1]);
+    // 未请求的权只观测、不改写，且仍进审计串，真人才能分辨"没试"与"试了没成"。
+    CHECK(!acquisition.impersonate.requested);
+    CHECK(!acquisition.impersonate.enabled_by_us);
+    CHECK(acquisition.impersonate.after == baseline[2]);
+    CHECK(acquisition.assign_primary.after != PrivilegeState::kMissing ||
+          acquisition.assign_primary.before == PrivilegeState::kMissing);
+
+    const bool has_carrier = acquisition.assign_primary.before == PrivilegeState::kDisabled ||
+                             acquisition.increase_quota.before == PrivilegeState::kDisabled;
+    CHECK(acquisition.adjusted() ==
+          (acquisition.assign_primary.enabled_by_us || acquisition.increase_quota.enabled_by_us));
+    if (!has_carrier) {
+        // 非提升令牌的载体可能根本不存在（§5.1），此时启用/还原只能由真机判据覆盖。
+        std::cerr << "privilege acquisition: skipped carrier (assign="
+                  << relayup::detail::privilege_state_name(baseline[0])
+                  << " quota=" << relayup::detail::privilege_state_name(baseline[1]) << ")\n";
+    } else {
+        CHECK(guard.value().audit_text().find("adjusted=1") != std::string::npos);
+        // 判定必须建立在 acquisition 后状态上，否则真机分支与 §5.1 矩阵会漂移。
+        CHECK(guard.value().capability().api ==
+              select_relaunch_api(relayup::detail::privilege_is_enabled(acquisition.assign_primary.after),
+                                  relayup::detail::privilege_is_enabled(acquisition.impersonate.after),
+                                  guard.value().capability().caller_interactive));
+        if (acquisition.assign_primary.enabled_by_us)
+            CHECK(guard.value().capability().api == RelaunchApi::kAsUser);
+    }
+
+    const auto restored = guard.value().restore();
+    CHECK(restored.ok());
+    bool back_to_baseline = true;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        auto state = relayup::detail::token_privilege_state(token, names[i]);
+        if (!state || state.value() != baseline[i])
+            back_to_baseline = false;
+    }
+    CHECK(back_to_baseline);
+    // 幂等：还原完成后再次调用不得报错或留下待还原项。
+    CHECK(guard.value().restore().ok());
+    CHECK(!guard.value().acquisition().adjusted());
+    CHECK(privilege_count(token) == count_before);
+
+    std::cerr << "privilege acquisition: carrier=" << (has_carrier ? "yes" : "skipped")
+              << " count=" << count_before << "/" << privilege_count(token) << "\n";
+    CloseHandle(token);
+}
+// WithToken 的真令牌覆盖：§3.6 之后一次性 UAC 改走 AsUser，WithToken 不再自然出现，
+// 只能在进程令牌的副本上把 SeImpersonate 压回未启用（人为造出载体），让
+// "启用 → acquisition 后判定 → 还原" 三步在非交互会话下也被实际执行，而不是 skipped carrier。
+void check_with_token_carrier()
+{
+    constexpr LPCWSTR impersonate_name = relayup::detail::kImpersonatePrivilege;
+
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
+        std::cerr << "with-token carrier: skipped (open-token)\n";
+        return;
+    }
+    auto primary_before = relayup::detail::token_privilege_state(token, impersonate_name);
+    HANDLE copy = nullptr;
+    // TokenPrimary 副本：AdjustTokenPrivileges 的行为与生产路径（进程主令牌）一致；
+    // 句柄只活在本用例内，真实令牌不受改写。
+    const BOOL duplicated = DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, nullptr,
+                                             SecurityImpersonation, TokenPrimary, &copy);
+    CloseHandle(token);
+    if (!duplicated || copy == nullptr) {
+        std::cerr << "with-token carrier: skipped (duplicate, error " << GetLastError() << ")\n";
+        return;
+    }
+
+    const DWORD count_before = privilege_count(copy);
+    CHECK(count_before > 0);
+    if (count_before == 0) {
+        CloseHandle(copy);
+        return;
+    }
+
+    auto pressed = relayup::detail::token_privilege_state(copy, impersonate_name);
+    if (pressed.ok() && pressed.value() == PrivilegeState::kEnabled) {
+        CHECK(disable_privilege(copy, impersonate_name));
+        pressed = relayup::detail::token_privilege_state(copy, impersonate_name);
+    }
+    CHECK(pressed.ok());
+    if (!pressed) {
+        CloseHandle(copy);
+        return;
+    }
+
+    constexpr std::array<LPCWSTR, 1> names = {impersonate_name};
+    auto guard = relayup::detail::EnabledPrivileges::acquire(copy, names, false);
+    CHECK(guard.ok());
+    if (!guard) {
+        CloseHandle(copy);
+        return;
+    }
+    const auto &acquisition = guard.value().acquisition();
+    const auto &capability = guard.value().capability();
+    // 请求集合只含 SeImpersonate：另两条权必须仍是"只观测、未改写"。
+    CHECK(acquisition.impersonate.requested);
+    CHECK(!acquisition.assign_primary.requested);
+    CHECK(!acquisition.increase_quota.requested);
+    CHECK(acquisition.impersonate.before == pressed.value());
+    CHECK(acquisition.adjusted() == acquisition.impersonate.enabled_by_us);
+
+    const bool carrier = acquisition.impersonate.enabled_by_us;
+    if (carrier) {
+        CHECK(acquisition.impersonate.after == PrivilegeState::kEnabled);
+        // 判定必须消费 acquisition 之后的位，否则 WithToken 分支与 §5.1 矩阵会脱钩。
+        CHECK(capability.impersonate == acquisition.impersonate.after);
+        CHECK(capability.assign_primary == acquisition.assign_primary.after);
+        CHECK(guard.value().audit_text().find("impersonate=已授予→已启用") != std::string::npos);
+        const bool assign = relayup::detail::privilege_is_enabled(capability.assign_primary);
+        CHECK(select_relaunch_api(assign, true, true) ==
+              (assign ? RelaunchApi::kAsUser : RelaunchApi::kWithToken));
+        if (!assign)
+            CHECK(capability.api == (capability.caller_interactive ? RelaunchApi::kWithToken
+                                                                  : RelaunchApi::kUnsupported));
+    } else {
+        // 令牌里没有 SeImpersonate：acquisition 不得报错，也只可能没动过任何权。
+        CHECK(acquisition.impersonate.after == PrivilegeState::kMissing ||
+              acquisition.impersonate.before == PrivilegeState::kEnabled);
+        CHECK(!acquisition.adjusted());
+    }
+
+    const auto restored = guard.value().restore();
+    CHECK(restored.ok());
+    auto after_restore = relayup::detail::token_privilege_state(copy, impersonate_name);
+    CHECK(after_restore.ok());
+    // 还原终点是启用前那次观测：载体用例里那就是"存在但未启用"。
+    if (after_restore && carrier)
+        CHECK(after_restore.value() == PrivilegeState::kDisabled);
+    CHECK(guard.value().restore().ok());
+    CHECK(!guard.value().acquisition().adjusted());
+    const DWORD count_after = privilege_count(copy);
+    CHECK(count_after == count_before);
+
+    std::cerr << "with-token carrier: " << (carrier ? "exercised" : "none (no carrier)")
+              << " session=" << (capability.caller_interactive ? "interactive" : "non-interactive")
+              << " count=" << count_before << "/" << count_after << "\n";
+    CloseHandle(copy);
+
+    // 副本动作不外溢：真实进程令牌的 SeImpersonate 仍是用例开始前的样子。
+    HANDLE recheck = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &recheck)) {
+        auto primary_after = relayup::detail::token_privilege_state(recheck, impersonate_name);
+        if (primary_before && primary_after)
+            CHECK(primary_before.value() == primary_after.value());
+        CloseHandle(recheck);
+    }
+}
 #endif
 
 } // namespace
@@ -254,9 +584,13 @@ void test_relaunch_api_selection()
 {
     check_selection_matrix();
     check_unavailable_message();
+    check_acquisition_labels();
+    check_with_token_selection();
 #ifdef _WIN32
     check_token_privilege_probe();
     check_token_duplicate_dacl();
+    check_privilege_acquisition();
+    check_with_token_carrier();
 #endif
 }
 

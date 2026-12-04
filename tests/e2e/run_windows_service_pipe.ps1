@@ -499,6 +499,15 @@ try {
   $successClientText = if (Test-Path -LiteralPath $successClientLog) {
     [IO.File]::ReadAllText($successClientLog, [Text.Encoding]::UTF8)
   } else { '' }
+  # 重启审计走 append_platform_log：既进 helper stderr（relayup-helper.log），也落事务
+  # work 目录的 relayup.log。两处都收，判据只认本 run 的日志集合；work 目录按同卷放置
+  # 可能多深一层，故递归找，不硬编码路径。
+  $workRelaunchLogs = @(Get-ChildItem -LiteralPath $helperWork -Recurse -Filter relayup.log
+    -ErrorAction SilentlyContinue)
+  $relaunchAuditText = "$helperLog`n"
+  foreach ($workLog in $workRelaunchLogs) {
+    $relaunchAuditText += [IO.File]::ReadAllText($workLog.FullName, [Text.Encoding]::UTF8) + "`n"
+  }
 
   $successProblems = @()
   if ($successRun.Exit -ne 0) { $successProblems += "client exit $($successRun.Exit)" }
@@ -522,6 +531,14 @@ try {
   if ($successAfter.Sha256 -ne $newApp.Sha256) { $successProblems += 'installed MyApp.exe hash != payload hash' }
   if ($helperLog -notmatch 'apply committed via pipe') {
     $successProblems += 'helper log does not contain "apply committed via pipe"'
+  }
+  # §5.2 判据 3 取证扩展：acquisition 行与 api 行必须同现于同一次 run。
+  # 只有 api 行说明重启走的是令牌原状态，§3.6 的特权启用分支未被验证。
+  if ($relaunchAuditText -notmatch 'relaunch privilege acquire:') {
+    $successProblems += 'relaunch logs do not contain "relaunch privilege acquire:"'
+  }
+  if ($relaunchAuditText -notmatch 'relaunch api=create-process-as-user') {
+    $successProblems += 'relaunch logs do not contain "relaunch api=create-process-as-user"'
   }
   if (-not $successBackup.Exists) { $successProblems += 'transaction old/MyApp.exe backup missing' }
   elseif ($successBackup.Sha256 -ne $oldApp.Sha256) {
@@ -548,11 +565,17 @@ try {
     BackupOldTxt = $successOldTxtBackup
     InstallRecords = Get-TreeRecords $install
     HelperLog = Convert-SafeText $helperLog
+    RelaunchAudit = Convert-SafeText $relaunchAuditText
+    RelaunchAuditLogs = @($workRelaunchLogs | ForEach-Object { Convert-SafeText $_.FullName })
     ClientLog = Convert-SafeText $successClientText
     Problems = @($successProblems | ForEach-Object { Convert-SafeText $_ })
   }
   $successResult | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $successEvidence 'success-result.json') -Encoding UTF8
+  foreach ($workLog in $workRelaunchLogs) {
+    Copy-Item -LiteralPath $workLog.FullName -Destination (
+      Join-Path $successEvidence ("success-" + $workLog.Directory.Name + "-relayup.log")) -Force
+  }
   foreach ($source in @($helperLogPath, $successJournalPath)) {
     if ($source -and (Test-Path -LiteralPath $source)) {
       Copy-Item -LiteralPath $source -Destination $successEvidence -Force

@@ -47,7 +47,7 @@ std::string sid_of_token(HANDLE token)
         return {};
     const std::wstring wide(text);
     LocalFree(text);
-    return std::string(wide.begin(), wide.end());
+    return narrow_utf8(wide);
 }
 
 // 从命名管道连接方获取主令牌：服务因此能以客户端桌面用户身份重启新版本。
@@ -256,7 +256,7 @@ int run_pipe_server(const HelperConfig &config, HANDLE stop_event)
         log_line(config.work_root, "pending recovery: " + recovered.error().message);
 
     const std::wstring path = pipe_path(config);
-    log_line(config.work_root, "listening on " + std::string(path.begin(), path.end()) +
+    log_line(config.work_root, "listening on " + narrow_utf8(path) +
                                    " for " + config.install_root.string());
     for (;;) {
         if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0)

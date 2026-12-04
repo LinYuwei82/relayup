@@ -29,6 +29,9 @@ void log_line(const std::filesystem::path &work_root, const std::string &message
 
 std::string read_text(const std::filesystem::path &path);
 
+// 宽字符 -> UTF-8（日志与控制台输出用），替代逐字符窄化。
+std::string narrow_utf8(const std::wstring &text);
+
 // 受信任更新器校验：镜像路径比对 + 平台签名 + 可选证书指纹。一次性 UAC 模式使用。
 bool verify_client(const relayup::HelperConfig &config, std::optional<std::uint64_t> client_pid);
 

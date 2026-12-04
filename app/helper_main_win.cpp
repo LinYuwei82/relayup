@@ -163,7 +163,7 @@ int main(int argc, char **argv)
                 return 1;
             }
             CloseHandle(pipe);
-            std::cout << "pipe ok: " << std::string(path.begin(), path.end()) << '\n';
+            std::cout << "pipe ok: " << narrow_utf8(path) << '\n';
             return 0;
         }
         if (args.service)

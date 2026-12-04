@@ -25,6 +25,9 @@ struct SpawnCredentials {
     //   持 SeAssignPrimaryToken → CreateProcessAsUserW（跨会话，服务模式走这条）；
     //   否则在交互会话用 CreateProcessWithTokenW（一次性 UAC 路径；子进程留在调用方会话，
     //   故服务/会话 0 不可用）；两者皆不成立则拒绝并回滚，不做静默降级。
+    // 判定读的是"启用之后"的属性位：Windows 不把 SeAssignPrimaryToken/SeIncreaseQuota 作为
+    // 登录默认启用的权下发，部署期授权只让权"存在于令牌"，启用由本函数在重启前后临时完成并还原
+    // （§3.6）；还原失败按 fail closed 处理，本次重启判失败。
     void *windows_token = nullptr;
 };
 
@@ -36,6 +39,9 @@ struct SpawnedProcess {
     // 仅 Windows 的令牌重启分支填充实际使用的 API 名（create-process-as-user /
     // create-process-with-token），供调用方写入工作目录日志作验收证据；其余路径为空。
     std::string relaunch_api;
+    // 仅 Windows 的令牌重启分支填充：§3.6 特权启用（acquisition）后的审计串尾段，
+    // 由调用方在 relaunch api= 之前落同一份日志。缺这行等于 acquisition 分支未被验证。
+    std::string relaunch_privilege_audit;
 };
 
 // 启动一个脱离父进程的进程，并返回 PID + 启动标识，避免恢复时误认复用 PID。

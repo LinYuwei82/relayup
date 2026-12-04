@@ -81,6 +81,9 @@ void append_platform_log(const ApplyPolicy &policy, const std::string &line);
 void append_relaunch_audit(const detail::InstallTransaction &transaction,
                            const SpawnedProcess &spawned)
 {
+    // §3.6 的 acquisition 行在前：只有 api 行而无这行，等于特权启用分支未被验证。
+    if (!spawned.relaunch_privilege_audit.empty())
+        append_platform_log(transaction.policy, spawned.relaunch_privilege_audit);
     if (!spawned.relaunch_api.empty())
         append_platform_log(transaction.policy, "relaunch api=" + spawned.relaunch_api);
 }

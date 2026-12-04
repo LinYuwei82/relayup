@@ -191,13 +191,21 @@ Result<std::wstring> child_process_sddl(HANDLE user_token)
 }
 
 // 以桌面用户令牌重启应用。用哪条 API 由 helper 自身令牌的特权与所在会话决定
-// （docs/win-relaunch-token-privileges.md §2）：一次性 UAC 提升令牌不带
-// SeAssignPrimaryToken/SeTcb，CreateProcessAsUserW 必返 ERROR_PRIVILEGE_NOT_HELD(1314)，
-// 此时在交互会话改用 CreateProcessWithTokenW；两条都不成立即拒绝，事务照常回滚。
-Result<std::pair<PROCESS_INFORMATION, std::string>>
-start_with_user_token(HANDLE user_token, const std::wstring &absolute_exe,
-                      std::wstring &command_line, const std::wstring &cwd,
-                      std::vector<wchar_t> &environment, STARTUPINFOW &startup, DWORD flags)
+// （docs/win-relaunch-token-privileges.md §2）：两条权 Windows 都不按登录默认启用下发，
+// 故先按 §3.6 临时启用再判定——启用成功即可走真机闭环的 CreateProcessAsUserW；
+// 只持 SeImpersonate 且在交互会话时改用 CreateProcessWithTokenW；两条都不成立即拒绝，事务照常回滚。
+// guard 存活到 CreateProcess* 返回，还原失败按 fail closed 改判本次重启失败。
+struct TokenLaunch {
+    PROCESS_INFORMATION info{};
+    std::string relaunch_api;
+    // §3.6 的 acquisition 审计串，由调用方落 relayup.log 作验收证据。
+    std::string privilege_audit;
+};
+
+Result<TokenLaunch> start_with_user_token(HANDLE user_token, const std::wstring &absolute_exe,
+                                          std::wstring &command_line, const std::wstring &cwd,
+                                          std::vector<wchar_t> &environment, STARTUPINFOW &startup,
+                                          DWORD flags)
 {
     auto sddl = child_process_sddl(user_token);
     if (!sddl)
@@ -212,16 +220,20 @@ start_with_user_token(HANDLE user_token, const std::wstring &absolute_exe,
                           "spawn", false, static_cast<int>(error));
     }
 
-    auto capability = detail::probe_relaunch_capability();
-    if (!capability) {
+    // 部署期授权只让特权"存在于令牌"，启用要自己争取（§3.6）。guard 必须存活到
+    // CreateProcess* 返回，且还原结果参与判定。
+    auto access = detail::EnabledPrivileges::acquire_for_relaunch();
+    if (!access) {
         LocalFree(child_sd);
-        return capability.error();
+        return access.error();
     }
-    const detail::RelaunchApi api = capability.value().api;
+    const detail::RelaunchApi api = access.value().capability().api;
+    const std::string privilege_audit = "relaunch privilege acquire: " + access.value().audit_text();
+    std::cerr << "[relayup] " << privilege_audit << '\n';
     if (api == detail::RelaunchApi::kUnsupported) {
         // 服务上下文走 WithToken 实测返回 ERROR_ACCESS_DENIED(5)，且会话 0 的 GUI 子进程
         // 成为无桌面孤儿；宁可更新显式失败，也不产出"已提交但用户看不见"的状态。
-        const std::string reason = capability.value().unavailable_message();
+        const std::string reason = access.value().capability().unavailable_message();
         std::cerr << "[relayup] " << reason << '\n';
         LocalFree(child_sd);
         return make_error(ErrorCode::PermissionDenied, reason, "spawn", false,
@@ -268,13 +280,27 @@ start_with_user_token(HANDLE user_token, const std::wstring &absolute_exe,
         CloseHandle(duplicate);
     LocalFree(child_sd);
 
+    // 还原失败 fail closed（§3.6 裁定 2）：常驻服务令牌不残留跨会话启动能力。
+    // 已起来的子进程按"绝不强杀业务进程"不回收，故可能出现新旧并存，由事务回滚与真人处置。
+    const auto restored = access.value().restore();
+    if (created && !restored) {
+        std::cerr << "[relayup] relaunch privilege restore failed: " << restored.error().message
+                  << '\n';
+        // 子进程按"绝不强杀业务进程"保留，这里只收回本进程持有的句柄。
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        return make_error(ErrorCode::PermissionDenied,
+                          "重启已完成但提权令牌的特权未能还原（" + restored.error().message + "）",
+                          "spawn", false, restored.error().sys_error);
+    }
+
     if (!created)
         return make_error(ErrorCode::Internal,
                           std::string(api == detail::RelaunchApi::kAsUser ? "CreateProcessAsUserW"
                                                                           : "CreateProcessWithTokenW") +
                               " 失败（GetLastError=" + std::to_string(error) + "）",
                           "spawn", false, static_cast<int>(error));
-    return std::make_pair(info, std::string(detail::relaunch_api_name(api)));
+    return TokenLaunch{info, std::string(detail::relaunch_api_name(api)), privilege_audit};
 }
 
 } // namespace
@@ -349,6 +375,7 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     }
 
     BOOL created = FALSE;
+    std::string privilege_audit;
     if (credentials.windows_token != nullptr) {
         // 提权助手用桌面用户令牌重启应用，避免 GUI 继承高完整性级别。
         auto started = start_with_user_token(static_cast<HANDLE>(credentials.windows_token),
@@ -356,8 +383,9 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
                                             environment_block, startup, flags);
         if (!started)
             return started.error();
-        process = started.value().first;
-        relaunch_api = started.value().second;
+        process = started.value().info;
+        relaunch_api = started.value().relaunch_api;
+        privilege_audit = started.value().privilege_audit;
         created = TRUE;
     } else {
         created = CreateProcessW(absolute_exe.wstring().c_str(), command_line.data(), nullptr,
@@ -381,7 +409,7 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     }
     CloseHandle(process.hProcess);
     return SpawnedProcess{static_cast<std::uint64_t>(process.dwProcessId), started.take(),
-                          std::move(relaunch_api)};
+                          std::move(relaunch_api), std::move(privilege_audit)};
 }
 
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,
