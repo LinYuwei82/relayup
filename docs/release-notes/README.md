@@ -25,8 +25,16 @@ GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，
 macOS 包统一在本机构建、签名与公证，不使用 GitHub macOS runner（排队约 15 分钟即可能被
 cancelled）。流程是在 tag 提交上运行 `scripts/package-macos.sh --version <tag> --output dist/<tag>`，
 由脚本完成 Release 构建、`codesign`、tar.gz/dmg、`notarytool submit --wait`、`stapler staple` 与
-`SHA256SUMS-macos.txt`，再用 `gh release upload <tag> ...` 补传并同步到 Gitee；发布 job 缺失
-macOS 资产属预期。
+`SHA256SUMS-macos.txt`，再用 `gh release upload <tag> ...` 补传；macOS 侧补的是 **5 件**——`tar.gz`、
+`dmg`、macOS SDK 与 `SHA256SUMS-macos.txt`、`SHA256SUMS-sdk-macos.txt`（SDK 用
+`scripts/package-sdk.sh --no-build --platform macos` 复用同一次 Release 构建，须在 `package-macos.sh`
+之后跑）。发布 job 缺失 macOS 资产属预期。
+
+Gitee 侧不要本机另走一套上传：**按同一 tag 再 dispatch 一次 `gitee-mirror.yml` 即可**。原因是
+发布 job 在 GitHub Release 创建后十几秒就触发镜像，而镜像的附件清单在它自己执行
+`gh release download` 的那一刻定死——那时本机 macOS 资产还没上传，所以第一轮只同步 CI 那批。
+该工作流对同名且同大小的附件直接跳过（文件级续传、幂等），任一件上传失败则本 run 变红并重跑只补
+缺失件；Gitee 吞吐实测 10 MiB 约 17–38 KiB/s，件数递增需要时间，中途查询偏少不等于同步失败。
 
 并发组：`ci.yml` 按 `github.ref` 分组并 `cancel-in-progress: true`，同 ref 的新 run 取消旧 run；
 `release.yml` 按 tag 分组（dispatch 取 `inputs.tag`）且 `cancel-in-progress: false`，tag 构建与手动发布
