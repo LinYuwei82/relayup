@@ -184,9 +184,11 @@ if [[ $code -ne 0 ]]; then
 fi
 
 # 事务目录与 helper work 根由 root 创建（0700），非 root 运行脚本时
-# glob 无法展开，必须在 root 下检查。
+# glob 无法展开，必须在 root 下检查。事务按同卷 work_root 优先放置，
+# 回退才在安装根旁，所以递归查找两种布局（与 tests/e2e 保持一致）。
 journal_committed() {
-  sudo bash -c 'grep -qs "\"state\": \"committed\"" "$1"/.relayup-*/journal/journal.json' _ "$SUCCESS_ROOT"
+  sudo bash -c 'find "$1" -path "*/.relayup-*/journal/journal.json" -exec grep -qs "\"state\": \"committed\"" {} + >/dev/null' \
+    _ "$SUCCESS_ROOT"
 }
 
 for _ in $(seq 1 60); do
@@ -195,7 +197,8 @@ for _ in $(seq 1 60); do
 done
 if ! journal_committed; then
   sudo journalctl -u relayup-helper -n 80 --no-pager || true
-  sudo bash -c 'cat "$1"/.relayup-*/journal/journal.json' _ "$SUCCESS_ROOT" 2>/dev/null || true
+  sudo bash -c 'find "$1" -path "*/.relayup-*/journal/journal.json" -exec cat {} + 2>/dev/null' \
+    _ "$SUCCESS_ROOT" || true
   echo "helper 未提交事务" >&2
   exit 1
 fi
