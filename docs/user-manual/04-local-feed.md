@@ -79,7 +79,7 @@ relayup_sign seal --key release-key.secret \
 export RELAYUP_FEED=/tmp/relayup-manual-integration/feed
 export RELAYUP_INSTALL=/tmp/relayup-manual-integration/MyApp.app
 export RELAYUP_WORK=/tmp/relayup-manual-integration/work-shot
-export RELAYUP_UPDATER=/Users/lin/Projects/relayup/build/relayup_app
+export RELAYUP_UPDATER="$RELAYUP_REPO/build/relayup_app"
 export RELAYUP_PUBLIC_KEY=$(cat /tmp/relayup-manual-demo/release-key.public)
 export RELAYUP_APPLY=0
 

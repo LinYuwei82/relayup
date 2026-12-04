@@ -41,12 +41,14 @@ Linux 需要 `libcurl` 开发包；Ubuntu 22.04 的 GCC 11 不支持 `std::expec
 
 ## 1.2 建立临时工作区
 
-下面所有示例都在 `/tmp/relayup-manual-demo` 下完成，不会写系统目录：
+下面所有示例都在 `/tmp/relayup-manual-demo` 下完成，不会写系统目录。`$RELAYUP_REPO` 是你的
+仓库检出绝对路径，本手册后续示例沿用同一个变量：
 
 ```bash
 mkdir -p /tmp/relayup-manual-demo/{feed,install,work}
 cd /tmp/relayup-manual-demo
-export PATH=/Users/lin/Projects/relayup/build:$PATH
+RELAYUP_REPO="$HOME/src/relayup"
+export PATH="$RELAYUP_REPO/build:$PATH"
 ```
 
 目录含义：
