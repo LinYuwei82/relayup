@@ -186,15 +186,21 @@ recover_pending() {
   fi
   recovered=0
   for _ in $(seq 1 10); do
+    # --work 必传：事务目录在同卷 work_root 优先放置，省略时 boot 只扫安装根父目录，
+    # 会扫到 0 个 pending 并静默返回成功。
     if "$(bin relayup_boot)" --recover-pending \
-        --product demo --install-root "$case_dir/install" --relaunch-exe "MyApp$SUFFIX" \
-        --public-key "$PUBLIC_KEY" > "$ROOT/logs/$(basename "$case_dir")-recover.log" 2>&1; then
+        --product demo --install-root "$case_dir/install" --work "$case_dir/work" \
+        --relaunch-exe "MyApp$SUFFIX" --public-key "$PUBLIC_KEY" > "$ROOT/logs/$(basename "$case_dir")-recover.log" 2>&1; then
       recovered=1
       break
     fi
     sleep 0.5
   done
   [ "$recovered" = "1" ] || fail "$(basename "$case_dir") 用例 recover-pending 失败"
+  # 恢复必须给出"在扫描根发现事务"的小结：静默返回成功或只报"未发现事务"，
+  # 都是扫描根与事务放置不一致的表征（本用例曾因缺 --work 扫到 0 个而空转 40s）。
+  grep -q "recover: 扫描根" "$ROOT/logs/$(basename "$case_dir")-recover.log" ||
+    fail "$(basename "$case_dir") 用例 recover 未在扫描根发现事务（检查 --work 与事务放置是否一致）"
   wait_for_state "$case_dir" "rolled_back" || fail "$(basename "$case_dir") 用例恢复后未回滚"
 }
 

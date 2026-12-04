@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <fstream>
+#include <iostream>
 #include <optional>
+#include <string>
 #include <vector>
 
 #ifdef _WIN32
@@ -265,6 +268,34 @@ Result<void> save_transaction(InstallTransaction &transaction, std::string_view 
 
 } // namespace detail
 
+namespace {
+
+// 恢复扫描的可见性：扫描落空曾经表现为"恢复成功但状态没推进"，所以计数必须
+// 无条件成行。stderr 是保证通道，work_root 下的 relayup.log 尽力追加（父目录
+// 不存在时放弃，恢复扫描不该顺手创建目录）。
+void report_recover_scan(const ApplyPolicy &policy, const std::string &line)
+{
+    std::cerr << "[relayup] " << line << '\n';
+    if (policy.work_root.empty())
+        return;
+    std::ofstream output(policy.work_root / "relayup.log", std::ios::app);
+    if (output)
+        output << line << '\n';
+}
+
+std::string join_scan_roots(const std::vector<std::filesystem::path> &roots)
+{
+    std::string text;
+    for (const auto &root : roots) {
+        if (!text.empty())
+            text += ", ";
+        text += root.string();
+    }
+    return text;
+}
+
+} // namespace
+
 Result<void> recover_pending_transactions(const ApplyPolicy &policy)
 {
     auto valid = validate_apply_policy(policy);
@@ -298,8 +329,16 @@ Result<void> recover_pending_transactions(const ApplyPolicy &policy)
                               "扫描 pending 事务失败：" + ec.message(), "recover");
     }
     std::sort(pending.begin(), pending.end());
+    if (pending.empty()) {
+        report_recover_scan(policy, "recover: 前缀 " + prefix + " 在扫描根 [" +
+                                        join_scan_roots(scan_roots) +
+                                        "] 未发现事务，无需恢复；若事务位于其它目录，说明 work_root 与实际放置不一致");
+        return {};
+    }
     bool failed = false;
     std::size_t failed_count = 0;
+    std::size_t attempted_count = 0;
+    std::size_t terminal_count = 0;
     Error first_error;
     for (const auto &root : pending) {
         const auto path = root / "journal" / "journal.json";
@@ -311,8 +350,11 @@ Result<void> recover_pending_transactions(const ApplyPolicy &policy)
             ++failed_count;
             continue;
         }
-        if (terminal(journal.value().state))
+        if (terminal(journal.value().state)) {
+            ++terminal_count;
             continue;
+        }
+        ++attempted_count;
         auto applied = apply_journal(journal.take(), path, policy);
         if (!applied) {
             if (!failed)
@@ -321,6 +363,11 @@ Result<void> recover_pending_transactions(const ApplyPolicy &policy)
             ++failed_count;
         }
     }
+    report_recover_scan(policy, "recover: 扫描根 [" + join_scan_roots(scan_roots) + "] 发现 " +
+                                    std::to_string(pending.size()) + " 个事务，继续 " +
+                                    std::to_string(attempted_count) + "，已终态跳过 " +
+                                    std::to_string(terminal_count) + "，返回错误 " +
+                                    std::to_string(failed_count));
     if (failed) {
         first_error.message += "（共 " + std::to_string(failed_count) +
                                " 个 pending 事务恢复失败，已继续处理其余事务）";
