@@ -14,9 +14,10 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
   macOS arm64 工具
 - Windows/Linux 的运行时结论来自 `ci.yml` 的矩阵 E2E 与各自真机记录（Windows 11 / Ubuntu 22.04 /
   Debian 13），不代表逐条示例已在对应平台复跑
-- 0.4.0 发布包已上线（GitHub Release + Gitee 镜像）：macOS arm64（tar.gz 与 dmg，本机签名公证后补传）、
-  Windows x64、Linux x86_64、source、三平台 SDK（含 macOS SDK，本机按 tag `dcba505` 重建签名后补传）
-  及各自校验和。平台签名与 helper 的真机结论见第 6、9 章
+- 0.4.1 发布包已上线：GitHub Release 挂 15 件资产（source、Windows x64、Linux x86_64、三平台 SDK
+  与 7 份 `SHA256SUMS-*.txt`）；Gitee 镜像由 `gitee-mirror.yml` 异步同步同一批资产。macOS arm64 的
+  tar.gz 与 dmg、macOS SDK 为本机在 tag 提交 `753d713` 上签名、公证、装订后补传。v0.4.0 发布包
+  保留、不覆盖。平台签名与 helper 的真机结论见第 6、9 章
 - 仓库已配置 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，同仓 PR / push 会执行真实 HTTPS feed E2E；
   fork PR 拿不到 secrets，会跳过该作业
 
