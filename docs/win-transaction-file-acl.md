@@ -150,6 +150,13 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   `install-acl-after.txt` 与 `install-exe-acl-after.txt`，并断言落地 `MyApp.exe` 带 Users 允许项、
   日志含 `transaction acl staged:` 且无 `failed=1`/`users=absent`。
   本轮的教训正是：一个方便脚本的祖先 ACE 会让整条验收链对生产形状失真。
+  - **2026-12-05 复核补两处防空转**：读剧本时发现两条断言可以静默通过。① 跨卷剧本的
+    `Get-ReadExecuteSidSet` 在 `Get-Acl` 失败时返回空集，而"丢失 RX"是 before/after 集合差——
+    before 也为空时 `lost*` 与 Users 条款全部空转，故补 before 集非空即红（本 harness 的安装根
+    继承自临时祖先，天然至少含 SYSTEM/Administrators 的 RX，空只可能是探针失败）。② 服务剧本的
+    `users=absent` 判定写作 `if ($m.Success -and $m.Value -eq 'absent')`，正则漂移时 `$m.Success`
+    为假即静默放行，等价于"只要写了那行就算过"，故补 `users=` 取不出来即红。服务剧本原本就是
+    朝红形状（`$landedUsers.Count -eq 0` 即算问题），这两条把另两支对齐。
 - **CI 承接（本地用户模式，2026-12-05 落）**：`tests/e2e/run_local_update.sh` 在四个终态用例
   （commit、rollback、failure、timeout 走 recover 之后）各调一次 `assert_acl_audit`，审计行缺失或含
   `failed=1` 即整轮红；非 Windows 打 `acl-audit: skipped platform=…` 后跳过——跳过必须可见，否则该变量
