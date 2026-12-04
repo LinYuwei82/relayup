@@ -9,7 +9,7 @@
 | Windows | SCM 服务 + 命名管道（管理员组 + 客户端账户 ACL），专用低权账户 | `platform/windows/install-helper.ps1` |
 | Linux | systemd 服务 + Unix socket，`SO_PEERCRED` 校验 uid | `platform/linux/install-helper.sh` |
 
-> Windows 侧已在 12600K 上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
+> Windows 侧已在真机上验证服务安装、断 SSH 存活、重启自启、停起后管道可用、非管理员连接被拒、
 > helper 自更新停服替换、计划任务降级模式与 helper profile 稳定性（`test_windows_helper_profile.ps1`
 > 23 断言 0 失败），并已由 `run_windows_service_pipe.ps1` **经服务命名管道完成一次真实替换**：
 > 成功案 journal `committed` 且 `health_passed`、客户端 exit 0，失败案 `rolled_back`、客户端 exit 8，
@@ -205,7 +205,7 @@ helper 也就无法再信任一个会被应用更新改写的镜像。
 无服务权限时用 `-Mode Task` 注册启动计划任务作为降级方案。生产必须使用 Authenticode 签名；
 `-AllowUnsigned` 只用于开发。
 
-服务安装后的验证要点（12600K 实测）：
+服务安装后的验证要点（Windows 真机实测）：
 
 ```powershell
 Get-Service relayup-helper                      # Running / Automatic

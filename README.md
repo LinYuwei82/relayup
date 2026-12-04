@@ -8,7 +8,7 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
-> Windows 11（12600K）真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD），
+> Windows 11 真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD），
 > 以及服务模式重启前的令牌特权启用（acquisition，`relaunch api=create-process-as-user`）。
 > 未验证：真实桌面会话、Windows Authenticode 真实证书签名、杀毒软件锁文件、系统服务故障矩阵；
 > UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落 `CreateProcessWithTokenW` 报
@@ -1032,7 +1032,7 @@ feed/
 - 普通用户级安装把更新器放在 `%LOCALAPPDATA%\Vendor\Product\updater\<version>\`；系统级 helper 场景使用机器级路径（示例为 `C:\ProgramData\relayup\bin\`）。两种位置都不得放进安装根。
 
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
-12600K 真机已验证服务命名管道真实替换（成功提交与健康失败回滚两案，全程无 UAC 同意弹窗）、
+Windows 真机已验证服务命名管道真实替换（成功提交与健康失败回滚两案，全程无 UAC 同意弹窗）、
 重启前的令牌特权启用（事务日志 `relaunch privilege acquire: …` + `relaunch api=create-process-as-user`）、
 文件占用重试与恢复、真实跨卷（自建 VHD）和 helper profile 稳定性；服务侧缺权 fail-closed 已用临时账户
 撤销 `SeAssignPrimaryToken` 主动构造并配同配置反证结清（拒绝文案点名 `不在令牌`、`rolled_back`、exit 8）。
@@ -1212,7 +1212,7 @@ sudo platform/linux/install-helper.sh \
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
   三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、重启前特权启用与缺权 fail-closed、
-  文件占用与真实跨卷已在 12600K 真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、
+  文件占用与真实跨卷已在 Windows 真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、
   桌面会话和系统服务故障矩阵；UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（`WithToken` 副本
   掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6，修复后需重验）。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的

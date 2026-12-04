@@ -61,7 +61,7 @@ schema 3 journal 携带签名清单是为了让安装层复核同一更新身份
 3. Linux 没有统一平台签名校验，不能模拟 codesign/Authenticode 的策略结论。
 4. root/systemd/helper 重启 GUI 时不自动注入桌面会话环境；宿主需处理 `DISPLAY`、`WAYLAND_DISPLAY` 等。
 5. 业务进程不协作退出时，回滚会保持 pending 并等待后续恢复，不以强杀换取“成功”。
-6. Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`；Windows 服务命名管道真实替换、文件占用与跨卷（自建 VHD）已在 12600K 真机验证；杀毒软件占用、桌面会话和 UAC 一次性提权（v0.4.0 因提权令牌缺 `SeAssignPrimaryToken` 未通过）仍应在目标环境做发布前矩阵测试。
+6. Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`；Windows 服务命名管道真实替换、文件占用与跨卷（自建 VHD）已在 Windows 真机验证；杀毒软件占用、桌面会话和 UAC 一次性提权（v0.4.0 因提权令牌缺 `SeAssignPrimaryToken` 未通过）仍应在目标环境做发布前矩阵测试。
 7. macOS 公证评估和 Windows 真实证书签名依赖发布凭据，不能由无凭据的本地构建替代。
 
 ## 6. 结论

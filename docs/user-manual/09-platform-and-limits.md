@@ -61,7 +61,7 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
 - 真实 Authenticode 证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵仍需在目标环境验证；
   Windows 服务命名管道真实替换、重启前令牌特权启用与缺权 fail-closed、文件占用与真实跨卷已在
-  Windows 11（12600K）真机通过，UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落
+  Windows 11 真机通过，UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落
   `CreateProcessWithTokenW` 报 5，副本掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6，
   设计见 [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)）。
 - Rust 用户请使用独立维护的 relayup-rs（独立的 Rust 实现，不是本仓库 C ABI 的绑定）；本仓库不再内置 crate。

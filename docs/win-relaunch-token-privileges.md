@@ -397,7 +397,7 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 > 静默忽略，测试用 `SeChangeNotifyPrivilege` 钉住这一点。`PrivilegeCount` 前后相等 + 逐权属性位回到
 > 基线 + `restore()` 幂等，是"不新增能力、只还原自己动过的权"的可判定形式。
 >
-> 2026-12-04 真机补测（12600K，ssh 会话 0，二进制 `relayup_tests_apply.exe`）：
+> 2026-12-04 真机补测（Windows 真机，ssh 会话 0，二进制 `relayup_tests_apply.exe`）：
 > `with-token carrier: exercised session=non-interactive count=24/24`——启用/判定/还原三步首次在真实
 > 令牌对象上跑通（副本载体，`PrivilegeCount` 不变）；同轮的
 > `privilege acquisition: skipped carrier (assign=不在令牌 quota=已启用)` 仍说明**生产主令牌**没有可用
