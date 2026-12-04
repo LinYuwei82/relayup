@@ -2,15 +2,17 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 3 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.0。
+> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.1。
 > v1/v2 journal、helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v3 统一信封协议](docs/v3-protocol.md)。
 > 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
-> Windows 11（12600K）真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD）。
+> Windows 11（12600K）真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD），
+> 以及服务模式重启前的令牌特权启用（acquisition，`relaunch api=create-process-as-user`）。
 > 未验证：真实桌面会话、Windows Authenticode 真实证书签名、杀毒软件锁文件、系统服务故障矩阵；
-> UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（换入后重启应用报 1314，
+> UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落 `CreateProcessWithTokenW` 报
+> `ERROR_ACCESS_DENIED(5)`，副本掩码缺 `TOKEN_ADJUST_SESSIONID`，修复与验收随 v0.4.2 / issue #6，
 > 见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)）。
 > 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
@@ -230,7 +232,8 @@ if (checked && checked.value().available) {
   `files` 条目支持两种模式：完整文件替换，或带 `base_sha256`/`result_sha256` 的 RLDP2 二进制补丁。
   生成器通过 `memory_budget` 限定索引、窗口和 literal 缓冲（默认 16 MiB），应用固定使用 64 KiB I/O 缓冲。
 - `update_id` 由 product、签名清单原始字节和签名派生；交接文件为 `work_root/journal-<update_id>.json`，
-  事务根为安装根旁 `.relayup-<safe-product>-<update_id>`（`safe-product` 含规范化与 product 哈希后缀）。
+  事务根默认放在与安装根**同卷**的 `work_root` 下，名为 `.relayup-<safe-product>-<update_id>`
+  （`safe-product` 含规范化与 product 哈希后缀）；未设 `work_root` 或与之不同卷时回退到安装根旁。
   路径与启动参数只来自可信 `ApplyPolicy` / `HelperConfig`。
 - work 与 install 可以跨文件系统：payload 先物化到安装卷事务 `new` 并复核哈希，之后的换入和回滚均为同卷 rename。
 - 健康：新程序调用 `report_update_ready(build)` 并等待 ack，或调用 `report_update_failure(build, reason)`；
@@ -1030,10 +1033,13 @@ feed/
 
 已在 Windows 11 + VS 2022 BuildTools 上完成 Debug 构建、`ctest` 和 helper 安装脚本语法校验；
 12600K 真机已验证服务命名管道真实替换（成功提交与健康失败回滚两案，全程无 UAC 同意弹窗）、
-文件占用重试与恢复、真实跨卷（自建 VHD）和 helper profile 稳定性；真实 Authenticode 证书签名、
-杀毒软件锁文件和系统服务故障矩阵仍需在发布目标环境验证。UAC 一次性提权路径在 v0.4.0 二进制上
-**未通过**：换入成功后以桌面用户重启应用报 `ERROR_PRIVILEGE_NOT_HELD(1314)`（提权令牌缺
-`SeAssignPrimaryToken`），重启 API 选择规则见
+重启前的令牌特权启用（事务日志 `relaunch privilege acquire: …` + `relaunch api=create-process-as-user`）、
+文件占用重试与恢复、真实跨卷（自建 VHD）和 helper profile 稳定性；服务侧缺权 fail-closed 已用临时账户
+撤销 `SeAssignPrimaryToken` 主动构造并配同配置反证结清（拒绝文案点名 `不在令牌`、`rolled_back`、exit 8）。
+真实 Authenticode 证书签名、杀毒软件锁文件和系统服务故障矩阵仍需在发布目标环境验证。UAC 一次性提权路径
+在 v0.4.1 二进制上**仍未通过**：特权启用（acquisition）之后落 `CreateProcessWithTokenW` 报
+`ERROR_ACCESS_DENIED(5)`，根因是令牌副本的 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`；
+修复与真机验收随 v0.4.2（issue #6），重启 API 选择规则见
 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)。
 
 **Windows 特权助手（服务优先 + 命名管道）**
@@ -1085,7 +1091,7 @@ helper 也就无法再信任一个会被应用更新改写的镜像。
 
 **macOS**
 
-- 目录模式替换整个 `.app`：先物化到安装根旁事务目录，再通过同卷 rename 换入；失败按事务实体恢复。
+- 目录模式替换整个 `.app`：先物化到安装卷上的事务目录，再通过同卷 rename 换入；失败按事务实体恢复。
 - `.app`/framework 内的安全相对符号链接（如 `Versions/Current`）会被保留并计入目录树哈希，无需在打包时解引用；
   绝对路径、含反斜杠或逃逸安装根的目标仍会被拒绝。
 - 开启 `require_platform_signature` 后，更新器在替换后自动执行 `codesign --verify --deep --strict`；
@@ -1168,7 +1174,7 @@ sudo platform/linux/install-helper.sh \
 **所有平台**
 
 - libarchive/zlib 以固定源码静态构建；Linux HTTP 仍依赖系统 libcurl，Windows MSVC CRT 由构建环境决定。
-- work 与 install 可以位于不同文件系统。payload 先复制到安装根旁事务 `new` 并复核哈希，
+- work 与 install 可以位于不同文件系统。payload 先复制到安装卷事务 `new` 并复核哈希，
   `ready` 之后所有换入/回滚 rename 都发生在安装卷内。
 - `keep_backups=0` 在提交时清理 `old`，非零保留本次旧实体；它不实现按时间或容量的备份配额。
 - 系统级安装目录（macOS `/Applications`、Windows `Program Files`、Linux `/opt`）通常不可写：
@@ -1203,9 +1209,10 @@ sudo platform/linux/install-helper.sh \
 - **备份没有时间/容量配额**：`keep_backups=0` 提交时清理旧实体，非零保留本次旧实体；长期清理由宿主制定。
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
-  三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、文件占用与真实跨卷已在 12600K
-  真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵；
-  UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（重启令牌特权缺陷，修复后需重验）。
+  三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、重启前特权启用与缺权 fail-closed、
+  文件占用与真实跨卷已在 12600K 真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、
+  桌面会话和系统服务故障矩阵；UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（`WithToken` 副本
+  掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6，修复后需重验）。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的
   Rust 实现（不是本仓库 C ABI 的绑定），其 MSRV 与发布节奏由该仓库负责。
 - **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning

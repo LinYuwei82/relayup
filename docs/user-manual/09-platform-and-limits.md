@@ -8,7 +8,7 @@
 | 本机构建 + `ctest` | 已验证（macOS 15.8.3） | 已验证（Windows 11 / MSVC 2022） | 已验证（Ubuntu 22.04 / Debian 13） |
 | CI 构建 + `ctest` + 真实进程 E2E | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） |
 | 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；服务命名管道真机替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
-| 系统级安装 | XPC + LaunchDaemon（已验证） | SCM 服务 + 命名管道（真机替换已验证）；UAC 一次性提权未通过（重启令牌缺 `SeAssignPrimaryToken`，待 v0.4.1） | 不在承诺范围（唯一支持形态是用户级安装） |
+| 系统级安装 | XPC + LaunchDaemon（已验证） | SCM 服务 + 命名管道（真机替换与重启特权启用已验证）；UAC 一次性提权未通过（`WithToken` 副本掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6） | 不在承诺范围（唯一支持形态是用户级安装） |
 | 平台签名 | codesign / 公证 CDHash（已验证） | Authenticode / WinVerifyTrust（真实证书签名未验证） | 无统一系统签名 |
 
 平台签名行为：
@@ -60,9 +60,10 @@ privileged helper 或 polkit agent。系统级安装（`/opt` 等目录 + system
 - 备份没有时间/容量配额；`keep_backups=0` 只在提交时清理旧实体。
 - 特权服务不自动注入桌面会话的 `DISPLAY`/`WAYLAND_DISPLAY`。
 - 真实 Authenticode 证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵仍需在目标环境验证；
-  Windows 服务命名管道真实替换、文件占用与真实跨卷已在 Windows 11（12600K）真机通过，
-  UAC 一次性提权真实替换在 v0.4.0 二进制上未通过（换入后重启报 1314，修复设计见
-  [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)）。
+  Windows 服务命名管道真实替换、重启前令牌特权启用与缺权 fail-closed、文件占用与真实跨卷已在
+  Windows 11（12600K）真机通过，UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落
+  `CreateProcessWithTokenW` 报 5，副本掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6，
+  设计见 [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)）。
 - Rust 用户请使用独立维护的 relayup-rs（独立的 Rust 实现，不是本仓库 C ABI 的绑定）；本仓库不再内置 crate。
 - HTTP 代理与 SPKI pinning 已实现：C ABI 字段见 [abi-contract.md](../abi-contract.md) §2.2，
   语义与平台差异见 [http-provider.md](../http-provider.md) §5.2 / §5.3；HTTP/2 调优尚未实现。
