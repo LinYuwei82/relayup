@@ -479,6 +479,33 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 >   在失败态无法区分"未被选中"与"选中但起不来"；本轮只能靠手工重建 v3 请求重放才拿到 stderr，而阶段 3 自身的
 >   工作树又被剧本 `finally` 删除。改进方向：acquisition/api 审计在**选择之后、spawn 之前**先落一行。
 
+> **dated 复核（2026-12-04 20:06，机器全量 `ctest` 轮；未重编，`relayup_helper.exe` 仍是判据轮的 `4e4d4ce9…`）**
+>
+> - **结果：9/9 Passed，`Total Test time (real) = 62.77 sec`**，逐条为 `relayup_windows_helper_profile` 0.56s、
+>   `relayup_tests_core` 4.25s、`relayup_tests_http` 0.56s、`relayup_tests_archive` 2.25s、
+>   `relayup_tests_apply` 8.84s、`relayup_c_abi_smoke` 0.16s、`relayup_fuzz_smoke_manifest` 0.07s、
+>   `relayup_fuzz_smoke_archive` 22.12s、`relayup_fuzz_smoke_delta` 23.93s。**不引 run 级结论，只引逐条行。**
+> - **验证口径的三件前置（源码＝目标提交、跑的是新产物、测试确实被发现）逐项做齐**：① 源码版本＝目标提交——机上 `src` 的 165 个构建相关文件
+>   （`CMakeLists.txt`/`src`/`include`/`app`/`tests`/`platform`/`cmake`/`scripts`）sha256 与本地 `cd7d156`
+>   **逐字节 0 失配、0 缺失**，且 `83914f2..cd7d156` 只含本文档（`git diff --name-only` 实核），故该树代码即 v0.4.1 目标；
+>   ② 跑的是当时产物——本轮**没有重编**，`relayup_helper.exe=4e4d4ce9…`、`relayup_app.exe=54ec39b7…` 与判据 2 轮相同，
+>   18:31 之后树里唯一变化的文件是 `tests/e2e/run_windows_service_pipe.ps1`（18:46，运行期读取、非编译输入，哈希＝仓内版）；
+>   ③ 测试确实被发现——`cd build && ctest -N -C Release` 报 `Total Tests: 9`（不在源码根跑，VS 生成器下会假报 0）。
+> - **9 项就是 Windows 全集，不是被裁过的子集**：`relayup_sdk_c_consumer` 只在 `if(UNIX)` 注册
+>   （`CMakeLists.txt:313`），本机缓存 `RELAYUP_ENABLE_FUZZ=OFF` 只关掉 libFuzzer 目标，`CMakeLists.txt:340` 的
+>   三个 fuzz smoke 照常注册并实际执行（archive/delta 各 22–24s 即回放语料的耗时）。
+> - **覆盖边界（关键，别把 9/9 当 e2e）**：单独跑 `relayup_tests_apply.exe`（`rc=0`、尾行 `all apply tests passed`）
+>   的 stderr 标记为 `relaunch capability: session=0 interactive=false assign_primary=不在令牌 impersonate=已启用 api=`
+>   ＋ `privilege acquisition: skipped carrier (assign=不在令牌 …)` ＋ `carrier=skipped count=24/24`
+>   ＋ `with-token carrier: exercised session=non-interactive count=24/24`。即：会话 0 里 acquisition 的载体子检查
+>   **按设计 skipped**（与上面 19:25 块"提升令牌里 assign 不在令牌"同向），而 WithToken 载体那条虽然 executed，
+>   却如 §8 与 issue #6 所记**并不真的调用 `CreateProcessWithTokenW`**——副本掩码缺陷不可能被 ctest 捕获。
+>   所以本条只结 §7 的"机器全量 ctest"门，**判据 1 / 判据 2 的验收不因它转绿**。
+> - **取证已双处归档**（关账删树前先保住，路径按 §6 口径只留在验证目录与本机证据目录）：机上
+>   `C:\relayup-verify-2026-12-05\{ctest-full.log, ctest-N.txt, apply-stdout.txt, apply-stderr.txt, local-manifest.txt, remote-manifest.txt}`；
+>   本机 `~/relayup-evidence/win-ctest-cd7d156/`（`ctest-full.log` 1085 B、sha256 前缀 `73f6a869`，与机上大小一致）。
+>   PS5.1 的 `2>` 重定向写成 UTF-16，回读须双解码——老坑重现，不当新证据用。
+
 Windows 侧无法在 macOS 交叉编译验证（`ring`/MSVC 依赖同理），上述分支的首次真跑以真机与
 windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 
@@ -542,7 +569,8 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 > ② 把 v0.4.1 的交付范围收缩为"服务模式 acquisition（判据 3 已绿）＋ §2 选择规则"，判据 1/2 与该修复一并
 > 移入后续版本，同时改写第 3 条发布说明口径并显式声明**一次性 UAC 提权路径在 v0.4.1 仍未闭环**（否则发布
 > 说明会让人误以为 §1 根因在全路径已修）。
-> 裁定之前照旧：**不 bump、不 tag、不写发布说明**；第 6 条"真机验收先于 tag"不因收缩而豁免——收缩只是把
+> 裁定之前照旧：**不 bump、不 tag、不写发布说明**；第 6 条"真机验收先于 tag"不因收缩而豁免——收缩只改变**宣称范围**，不会把未验的分支记成已验。
+>
 > **dated 裁决（2026-12-04 19:40）**：上面两案选 **② 收缩**，WithToken 掩码修复落 **v0.4.2**（issue #6）。
 > 据此本节的门与范围改为：
 >
@@ -558,6 +586,13 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 >   分支从"门"改记为"已知问题"，不是把未验当已验。
 > - 本轮结清：判据 2 的 v0.4.0 正向 exit 8 归因（1314 同根因族，§5.2）。仍开：判据 4 主动构造（**仍属
 >   v0.4.1 门**，需单独放行改权限策略）、#6 修复与判据 1/2（v0.4.2）、§9 关账清理。
+
+> **dated 复核（2026-12-04 20:06，"机器全量 `ctest`"门结清）**：19:40 裁决块所列三门的现状＝判据 3 已绿（18:47 轮）、
+> **机器全量 `ctest` 已绿（Windows 真机 9/9，明细与覆盖边界见 §5.2 末块）**、判据 4 仍待放行。因此
+> **v0.4.1 的 bump/tag 前置只剩判据 4 一项**；`ctest` 绿只结这一道门，不给判据 1/2 背书（§5.2 末块已写明
+> WithToken 载体的单测并不实际调用 `CreateProcessWithTokenW`，掩码缺陷归 #6 与真机 e2e）。
+> 另记一处**勘误**：19:25 块的末句在 `cd7d156` 转写时被截断（停在"收缩只是把"），本轮补全为"收缩只改变宣称范围，
+> 不把未验记成已验"——语义与该块本意、19:40 块第 3 点一致，属断句修复，不改任何范围裁定。
 
 ## 8. 风险与未决
 
