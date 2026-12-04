@@ -70,7 +70,7 @@ void check_inherited_entries_replayed_as_explicit()
     const std::vector<AclEntry> source = install_root_shape();
     const auto replay = select_replay_entries(source, true);
     // 写入是整份 DACL 替换 + 同卷 rename 不重算继承，故未重放的项等于被删除：继承项必须一起抄，
-    // 只剥 SE_INHERITED_ACE（它们在新位置是显式项），OI/CI 保留。
+    // 只剥 INHERITED_ACE（它们在新位置是显式项），OI/CI 保留。
     CHECK(replay.size() == 4);
     CHECK(replay[0].type == kAceTypeDenied);
     CHECK(replay[1].sid == "S-1-5-18");

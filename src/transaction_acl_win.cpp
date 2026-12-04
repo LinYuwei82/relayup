@@ -84,7 +84,7 @@ Result<std::vector<AclEntry>> read_file_dacl(const std::filesystem::path &path, 
     PACL dacl = nullptr;
     const DWORD status = GetNamedSecurityInfoW(path.wstring().c_str(), SE_FILE_OBJECT,
                                               DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl,
-                                              &descriptor.value);
+                                              nullptr, &descriptor.value);
     if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
         absent = true;
         return std::vector<AclEntry>{};
@@ -97,7 +97,7 @@ Result<std::vector<AclEntry>> read_file_dacl(const std::filesystem::path &path, 
     if (dacl == nullptr || descriptor.value == nullptr)
         return dacl_error(static_cast<DWORD>(ERROR_INVALID_SECURITY_DESCR),
                           "访问权表不是可复制的形状（空 DACL）：", shown);
-    DWORD control = 0;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
     DWORD revision = 0;
     if (!GetSecurityDescriptorControl(descriptor.value, &control, &revision))
         return dacl_error(GetLastError(), "读取安全描述符控件失败：", shown);

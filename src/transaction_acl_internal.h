@@ -15,6 +15,18 @@
 #include <string_view>
 #include <vector>
 
+// windows.h 必须在命名空间之外包含（与 spawn_token_internal.h 同形）：放进来会让 SDK 类型
+// 全部落进 relayup::detail，包含方的全局 HANDLE / MoveFileExW 随即变成未声明。
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace relayup::detail {
 
 // 来源 DACL 里一条 ACE 的平台无关投影：只保留重放所需字段，不携带 owner/SACL/完整性标签。
@@ -42,14 +54,14 @@ inline constexpr std::size_t kMaxReplayEntries = 64;
 // 写入是整份 DACL 替换，而换入用同卷 rename 不重算继承，所以凡未重放的项都等于被删——
 // 若只抄显式项，纯继承形状的载体（真机实测 `C:\Program Files\Git`、临时安装根均 explicit=0）
 // 会连 SYSTEM/Administrators 一起丢掉；安装根的"有效形状"就是它当前那份含继承项的列表。
-// 继承项落地时剥掉 SE_INHERITED_ACE（成为显式项），OI/CI 仍按目标类型保留。
+// 继承项落地时剥掉 INHERITED_ACE（成为显式项），OI/CI 仍按目标类型保留。
 // 对象型 ACE（带 ObjectType/InheritedObjectType 负载）与审计型的掩码、SID 偏移都不同，猜不得。
 constexpr bool acl_entry_replayable(const AclEntry &entry) noexcept
 {
     return (entry.type == kAceTypeAllowed || entry.type == kAceTypeDenied) && !entry.sid.empty();
 }
 
-// 新载体上这些项以显式身份写入，OS 自己重算继承标记，故剥掉 SE_INHERITED_ACE。
+// 新载体上这些项以显式身份写入，OS 自己重算继承标记，故剥掉 INHERITED_ACE。
 // 目标是文件时继承位全部无效（icacls 对文件带 (OI)(CI) 会整条丢弃），必须清零。
 constexpr std::uint8_t
 acl_entry_explicit_flags(std::uint8_t flags, bool target_is_directory) noexcept
@@ -124,21 +136,13 @@ inline std::string transaction_acl_audit(std::string_view source, std::span<cons
 }
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
 // 数值常量与 SDK 定义逐位对齐：单测在 mac 上断言的是这些数字，真机走的是 SDK 名字，
 // 两侧一旦漂移必须编译期失败，不能留到真机才看出重放集合选错。
 static_assert(kAceTypeAllowed == ACCESS_ALLOWED_ACE_TYPE);
 static_assert(kAceTypeDenied == ACCESS_DENIED_ACE_TYPE);
 static_assert(kAceFlagObjectInherit == OBJECT_INHERIT_ACE);
 static_assert(kAceFlagContainerInherit == CONTAINER_INHERIT_ACE);
-static_assert(kAceFlagInherited == SE_INHERITED_ACE);
+static_assert(kAceFlagInherited == INHERITED_ACE);
 
 struct AclStaging {
     std::string audit;
