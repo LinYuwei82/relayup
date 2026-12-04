@@ -506,6 +506,65 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 >   本机 `~/relayup-evidence/win-ctest-cd7d156/`（`ctest-full.log` 1085 B、sha256 前缀 `73f6a869`，与机上大小一致）。
 >   PS5.1 的 `2>` 重定向写成 UTF-16，回读须双解码——老坑重现，不当新证据用。
 
+> **dated 复核（2026-12-04 20:31，判据 4 主动构造轮；未重编，产物仍是判据 3 轮的 `4e4d4ce9…`）**
+>
+> - **放行范围（用户四项全放行）**：① 新建临时账户 `relayup-p4` + 临时服务；② 只对该 SID 撤
+>   `SeAssignPrimaryTokenPrivilege`；③ 接受安装器重置 `C:\ProgramData\relayup` 的 DACL；④ 同配置反证复跑。
+>   撤权不走 `secedit`/GPO，用 `LsaRemoveAccountRights`（scratch `p4-rights.ps1`，`LsaOpenPolicy` 掩码
+>   `0x00F0FFF` 取自 `platform/windows/install-helper.ps1:203` 的已验证值）——按 §8 首行口径，授权只认 LSA 实时存储。
+> - **仓内剧本未改**：诊断副本 `run_p4_case.ps1` ＝ `HEAD:tests/e2e/run_windows_service_pipe.ps1` 逐字节相同 +
+>   在 `Start-Transcript` 之前**纯插入 11 行**（`diff -u` 一条 hunk `@@ -442,6 +442,17 @@`，11 增 0 删；两端 sha256 同
+>   `a68b3736…`、BOM `EF BB BF` 保留、PS5.1 `ParseFile` 0 错）。插入位置在 install 与 ACL 段之后，故除撤权外
+>   与正常 run 同序。副本只落在机上验证树的 `tests/e2e/`（剧本按 `$PSScriptRoot` 找 `write_windows_journal.py`，
+>   放别处会在参数解析阶段就退出，那一次未进安装、机器状态未变）。
+> - **负例＝期望的判红**：`remove_winerror=0` → 独立复枚举 `count=4`（`SeAssignPrimaryTokenPrivilege` 不在列）→
+>   `Restart-Service` → 客户端（Medium IL `S-1-16-8192`、会话 1、`WRITE_DENIED`）**`exit=8`**、journal
+>   **`state=rolled_back` / `child_pid=0` / `health_passed=false`（schema 3）**、`consent=False`，helper 日志拒绝原文：
+>   `apply failed via pipe: 提权令牌缺少重启桌面应用所需特权（需 SeAssignPrimaryToken，或交互会话中的 SeImpersonate）；`
+>   `当前：SeAssignPrimaryToken 不在令牌、SeImpersonate 已启用、会话 0；回滚前原因：spawn: …`。工作树未被改动
+>   （`install/new.txt` 从未产生、`old.txt` 仍在），`summary.json` 的 11 条 `SuccessProblems` 全是 success 断言的反面。
+>   同轮 `case=failure` 报 `install/new.txt disappeared`＝18:47 块已结清的连带产物（新树根本没建），非新缺陷。
+> - **反证＝同配置只换是否撤权**：同一 `-ServiceName relayup-p4 -ServiceAccount relayup-p4`、全新
+>   `$Root p4ctrl`、同一段插入位置与同一 `Restart-Service`，语义差异只有"对 SID 执行 `LsaRemoveAccountRights`
+>   与否"（反证轮只查询断言权还在；另修了我那条断言的写法，见末条，不改机器状态）→ 复枚举 `count=5`、`case=success PASS states=committed exit=0`、
+>   `case=failure PASS states=rolled_back exit=8`、**`SERVICE_PIPE_OK`**；事务 `relayup.log` 出
+>   `relaunch privilege acquire: assign_primary=已授予→已启用 increase_quota=已授予→已启用 impersonate=已启用 adjusted=1`
+>   ＋ `relaunch api=create-process-as-user`。
+> - **因果闭合**：两轮同为会话 0 服务、同剧本、同账户生命周期，唯一变量是 `SeAssignPrimaryToken` 在不在令牌里，
+>   结果从 `create-process-as-user`＋`committed` 翻到拒绝＋`rolled_back`。因此本轮的拒绝**归因于缺权**，
+>   不是会话 0 非交互性顺带挡住——§2 第 3 行与 §3.5 的 fail-closed 链（拒绝原文可读→回滚→`child_pid=0`→exit 8）
+>   在真机成立。**判据 4 通过**。反证同时复验了判据 3 的 acquisition 分支在临时账户下仍为 `adjusted=1`。
+> - **拒绝态的取证边界（新事实，别与 19:25 块的缺口重复记账）**：拒绝路径**不落** `relaunch privilege acquire:`
+>   与 `relaunch api=` 两行——`src/process_win.cpp:231-232` 的 acquisition 串只写 `std::cerr`，进事务日志要靠
+>   `src/applier.cpp:83-88` 的 `append_relaunch_audit`，而它只在 spawn 成功返回后被调（`src/applier.cpp:99`）。
+>   所以 relayup.log 侧看不到任何特权字样，判据 4 的日志证据只有 helper 日志那行拒绝原文＋LSA 复枚举。
+>   审计前移（选择之后、spawn 之前先落一行）仍按 19:25 块的口径随 issue #6 一并做，本笔不改代码。
+> - **两态与三态文案是两条路径，不是矛盾**：拒绝消息走 `RelaunchCapability::unavailable_message()` 的 2 参重载
+>   （`requested=false`，`src/spawn_token_internal.h:151-159`）→ 用 §2 的两态措辞 **`不在令牌`**；
+>   acquisition 审计走 `privilege_state_label()` 的三态分支。本轮实测两行都按此呈现，验收时不要把
+>   "拒绝消息为何不写`未授予`"当成不一致。
+> - **卸场（回滚步骤按卸载脚本的真实默认值核过）**：剧本 `finally` 的自动卸载不带 `-ServiceName`
+>   （`tests/e2e/run_windows_service_pipe.ps1:716` 只传 `-Destination`，默认名 `relayup-helper`）→ 对
+>   `relayup-p4` 无效；且服务在跑时二进制被锁、`Remove-Item` 抛错被 `catch` 吞掉，`C:\Program Files\relayup`
+>   与服务都还在——即 lesson「清理脚本自打完成标记不算数」的重现。故手工
+>   `uninstall-helper.ps1 -ServiceName relayup-p4`（**不带 `-RemoveAccount`**：那会删共享 `service.credential`
+>   与整个 `C:\ProgramData\relayup-profile` 根）。后置对照基线快照：`relayup*` 服务 0、本地账户只剩
+>   `relayup-helper`/`relayup-helper2`、`relayup_helper` 进程 0、`C:\Program Files\relayup` 已删（回到基线的"不存在"）、
+>   `C:\Users\relayup-p4` 的 ProfileList 注册随账户移除、`icacls C:\ProgramData\relayup` 仍是
+>   `NT AUTHORITY\SYSTEM:(F)` + `BUILTIN\Administrators:(F)`（与基线同，故 ③ 实为空操作）、
+>   `service.credential` 仍 `98eaf073…214b`/262 B 未动、两个既有账户各 5 条 LSA 权与基线逐条相同。
+>   **残项**：`C:\Users\relayup-p4` 与按机器名后缀的第二份画像目录，因 `UsrClass.dat` 被画像缓存占用删不掉，
+>   移入 §9。
+> - **本轮我自己的剧本自伤（不掩盖）**：反证脚本首跑误抛 `p4 control: right unexpectedly missing`，根因是把
+>   `$array -notmatch 'x'` 当谓词用——它是过滤器，返回未匹配的那批元素即真值；证据文件本身显示 `count=5` 含该权，
+>   产品侧无异常。改成 `-not ($array -match 'x')` 后复跑才拿到上面的绿。首跑的 `p4c` 目录只到"安装＋服务 Running"，
+>   未跑任何用例，已随卸载清场。
+> - **归档**：机上 `C:\relayup-verify-2026-12-05\{p4-negative.out.txt, p4-control2.out.txt}` 与
+>   `p4\success\evidence\*`、`p4ctrl\success\evidence\*`（含 `p4-revoke.txt`、`p4-verify.txt`）；本机
+>   `~/relayup-evidence/win-p4-judgment4/`（`relayup-helper.log` sha256 `5264152c…`、`journal.json` `6a550195…`、
+>   `summary.json` `852bf89c…`）与 `~/relayup-evidence/win-p4-control/`（`relayup-helper.log` `cabe1ed4…`、
+>   `journal.json` `c0baa43f…`）。原文一律以 UTF-8 取回本地读，不用 cp936 控制台回显。
+
 Windows 侧无法在 macOS 交叉编译验证（`ring`/MSVC 依赖同理），上述分支的首次真跑以真机与
 windows-latest CI 为准；本地只做 `cmake --build` 语法级确认。
 
@@ -594,6 +653,13 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 > 另记一处**勘误**：19:25 块的末句在 `cd7d156` 转写时被截断（停在"收缩只是把"），本轮补全为"收缩只改变宣称范围，
 > 不把未验记成已验"——语义与该块本意、19:40 块第 3 点一致，属断句修复，不改任何范围裁定。
 
+> **dated 复核（2026-12-04 20:31，"判据 4 主动构造"门结清）**：19:40 裁决块所列三门至此全绿——判据 3（18:47 轮）、
+> 机器全量 `ctest`（20:06 轮，Win 真机 9/9）、**判据 4（本轮，临时账户撤 `SeAssignPrimaryToken` 的负例＋同配置反证）**。
+> 构造与卸场的逐项证据、取证边界、残项见 §5.2 末块。**因此 v0.4.1 的 bump/tag 前置已无未结门。**
+> 范围照旧收缩，本条不扩张宣称：判据 4 结的是"服务侧缺权 fail-closed 链"，**不给 `api=create-process-with-token`
+> 背书**（该分支至今无成功样本，与判据 1/2 同阻塞于 issue #6，落 v0.4.2）；发布说明仍不得写"一次性 UAC 已修"。
+> 下一步＝版本号、发布说明、资产，按 §7 既有顺序走，提交与推送另等指令。
+
 ## 8. 风险与未决
 
 | 项 | 处置 |
@@ -613,6 +679,11 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 
 - Win 真机：本地账户 `relayup-helper` 与 `C:\Users\relayup-helper.*` 画像目录、
   `C:\Program Files\relayup` 空目录。
+- Win 真机（判据 4 轮新增残项，2026-12-04 20:31 记账）：`C:\Users\relayup-p4` 与按机器名后缀的第二份
+  画像目录因 `UsrClass.dat` 被画像缓存占用删不掉（账户与 ProfileList 注册已随卸载移除，注册表侧无残留），
+  需等缓存释放或重启后删；机上 scratch 集合 `C:\relayup-verify-2026-12-05\{p4-rights.ps1, p4-teardown.ps1,
+  run_p4_case.ps1, p4-negative.out.txt, p4-control*.out.txt, p4\, p4c\, p4ctrl\}` 与验证树内的两个剧本副本
+  `src\tests\e2e\run_p4_{case,ctrl}.ps1`（证据已双处归档，删前不必再留）。
 - Debian13 真机：`~/relayup-https-165` 构建目录与 ossutil。
 - 凭据：RAM 子用户 `relayup-e2e` 的 AccessKey 禁用/删除（v0.4.0 https-e2e 已闭环，AK/SK 全程 env 注入
   未落盘）。
