@@ -20,8 +20,8 @@ usage() {
   --build-only       只做预检、三平台构建、SDK 打包、校验和与发行说明，不发布（用于先构建后打 tag）
   --resume           断点续跑：跳过已完成的阶段，按名称覆盖已上传资产
   --skip-build       跳过构建与回拉，直接使用 --dist 中已有产物
-  --win-host HOST    Windows 构建机（默认 $RELAYUP_WIN_HOST 或 pc@192.168.2.200）
-  --linux-host HOST  Debian 构建机（默认 $RELAYUP_LINUX_HOST 或 lin@192.168.50.130）
+  --win-host HOST    Windows 构建机（必填，或设 $RELAYUP_WIN_HOST；地址不写入仓库）
+  --linux-host HOST  Debian 构建机（必填，或设 $RELAYUP_LINUX_HOST；地址不写入仓库）
 
 环境变量:
   GH_TOKEN                  GitHub token（发布时必需，仅从环境读取）
@@ -31,7 +31,7 @@ usage() {
   RELAYUP_NOTARY_PROFILE    默认 notary-shared
   RELAYUP_SIGN_IDENTITY     Developer ID Application 标识（默认自动选择）
   RELAYUP_LINUX_ARCH        Linux 产物架构（默认从构建机 uname -m 读取）
-  RELAYUP_WIN_HOST / RELAYUP_LINUX_HOST  构建机地址
+  RELAYUP_WIN_HOST / RELAYUP_LINUX_HOST  构建机地址（不写入仓库，只从环境或命令行读取）
 
 前置条件:
   - tag 已在本地创建并指向 HEAD；真实发布要求 tag 与 main 已推送到 origin 与 github
@@ -49,8 +49,8 @@ BUILD_ONLY=0
 TAG=""
 NOTES_SRC=""
 DIST_OVERRIDE=""
-WIN_HOST="${RELAYUP_WIN_HOST:-pc@192.168.2.200}"
-LINUX_HOST="${RELAYUP_LINUX_HOST:-lin@192.168.50.130}"
+WIN_HOST="${RELAYUP_WIN_HOST:-}"
+LINUX_HOST="${RELAYUP_LINUX_HOST:-}"
 # 构建可能持续数分钟：开启 keepalive，避免网络抖动导致远端构建进程被会话中断带走。
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
 SCP_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
@@ -71,6 +71,19 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# 构建机地址是内网端点带账户名，不进仓：只认环境或命令行，缺就在碰任何远程操作之前退出。
+# --skip-build 不需要它们（远程阶段整体跳过），其余路径（含 --dry-run）都要求给全。
+if [ "$SKIP_BUILD" != 1 ]; then
+  [ -n "$WIN_HOST" ] || {
+    echo "错误: 缺少 Windows 构建机；设 RELAYUP_WIN_HOST 或传 --win-host" >&2
+    exit 2
+  }
+  [ -n "$LINUX_HOST" ] || {
+    echo "错误: 缺少 Linux 构建机；设 RELAYUP_LINUX_HOST 或传 --linux-host" >&2
+    exit 2
+  }
+fi
 
 die() { echo "错误: $*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
