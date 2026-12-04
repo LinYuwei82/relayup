@@ -825,5 +825,6 @@ void test_manager_single_file_stage();
 void test_apply_single_file_commit();
 void test_apply_single_file_rollback();
 void test_relaunch_api_selection();
+void test_transaction_acl_replay();
 
 } // namespace relayup_tests

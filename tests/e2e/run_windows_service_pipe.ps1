@@ -441,6 +441,21 @@ foreach ($path in @($successJournal, $failureJournal)) {
   Set-FileAcl $path @($adminFull, $systemFull, $usersRead)
 }
 
+# 防掩盖：install-helper 把 work_root 设成"服务可写、桌面用户不可读"（生产形状），
+# 但上面的 Set-DirAcl $success 走 Set-Acl/SetNamedSecurityInfo，会把 (OI)(CI) 的 Users
+# 授予传播进已存在的 helper-work；事务目录随后在其下创建，暂存树白拿 Users，
+# 服务模式判据就被外壳掩盖成绿（v0.4.2 判据 2 二分轮实证）。这里按生产形状重设并留证。
+Set-DirAcl $helperWork @($adminFull, $systemFull, $serviceModify)
+& icacls.exe $helperWork 2>&1 | Set-Content -LiteralPath (Join-Path $successEvidence 'helper-work-acl.txt') -Encoding UTF8
+# 残留 Users 授予＝本轮无效：绿了也证明不了产品的落地权。
+$stagingLeak = @((Get-Acl -LiteralPath $helperWork).Access | Where-Object {
+  $_.AccessControlType -eq 'Allow' -and
+  ($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $usersSid)
+})
+if ($stagingLeak.Count -gt 0) {
+  throw "helper-work still grants Users ($($stagingLeak[0].FileSystemRights)); staging is masked by the harness"
+}
+
 
 Start-Transcript -Path (Join-Path $successEvidence 'transcript.log') -Force | Out-Null
 try {
@@ -485,6 +500,10 @@ try {
     Split-Path -Parent (Split-Path -Parent $successJournalPath)
   } else { '' }
   $successAfter = Get-FileRecord (Join-Path $install 'MyApp.exe')
+  # 换入后的落地权现场必须在任何清理之前取：判据 A/B 只认这份事后快照。
+  & icacls.exe $install 2>&1 | Set-Content -LiteralPath (Join-Path $successEvidence 'install-acl-after.txt') -Encoding UTF8
+  & icacls.exe (Join-Path $install 'MyApp.exe') 2>&1 |
+    Set-Content -LiteralPath (Join-Path $successEvidence 'install-exe-acl-after.txt') -Encoding UTF8
   $successBackup = if ($successTransaction) {
     Get-FileRecord (Join-Path $successTransaction 'old\MyApp.exe')
   } else { [pscustomobject]@{ Exists = $false } }
@@ -538,6 +557,25 @@ try {
   }
   if ($relaunchAuditText -notmatch 'relaunch api=create-process-as-user') {
     $successProblems += 'relaunch logs do not contain "relaunch api=create-process-as-user"'
+  }
+  # 落地权（docs/win-transaction-file-acl.md §5「剧本防掩盖」）：审计缺行＝该分支未被真机验证过；
+  # 换入后的可执行文件必须真的带着 Users 授予，否则绿灯只是祖先传播的假象。
+  if ($relaunchAuditText -notmatch 'transaction acl staged:') {
+    $successProblems += 'relaunch logs do not contain "transaction acl staged:"'
+  }
+  if ($relaunchAuditText -match 'transaction acl staged: .*failed=1') {
+    $successProblems += 'transaction acl staging reported failed=1'
+  }
+  $landedUsers = @((Get-Acl -LiteralPath (Join-Path $install 'MyApp.exe')).Access | Where-Object {
+    $_.AccessControlType -eq 'Allow' -and
+    ($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $usersSid)
+  })
+  if ($landedUsers.Count -eq 0) {
+    $successProblems += 'landed MyApp.exe has no Users allow ACE (transaction acl not replayed)'
+  }
+  $stagedUsers = [regex]::Match($relaunchAuditText, 'transaction acl staged: [^\r\n]*users=(\S+)')
+  if ($stagedUsers.Success -and $stagedUsers.Groups[1].Value -eq 'absent') {
+    $successProblems += 'transaction acl staging recorded users=absent'
   }
   if (-not $successBackup.Exists) { $successProblems += 'transaction old/MyApp.exe backup missing' }
   elseif ($successBackup.Sha256 -ne $oldApp.Sha256) {

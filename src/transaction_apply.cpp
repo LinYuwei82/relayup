@@ -8,6 +8,11 @@
 #include "update_state.h"
 
 #ifdef _WIN32
+#include "transaction_acl_internal.h"
+
+#include <fstream>
+#include <iostream>
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -144,6 +149,46 @@ Result<std::string> digest_path(const std::filesystem::path &path, bool file)
     return file ? sha256_file(path) : sha256_tree(path);
 }
 
+#ifdef _WIN32
+// 落地权审计：与恢复扫描的 report_recover_scan 同规则——stderr 为保证通道，
+// work_root/relayup.log 尽力追加。缺这行等于该分支未被真机验证过。
+void report_transaction_acl(const ApplyPolicy &policy, const std::string &line)
+{
+    std::cerr << "[relayup] " << line << '\n';
+    if (policy.work_root.empty())
+        return;
+    std::ofstream output(policy.work_root / "relayup.log", std::ios::app);
+    if (output)
+        output << line << '\n';
+}
+
+// 换入前把安装根的应然访问权显式落到新载体：同卷 rename 保留载体自身的安全描述符、
+// 不按新父重算继承（docs/win-transaction-file-acl.md §1 第 4 点），换入之后再改只能靠
+// 子进程或逐文件回填。失败一律 fail closed，不把"桌面用户起不来"留给重启 API 的
+// ERROR_ACCESS_DENIED。载体子项不逐条定型：它们在 new_path 之后创建，创建时即继承那份显式项。
+Result<void> stage_landed_acl(const detail::InstallTransaction &transaction,
+                              bool target_is_directory)
+{
+    auto staged = detail::stage_transaction_dacl(transaction.new_path,
+                                                transaction.policy.install_root,
+                                                target_is_directory);
+    if (!staged) {
+        const auto &fault = staged.error();
+        report_transaction_acl(transaction.policy,
+                               "transaction acl staged: source=none users=absent entries=0/0"
+                               " inherit=0 failed=1 code=" +
+                                   std::string(to_string(fault.code)) +
+                                   " sys=" + std::to_string(fault.sys_error));
+        return make_error(ErrorCode::PermissionDenied,
+                          "无法为事务落地文件定型访问权：" + path_to_utf8(transaction.new_path),
+                          "materialize", false, fault.sys_error);
+    }
+    report_transaction_acl(transaction.policy,
+                           "transaction acl staged: " + staged.value().audit);
+    return {};
+}
+#endif
+
 Result<void> copy_payload(const detail::InstallTransaction &transaction,
                           const std::filesystem::path &source)
 {
@@ -158,6 +203,11 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
         if (ec)
             return make_error(ErrorCode::Internal, "复制 payload 失败：" + ec.message(),
                               "materialize", false, ec.value());
+#ifdef _WIN32
+        // overwrite_existing 复用已存在的 new 载体时保留其原 DACL，故必须在复制之后定型。
+        if (auto staged = stage_landed_acl(transaction, false); !staged)
+            return staged;
+#endif
 #ifndef _WIN32
         (void)::chmod(transaction.new_path.c_str(), 0755);
 #endif
@@ -169,6 +219,10 @@ Result<void> copy_payload(const detail::InstallTransaction &transaction,
     std::filesystem::create_directories(transaction.new_path, ec);
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建事务 new 目录失败", "materialize");
+#ifdef _WIN32
+    if (auto staged = stage_landed_acl(transaction, true); !staged)
+        return staged;
+#endif
 #ifndef _WIN32
     // new 最终会成为安装根。显式模式避免继承更新进程的 umask：root helper
     // 常带 UMask=0077，0700 的安装根会让降权应用无法进入。
@@ -339,6 +393,14 @@ Result<void> swap_transaction(InstallTransaction &transaction)
     if (transaction.journal.install_mode == "tree") {
         const auto &install = transaction.policy.install_root;
         if (entity_exists(transaction.new_path)) {
+#ifdef _WIN32
+            // 换入前再定型一次：恢复路径可能接手旧版本 materialize 出的载体（未经定型），
+            // 落地权不变量必须对每次 swap 成立，而不只对新生成的载体成立。
+            // 必须在旧安装根被挪走之前：来源形状只有此刻还在 install_root 上，挪到
+            // old/rejected 之后读它只会退化去取父目录（形状不同源，且可能无可重放项）。
+            if (auto staged = stage_landed_acl(transaction, true); !staged)
+                return staged;
+#endif
             if (entity_exists(install)) {
                 if (!entity_exists(transaction.old_path)) {
                     auto backed = rename_same_volume(install, transaction.old_path);
@@ -365,6 +427,11 @@ Result<void> swap_transaction(InstallTransaction &transaction)
         if (ec)
             return make_error(ErrorCode::PermissionDenied, "创建单文件安装目录失败", "apply");
         if (entity_exists(transaction.new_path)) {
+#ifdef _WIN32
+            // 同 tree 分支：定型必须在旧载体被挪走之前，来源形状此刻仍在安装根上。
+            if (auto staged = stage_landed_acl(transaction, false); !staged)
+                return staged;
+#endif
             if (entity_exists(target)) {
                 if (!entity_exists(transaction.old_path)) {
                     auto backed = rename_same_volume(target, transaction.old_path);

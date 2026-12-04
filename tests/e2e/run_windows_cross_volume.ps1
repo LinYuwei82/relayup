@@ -50,6 +50,9 @@ foreach ($path in @($demo, $updater, $signer, $fakeWorker)) {
 
 $evidence = Join-Path $Root 'evidence'
 New-Item -ItemType Directory -Force $Root, $evidence | Out-Null
+# BUILTIN\Users is a well-known SID, identical on every host (same idiom as the service-pipe
+# script); the read/execute sets below are compared as SIDs, never as display names.
+$usersSid = 'S-1-5-32-545'
 $logPath = Join-Path $evidence 'run.log'
 
 function Write-Log([string]$Message) {
@@ -60,6 +63,28 @@ function Write-Log([string]$Message) {
 
 function Get-Sha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# Identities holding read+execute on a path, as SID strings (docs/win-transaction-file-acl.md
+# I1/I3: the landed entity must keep the pre-swap read/execute face). SIDs rather than display
+# names, so a localized or machine-local account name cannot silently break the comparison.
+function Get-ReadExecuteSidSet([string]$Path) {
+  $access = @()
+  try { $access = @((Get-Acl -LiteralPath $Path -ErrorAction Stop).Access) } catch { return @() }
+  $sids = New-Object System.Collections.Generic.List[string]
+  foreach ($entry in $access) {
+    if ($entry.AccessControlType.ToString() -ne 'Allow') { continue }
+    $rights = [int]$entry.FileSystemRights
+    # FILE_LIST_DIRECTORY(0x1) or GENERIC_READ (sign bit set on Int32), plus FILE_TRAVERSE(0x20).
+    $canRead = (($rights -band 0x1) -ne 0) -or ($rights -lt 0)
+    $canExecute = ($rights -band 0x20) -ne 0
+    if (-not ($canRead -and $canExecute)) { continue }
+    try {
+      $sid = $entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+      $sids.Add($sid)
+    } catch { }
+  }
+  return @($sids | Sort-Object -Unique)
 }
 
 function Get-FileRecord([string]$Path) {
@@ -210,6 +235,16 @@ function Invoke-Case {
   New-Item -ItemType Directory -Force $payload | Out-Null
   Copy-Item -LiteralPath $fakeWorker -Destination (Join-Path $install 'MyApp.exe')
   Set-Content -LiteralPath (Join-Path $install 'old.txt') -Value 'old' -NoNewline
+  # Pre-swap access face, captured before any product code touches this tree. This install
+  # root is an inherited-only DACL (no explicit ACE at all), which is exactly the shape the
+  # transaction staging has to survive without failing closed.
+  $aclEvidence = Join-Path $evidence $Name
+  New-Item -ItemType Directory -Force $aclEvidence | Out-Null
+  & icacls.exe $install 2>&1 | Set-Content -LiteralPath (Join-Path $aclEvidence 'install-acl-before.txt') -Encoding UTF8
+  & icacls.exe (Join-Path $install 'MyApp.exe') 2>&1 |
+    Set-Content -LiteralPath (Join-Path $aclEvidence 'install-exe-acl-before.txt') -Encoding UTF8
+  $rxBeforeRoot = @(Get-ReadExecuteSidSet $install)
+  $rxBeforeApp = @(Get-ReadExecuteSidSet (Join-Path $install 'MyApp.exe'))
   Copy-Item -LiteralPath $fakeWorker -Destination (Join-Path $payload 'MyApp.exe')
   Set-Content -LiteralPath (Join-Path $payload 'new.txt') -Value 'new' -NoNewline
   # A larger blob widens the materialization window so the ready state can be
@@ -353,6 +388,40 @@ function Invoke-Case {
     if (-not $installOld) { $problems += 'install/old.txt not restored' }
     if ($installNew) { $problems += 'install/new.txt left behind' }
     if ($installAppSha -ne $oldAppSha) { $problems += 'installed MyApp.exe hash != old hash' }
+  }
+
+  # Landed access face (docs/win-transaction-file-acl.md I1 + I3). This harness has no relaunch,
+  # so the DACL itself is the whole assertion: the swap must not lose a read/execute grant the
+  # old root had, and the staging branch must leave evidence on disk. A missing audit line means
+  # the branch was never exercised, which is a failure of the run, not a pass.
+  & icacls.exe $install 2>&1 | Set-Content -LiteralPath (Join-Path $resultDir 'install-acl-after.txt') -Encoding UTF8
+  & icacls.exe (Join-Path $install 'MyApp.exe') 2>&1 |
+    Set-Content -LiteralPath (Join-Path $resultDir 'install-exe-acl-after.txt') -Encoding UTF8
+  $aclAuditText = ''
+  foreach ($log in @((Join-Path $work 'relayup.log'), $demoErr)) {
+    if (Test-Path -LiteralPath $log) {
+      $aclAuditText += @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join "`n"
+    }
+  }
+  if ($aclAuditText -notmatch 'transaction acl staged:') {
+    $problems += 'no "transaction acl staged:" audit line (staging branch not exercised)'
+  }
+  if ($aclAuditText -match 'transaction acl staged: .*failed=1') {
+    $problems += 'transaction acl staging reported failed=1'
+  }
+  $rxAfterRoot = @(Get-ReadExecuteSidSet $install)
+  $rxAfterApp = @(Get-ReadExecuteSidSet (Join-Path $install 'MyApp.exe'))
+  $lostRoot = @($rxBeforeRoot | Where-Object { $rxAfterRoot -notcontains $_ })
+  $lostApp = @($rxBeforeApp | Where-Object { $rxAfterApp -notcontains $_ })
+  if ($lostRoot.Count -gt 0) {
+    $problems += "install root lost read/execute for: $($lostRoot -join ',')"
+  }
+  if ($lostApp.Count -gt 0) {
+    $problems += "installed MyApp.exe lost read/execute for: $($lostApp -join ',')"
+  }
+  if ($Expect -eq 'committed' -and $rxBeforeRoot -contains $usersSid -and
+      $rxAfterRoot -notcontains $usersSid) {
+    $problems += "committed tree no longer grants $usersSid read/execute"
   }
 
   if ($Name -eq 'materialize') {
