@@ -179,6 +179,14 @@ TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
 > rights 也无效（`0xF009B` 仍 5）。副本仍需保留 `TOKEN_ADJUST_DEFAULT`——`SetTokenInformation`
 > (`TokenDefaultDacl`) 在现掩码下已实测成功，失败点在其后的 spawn。修复按用户裁决**留 v0.4.2（不入 v0.4.1）**，
 > 取证细节见 §5.2 同轮块与 §8 风险表新增行。
+>
+> **dated 闭环（2026-12-04 21:40，v0.4.2 / issue #6 修复轮）**：上面「当时未照 `CreateProcessWithTokenW`
+> 逐项核」的副本掩码已补齐——`src/spawn_token_win.cpp:duplicate_token_with_default_dacl()` 的内联四位
+> 抽成 `spawn_token_internal.h` 的 `inline constexpr DWORD kWithTokenDuplicateAccess`，其五位掩码即
+> §3.3 二分里的成功值 `0x18B`（逐位理由写在该常量的注释里）。仍**不含** `TOKEN_QUERY_SOURCE`（单独加 `0x9B` 实测仍 5）与
+> `StandardRightsRequired`（`0xF009B` 实测仍 5），逐位理由写进常量注释。CI 侧两道编译期锚点：
+> 位包含断言 `& TOKEN_ADJUST_SESSIONID != 0` 与整值 `== 0x18B`（`tests/test_relaunch_api.cpp` 的
+> `#ifdef _WIN32` 段），掩码被回退即 Windows 构建直接失败，不再等真机重启暴露。
 
 ### 3.5 错误与取证
 
@@ -195,6 +203,17 @@ TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
 
 两分支各打一行启动审计到 `relayup.log`：`relaunch api=create-process-as-user` /
 `relaunch api=create-process-with-token`。验收时若日志缺这行，等于该分支未被验证。
+
+> **dated 补记（2026-12-04 21:40，v0.4.2 / issue #6 修复轮）**：上面「缺这行等于该分支未被验证」在
+> **失败态**无法区分「未被选中」与「选中但起不来」——`append_relaunch_audit` 只在 spawn 成功后调用，
+> §5.2 的 19:25 轮就因此拿不到阶段 3 的 api 行，只能手工重建 v3 请求重放才看到 stderr。本轮按裁决 甲
+> 补齐（结构改动，非日志级掩盖）：
+> - 选中分支之后的三处失败返回（副本 `duplicate_token_with_default_dacl` 被拒、`CreateProcess*` 未起来、
+>   特权还原 fail closed）在 `src/process_win.cpp` 统一追加 `（<api 名>；relaunch privilege acquire: …）`
+>   身份后缀，错误串自身即带分支与 acquisition 现场。
+> - `src/applier.cpp` 的 `relaunch_old` 与 apply 两处 spawn 失败点在 `return` 之前经
+>   `append_relaunch_failure()` 落一行 `relaunch failed: <stage>: <message>` 到 `relayup.log`。
+>   失败态从此在平台日志里可复盘，不再只有返回值一条出路。
 
 ### 3.6 令牌特权启用（acquisition，2026-12-04 补设计）
 
@@ -361,7 +380,8 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 - 不新增能力：acquire 一个不在令牌里的权名之后，令牌的 `PrivilegeCount` 必须不变。
 - 载体特权须在测试进程里实测存在（CI 与真机的令牌形态不同，如 `SeIncreaseQuota` 在非提升令牌里可能
   根本不存在）；找不到可用载体时该断言降级为日志并显式记 skipped，不计入绿。
-- WithToken 一侧的覆盖（§3.6 之后它不再出现在真机默认路径，只能自己造场景）：
+- WithToken 一侧的覆盖（该分支在真机一次性 UAC 上仍是默认落点——提升令牌的 assign 常属"不在令牌"，
+  acquisition 无从启用，见 §5.2 的 19:25 块；但 CI 的 ctest 上下文只给非交互判定，故仍需自己造场景）：
   - 纯判定侧（跨平台，`check_with_token_selection`）：构造"只有 `SeImpersonate` 由本次启用、`SeAssignPrimaryToken` 启用被拒(1300)"
     的 acquisition，钉住 `adjusted=1`、审计串原文、以及 acquisition 后位值的判定结果
     （交互 → `kWithToken`，会话 0 → `kUnsupported`）。
@@ -382,6 +402,19 @@ Windows 专属断言（真机与 windows-latest CI 跑）：
 > 令牌对象上跑通（副本载体，`PrivilegeCount` 不变）；同轮的
 > `privilege acquisition: skipped carrier (assign=不在令牌 quota=已启用)` 仍说明**生产主令牌**没有可用
 > 载体，那条分支要等 §5.2 的判据 3 或会话 1 run 才算覆盖。
+>
+> **dated 补记（2026-12-04 21:40，v0.4.2 / issue #6 修复轮）**：20:06 轮明确记过「WithToken 载体用例
+> 并不真的调用 `CreateProcessWithTokenW`，副本掩码缺陷不可能被 ctest 捕获」。本轮补上这段空白，仍按同一
+> 口径分两层：
+> - **编译期**（`#ifdef _WIN32`）：`kWithTokenDuplicateAccess` 的 SESSIONID 位包含断言与整值 `== 0x18B`
+>   断言，`windows-latest` 一编译就生效，是 CI 门禁。
+> - **真启动**（`check_with_token_spawn`，同 `#ifdef _WIN32`）：以 `caller_in_interactive_session()`
+>   为门，非交互会话显式记 skipped 不计入绿（CI 的 windows-latest 会话形态未定，故不作门禁）。交互态下
+>   正例走生产 `duplicate_token_with_default_dacl` + `CreateProcessWithTokenW` 起 `cmd.exe /c exit 0`，
+>   **只有正例是硬断言**（掩码回退即红）。负例用
+>   `kWithTokenDuplicateAccess & ~TOKEN_ADJUST_SESSIONID` 复制同样带默认 DACL 的副本，唯一变量是
+>   SESSIONID 那一位，结果**只记日志不作门禁**：这里的启动令牌是本进程自己的副本，与真机那个跨用户桌面
+>   令牌不同源，"环境没复现位表"不该把测试判红；必要性的证据仍归 §3.3/§8 的真机二分表。
 
 ### 5.2 真机验收（对应 issue 判据 1-3）
 
@@ -744,7 +777,7 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 | `AdjustTokenPrivileges` 对不含该权的令牌必然失败，不能被当作"授权丢失"重试 | 只启用已存在于令牌中的权；三态文案区分 `未授予` / `已授予但启用失败(N)` / `已启用`，失败即 §3.5 拒绝，不循环不降级 |
 | 常驻服务长期持有 `SeAssignPrimaryToken` 扩大能力面 | `EnabledPrivileges` 是 RAII，`CreateProcess*` 返回即按 `PreviousState` 逆序还原并实读属性位复核；还原失败 fail closed（本次重启判失败 → `rolled_back` + exit 8），已在桌面的新进程按"绝不强杀业务进程"不回收，代价见 §3.6 |
 | `CreateProcessWithTokenW` 对 `TokenPrimary` + `SecurityImpersonation` 副本是否报 `ERROR_BAD_IMPERSONATION_LEVEL` | §3.4 已固定掩码；列为真机首验项，若失败则副本改 `SecurityImpersonation`→按 API 文档要求的级别重取，不改变选择规则。**2026-12-04 判据 2 轮实测：不报 1346**——副本复制与 `SetTokenInformation(TokenDefaultDacl)` 均成功，失败在其后的 `CreateProcessWithTokenW`，错码 5 |
-| **WithToken 的副本 `DuplicateTokenEx` 掩码不足**（2026-12-04 判据 2 轮真机命中，`src/spawn_token_win.cpp:257-260`） | 缺 `TOKEN_ADJUST_SESSIONID` 时 `CreateProcessWithTokenW` 恒 `ERROR_ACCESS_DENIED(5)`；实测二分：`0x8B`/`0x9B`(+QUERY_SOURCE)/`0xAB`/`0xBB`/`0xDB`/`0x9F`/`0xF009B` 全失败，`0x18B` 起成功，`TOKEN_ALL_ACCESS` 与叠加 `LOGON_WITH_PROFILE` 亦成功 → 最小充分集即补 `TOKEN_ADJUST_SESSIONID` 一位。修复**落 v0.4.2（issue #6）、不入 v0.4.1**（用户裁决），本笔不改代码；影响面＝一次性 UAC 路径的判据 1/2 全阻塞，服务模式 AsUser 分支不受波及 |
+| **WithToken 的副本 `DuplicateTokenEx` 掩码不足**（2026-12-04 判据 2 轮真机命中，`src/spawn_token_win.cpp:257-260`） | 缺 `TOKEN_ADJUST_SESSIONID` 时 `CreateProcessWithTokenW` 恒 `ERROR_ACCESS_DENIED(5)`；实测二分：`0x8B`/`0x9B`(+QUERY_SOURCE)/`0xAB`/`0xBB`/`0xDB`/`0x9F`/`0xF009B` 全失败，`0x18B` 起成功，`TOKEN_ALL_ACCESS` 与叠加 `LOGON_WITH_PROFILE` 亦成功 → 最小充分集即补 `TOKEN_ADJUST_SESSIONID` 一位。修复**落 v0.4.2（issue #6）、不入 v0.4.1**（用户裁决），本笔不改代码；影响面＝一次性 UAC 路径的判据 1/2 全阻塞，服务模式 AsUser 分支不受波及。**2026-12-04 21:40 更新（v0.4.2 修复轮）**：代码已落——副本掩码抽成 `detail::kWithTokenDuplicateAccess`（`0x18B`），配 §3.4 末块的编译期位断言与 §5.1 `check_with_token_spawn` 的真启动正/负例；本行为当时记录，保留原文。**真机 `api=create-process-with-token` 成功样本仍未取**，判据 1/2 待该轮验收 |
 | `SetTokenInformation(TokenDefaultDacl)` 在提升令牌上是否被拒 | 需 `TOKEN_ADJUST_DEFAULT`；被拒即 fail closed 并给明确文案，绝不"跳过 DACL 直接启动" |
 | 不带 profile 时 MyApp 依赖 session 侧副作用 | 观察 §5.2 第 1 案；有依赖再单独裁决 `LOGON_WITH_PROFILE` |
 | acquisition 让一次性 UAC 路径也满足 §2 第 1 行，`CreateProcessWithTokenW` 分支失去默认真机覆盖 | 覆盖范围显式收窄：WithToken 只在"assign 未授予/启用被拒 + 持 SeImpersonate"的交互令牌里被选中，属可选分支。§3.3 的副本 DACL 改写由 §5.1 `check_token_duplicate_dacl` 在 CI 与真机双覆盖；本笔不为它保留第二条默认真机路径，也不为此推迟 AsUser 修复。若验收要求实测 WithToken，须按判据 4 的方式另建一个不授 `SeAssignPrimaryToken` 的交互账户，单独放行。**2026-12-04 更新**：单测侧已补 §5.1 的 WithToken 两例（纯判定 + 令牌副本载体），保证该分支不会被静默丢证；真机 `api=create-process-with-token` 仍需一次会话 1 且 assign 起不来的 run，见 §5.2 载体 run 记账。**2026-12-04 判据 2 轮更新**：该分支的"选中"已在真机确证（一次性提升令牌的 assign 属"不在令牌"，acquisition 无从启用，故恒落 WithToken），但停在上面那行新缺陷，`api=create-process-with-token` 至今**没有成功样本**；判据 1/2 与之同因阻塞 |
