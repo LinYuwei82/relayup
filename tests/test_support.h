@@ -824,5 +824,6 @@ void test_manager_handoff_policy();
 void test_manager_single_file_stage();
 void test_apply_single_file_commit();
 void test_apply_single_file_rollback();
+void test_relaunch_api_selection();
 
 } // namespace relayup_tests

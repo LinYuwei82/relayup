@@ -1,13 +1,17 @@
 #include "relayup/process.h"
 
+#include "spawn_token_internal.h"
+
 #include <windows.h>
 #include <sddl.h>
 #include <userenv.h>
 
 #include <algorithm>
 #include <cwchar>
+#include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace relayup {
@@ -186,6 +190,93 @@ Result<std::wstring> child_process_sddl(HANDLE user_token)
            L")";
 }
 
+// 以桌面用户令牌重启应用。用哪条 API 由 helper 自身令牌的特权与所在会话决定
+// （docs/win-relaunch-token-privileges.md §2）：一次性 UAC 提升令牌不带
+// SeAssignPrimaryToken/SeTcb，CreateProcessAsUserW 必返 ERROR_PRIVILEGE_NOT_HELD(1314)，
+// 此时在交互会话改用 CreateProcessWithTokenW；两条都不成立即拒绝，事务照常回滚。
+Result<std::pair<PROCESS_INFORMATION, std::string>>
+start_with_user_token(HANDLE user_token, const std::wstring &absolute_exe,
+                      std::wstring &command_line, const std::wstring &cwd,
+                      std::vector<wchar_t> &environment, STARTUPINFOW &startup, DWORD flags)
+{
+    auto sddl = child_process_sddl(user_token);
+    if (!sddl)
+        return sddl.error();
+
+    PSECURITY_DESCRIPTOR child_sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.value().c_str(), SDDL_REVISION_1,
+                                                             &child_sd, nullptr)) {
+        const DWORD error = GetLastError();
+        return make_error(ErrorCode::Internal,
+                          "构造子进程安全描述符失败（GetLastError=" + std::to_string(error) + "）",
+                          "spawn", false, static_cast<int>(error));
+    }
+
+    auto capability = detail::probe_relaunch_capability();
+    if (!capability) {
+        LocalFree(child_sd);
+        return capability.error();
+    }
+    const detail::RelaunchApi api = capability.value().api;
+    if (api == detail::RelaunchApi::kUnsupported) {
+        // 服务上下文走 WithToken 实测返回 ERROR_ACCESS_DENIED(5)，且会话 0 的 GUI 子进程
+        // 成为无桌面孤儿；宁可更新显式失败，也不产出"已提交但用户看不见"的状态。
+        const std::string reason = capability.value().unavailable_message();
+        std::cerr << "[relayup] " << reason << '\n';
+        LocalFree(child_sd);
+        return make_error(ErrorCode::PermissionDenied, reason, "spawn", false,
+                          static_cast<int>(ERROR_PRIVILEGE_NOT_HELD));
+    }
+
+    HANDLE token = user_token;
+    HANDLE duplicate = nullptr;
+    if (api == detail::RelaunchApi::kWithToken) {
+        auto prepared = detail::duplicate_token_with_default_dacl(user_token, child_sd);
+        if (!prepared) {
+            LocalFree(child_sd);
+            return prepared.error();
+        }
+        duplicate = prepared.value();
+        token = duplicate;
+    }
+
+    // 子进程对象显式安全描述符：跨用户重启后 helper 仍需 OpenProcess 查询启动标识/等待退出。
+    // WithToken 的签名没有 lpProcessAttributes，安全主体来自上面写入副本的默认 DACL。
+    SECURITY_ATTRIBUTES process_attributes{};
+    process_attributes.nLength = sizeof(process_attributes);
+    process_attributes.lpSecurityDescriptor = child_sd;
+    process_attributes.bInheritHandle = FALSE;
+
+    startup.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Default");
+    void *environment_pointer = environment.empty() ? nullptr : environment.data();
+    PROCESS_INFORMATION info{};
+    BOOL created = FALSE;
+    if (api == detail::RelaunchApi::kAsUser) {
+        created = CreateProcessAsUserW(token, absolute_exe.c_str(), command_line.data(),
+                                       &process_attributes, nullptr, FALSE, flags,
+                                       environment_pointer, cwd.empty() ? nullptr : cwd.c_str(),
+                                       &startup, &info);
+    } else {
+        // dwLogonFlags 传 0：用户环境块已由 CreateEnvironmentBlock 读过该用户 hive，
+        // 加载 profile 只会额外索取特权并引入 ERROR_LOGON_FAILURE 风险。
+        created = CreateProcessWithTokenW(token, 0, absolute_exe.c_str(), command_line.data(), flags,
+                                          environment_pointer, cwd.empty() ? nullptr : cwd.c_str(),
+                                          &startup, &info);
+    }
+    const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+    if (duplicate != nullptr)
+        CloseHandle(duplicate);
+    LocalFree(child_sd);
+
+    if (!created)
+        return make_error(ErrorCode::Internal,
+                          std::string(api == detail::RelaunchApi::kAsUser ? "CreateProcessAsUserW"
+                                                                          : "CreateProcessWithTokenW") +
+                              " 失败（GetLastError=" + std::to_string(error) + "）",
+                          "spawn", false, static_cast<int>(error));
+    return std::make_pair(info, std::string(detail::relaunch_api_name(api)));
+}
+
 } // namespace
 
 std::uint64_t current_pid()
@@ -236,7 +327,9 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     }
 
     std::vector<wchar_t> environment_block;
-    if (!environment.empty()) {
+    // 令牌分支一律构造环境块：否则子进程继承 helper 自身（提升）环境，
+    // 高权变量泄入 medium IL 应用属原则问题；构造失败即 fail closed。
+    if (credentials.windows_token != nullptr || !environment.empty()) {
         auto built = make_environment_block(environment, credentials.windows_token);
         if (!built)
             return built.error();
@@ -246,6 +339,7 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
+    std::string relaunch_api;
     const std::wstring cwd = working_dir.empty() ? std::wstring{} : working_dir.wstring();
     DWORD flags = CREATE_NO_WINDOW;
     void *environment_pointer = nullptr;
@@ -255,46 +349,26 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
     }
 
     BOOL created = FALSE;
-    DWORD creation_error = ERROR_SUCCESS;
-    PSECURITY_DESCRIPTOR security_descriptor = nullptr;
-    SECURITY_ATTRIBUTES process_attributes{};
     if (credentials.windows_token != nullptr) {
-        auto sddl = child_process_sddl(static_cast<HANDLE>(credentials.windows_token));
-        if (!sddl)
-            return sddl.error();
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.value().c_str(),
-                                                                  SDDL_REVISION_1,
-                                                                  &security_descriptor, nullptr)) {
-            return make_error(ErrorCode::Internal,
-                              "构造子进程安全描述符失败（GetLastError=" +
-                                  std::to_string(GetLastError()) + "）",
-                              "spawn", false, static_cast<int>(GetLastError()));
-        }
-        process_attributes.nLength = sizeof(process_attributes);
-        process_attributes.lpSecurityDescriptor = security_descriptor;
-        process_attributes.bInheritHandle = FALSE;
-
         // 提权助手用桌面用户令牌重启应用，避免 GUI 继承高完整性级别。
-        // 必须用 CreateProcessAsUserW：文档明确 CreateProcessWithTokenW 的子进程始终留在
-        // 调用方会话（服务=会话 0），服务上下文实测返回 ERROR_ACCESS_DENIED(5)。
-        startup.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Default");
-        created = CreateProcessAsUserW(
-            static_cast<HANDLE>(credentials.windows_token), absolute_exe.wstring().c_str(),
-            command_line.data(), &process_attributes, nullptr, FALSE, flags, environment_pointer,
-            cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
-        creation_error = created ? ERROR_SUCCESS : GetLastError();
-        LocalFree(security_descriptor);
+        auto started = start_with_user_token(static_cast<HANDLE>(credentials.windows_token),
+                                            absolute_exe.wstring(), command_line, cwd,
+                                            environment_block, startup, flags);
+        if (!started)
+            return started.error();
+        process = started.value().first;
+        relaunch_api = started.value().second;
+        created = TRUE;
     } else {
         created = CreateProcessW(absolute_exe.wstring().c_str(), command_line.data(), nullptr,
                                  nullptr, FALSE, flags | DETACHED_PROCESS, environment_pointer,
                                  cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
-        creation_error = created ? ERROR_SUCCESS : GetLastError();
     }
     if (!created) {
+        const DWORD error = GetLastError();
         return make_error(ErrorCode::Internal,
-                          "CreateProcess 失败（GetLastError=" + std::to_string(creation_error) +
-                              "）",
-                          "spawn", false, static_cast<int>(creation_error));
+                          "CreateProcess 失败（GetLastError=" + std::to_string(error) + "）",
+                          "spawn", false, static_cast<int>(error));
     }
 
     CloseHandle(process.hThread);
@@ -306,7 +380,8 @@ Result<SpawnedProcess> spawn_detached_ex(const std::filesystem::path &exe,
         return started.error();
     }
     CloseHandle(process.hProcess);
-    return SpawnedProcess{static_cast<std::uint64_t>(process.dwProcessId), started.take()};
+    return SpawnedProcess{static_cast<std::uint64_t>(process.dwProcessId), started.take(),
+                          std::move(relaunch_api)};
 }
 
 Result<std::uint64_t> spawn_detached(const std::filesystem::path &exe,

@@ -119,6 +119,7 @@ if(APPLE)
 elseif(WIN32)
   target_sources(relayup_core PRIVATE
     src/process_win.cpp
+    src/spawn_token_win.cpp
     src/health_win.cpp
     src/http_transport_win.cpp
     src/helper_client_win.cpp
@@ -229,6 +230,7 @@ add_executable(relayup_tests_archive
 add_executable(relayup_tests_apply
   tests/test_main_apply.cpp
   tests/test_apply_recovery.cpp
+  tests/test_relaunch_api.cpp
 )
 
 foreach(test_suite core http archive apply)

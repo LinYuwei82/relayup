@@ -21,6 +21,8 @@ int main()
         test_apply_fault_points();
         test_apply_crash_points();
         test_apply_materialize_permissions();
+        // 纯判定矩阵跨平台执行，令牌探测与副本 DACL 断言在 Windows 内部再分支。
+        test_relaunch_api_selection();
 #ifdef _WIN32
         test_apply_cross_volume();
         test_apply_non_ascii_install_root();

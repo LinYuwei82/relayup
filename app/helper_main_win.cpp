@@ -103,8 +103,16 @@ HANDLE desktop_user_token()
     HANDLE token = nullptr;
     HANDLE primary = nullptr;
     if (OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &token)) {
-        (void)DuplicateTokenEx(token, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
-                               TokenPrimary, &primary);
+        // 显式掩码而非 MAXIMUM_ALLOWED：两条重启 API 的前置条件在源头固定且可审计
+        // （AssignPrimary/Query 供 CreateProcessAsUserW，AdjustDefault 供令牌副本改写默认
+        // DACL，Impersonate/Duplicate 供再复制）。缺权时复制即失败并按拒绝处理。
+        const DWORD access = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY |
+                             TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID | TOKEN_IMPERSONATE;
+        if (!DuplicateTokenEx(token, access, nullptr, SecurityImpersonation, TokenPrimary,
+                              &primary))
+            std::cerr << "复制桌面用户令牌失败（GetLastError=" << GetLastError() << "）\n";
+    } else {
+        std::cerr << "打开 shell 进程令牌失败（GetLastError=" << GetLastError() << "）\n";
     }
     if (token != nullptr)
         CloseHandle(token);

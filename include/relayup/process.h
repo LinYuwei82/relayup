@@ -19,9 +19,12 @@ std::uint64_t current_pid();
 struct SpawnCredentials {
     std::optional<std::uint32_t> uid;
     std::optional<std::uint32_t> gid;
-    // 仅 Windows：客户端主令牌句柄，用 CreateProcessAsUserW 跨会话以桌面用户身份重启
-    // （要求服务账户持 SeAssignPrimaryToken/SeImpersonate/SeIncreaseQuota；
-    // CreateProcessWithTokenW 只会把子进程放进服务自己的会话 0，不可用）。
+    // 仅 Windows：桌面用户的主令牌句柄，用于以该用户身份重启应用。重启 API 由本进程
+    // （特权助手）自身令牌的特权与所在会话决定，选择规则与理由见
+    // docs/win-relaunch-token-privileges.md §2：
+    //   持 SeAssignPrimaryToken → CreateProcessAsUserW（跨会话，服务模式走这条）；
+    //   否则在交互会话用 CreateProcessWithTokenW（一次性 UAC 路径；子进程留在调用方会话，
+    //   故服务/会话 0 不可用）；两者皆不成立则拒绝并回滚，不做静默降级。
     void *windows_token = nullptr;
 };
 
@@ -30,6 +33,9 @@ using SpawnEnvironment = std::vector<std::pair<std::string, std::string>>;
 struct SpawnedProcess {
     std::uint64_t pid = 0;
     std::string start_id;
+    // 仅 Windows 的令牌重启分支填充实际使用的 API 名（create-process-as-user /
+    // create-process-with-token），供调用方写入工作目录日志作验收证据；其余路径为空。
+    std::string relaunch_api;
 };
 
 // 启动一个脱离父进程的进程，并返回 PID + 启动标识，避免恢复时误认复用 PID。

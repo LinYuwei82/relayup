@@ -75,6 +75,16 @@ SpawnCredentials spawn_credentials(const ApplyPolicy &policy)
     return credentials;
 }
 
+void append_platform_log(const ApplyPolicy &policy, const std::string &line);
+
+// 重启 API 由令牌特权与会话选择，验收要看实际落到了哪条分支。
+void append_relaunch_audit(const detail::InstallTransaction &transaction,
+                           const SpawnedProcess &spawned)
+{
+    if (!spawned.relaunch_api.empty())
+        append_platform_log(transaction.policy, "relaunch api=" + spawned.relaunch_api);
+}
+
 Result<void> relaunch_old(detail::InstallTransaction &transaction)
 {
     const auto exe = detail::transaction_executable(transaction);
@@ -86,6 +96,7 @@ Result<void> relaunch_old(detail::InstallTransaction &transaction)
                                      health_environment(transaction, false));
     if (!spawned)
         return spawned.error();
+    append_relaunch_audit(transaction, spawned.value());
     return {};
 }
 
@@ -243,6 +254,7 @@ Result<void> finish_health(detail::InstallTransaction &transaction)
                                      health_environment(transaction, true));
     if (!spawned)
         return rollback_with_error(transaction, spawned.error());
+    append_relaunch_audit(transaction, spawned.value());
     transaction.journal.child_pid = spawned.value().pid;
     transaction.journal.child_start_id = spawned.value().start_id;
     auto saved = detail::save_transaction(transaction, "health_wait");
