@@ -411,6 +411,17 @@ function Invoke-Case {
   }
   $rxAfterRoot = @(Get-ReadExecuteSidSet $install)
   $rxAfterApp = @(Get-ReadExecuteSidSet (Join-Path $install 'MyApp.exe'))
+  # An empty pre-snapshot proves nothing: Get-ReadExecuteSidSet returns an empty set when
+  # Get-Acl fails, so without this guard both lost* comparisons and the Users clause below
+  # would pass vacuously. Under this harness the install root always carries at least
+  # SYSTEM/Administrators read+execute (inherited from the temp ancestor), so empty means
+  # the probe failed, not that the face is genuinely bare.
+  if ($rxBeforeRoot.Count -eq 0) {
+    $problems += 'install root read/execute set empty before swap (Get-Acl probe failed?)'
+  }
+  if ($rxBeforeApp.Count -eq 0) {
+    $problems += 'installed MyApp.exe read/execute set empty before swap (Get-Acl probe failed?)'
+  }
   $lostRoot = @($rxBeforeRoot | Where-Object { $rxAfterRoot -notcontains $_ })
   $lostApp = @($rxBeforeApp | Where-Object { $rxAfterApp -notcontains $_ })
   if ($lostRoot.Count -gt 0) {

@@ -574,6 +574,11 @@ try {
     $successProblems += 'landed MyApp.exe has no Users allow ACE (transaction acl not replayed)'
   }
   $stagedUsers = [regex]::Match($relaunchAuditText, 'transaction acl staged: [^\r\n]*users=(\S+)')
+  # 行在但 users= 取不出来＝审计串形状漂移，必须红：否则这条强判据静默退化成
+  # "只要写了那行就算过"，users=absent 永远查不出来。
+  if (-not $stagedUsers.Success) {
+    $successProblems += 'transaction acl staging line carries no users= field (audit format drift?)'
+  }
   if ($stagedUsers.Success -and $stagedUsers.Groups[1].Value -eq 'absent') {
     $successProblems += 'transaction acl staging recorded users=absent'
   }
