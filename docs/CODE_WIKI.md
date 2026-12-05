@@ -3,7 +3,7 @@
 > 面向开发者与维护者的代码知识库：覆盖架构、模块职责、关键类型与函数、依赖关系、核心流程、构建测试和扩展入口。
 >
 > - 仓库：`relayup`
-> - 分析基线：`main` 分支提交 `844e62c`，已纳入 journal / helper / 保留清单及配置形状校验改动
+> - 分析基线：`main` 分支提交 `578204c`，即 `v0.5.1` tag 所指提交
 > - CMake 工程版本：`0.5.1`
 > - 协议世代：journal schema **4**、helper protocol **4**、health protocol **2**、C ABI **5**、RLDP2、统一信封 v1
 > - 文档日期：2026-12-05
@@ -15,6 +15,8 @@
 > **版本注意（2026-12-05 真机轮追记，issue #8 结清）**：上一段里"仍然成立"的分层已被后续事实取代，按追加留档——同一台 Windows 真机在 0.5.0 口径二进制上跑绿了三轮：服务模式命名管道 E2E（journal `schema: 4` 的 `committed` 终态、握手回帧 `relayup: 4`、带一条 `preserved_paths` 条目且负载同路径给不同内容的完整上限生效路径，含恢复任务 `--preserve` 转发与提交后 old 侧摘除）、一次性 UAC 真人同意轮（`api=create-process-with-token` + `adjusted=1` + `assign_primary=未授予`，同轮 `transaction acl staged: users=0x001200a9`）、三阶段安装器剧本（负例未签名客户端 `exit=8`、正向 ACL 定型、同一条 WithToken 审计，但该轮客户端继承提权令牌、未触发同意框）。因此 v4 协议位不再是"只有 CI 与 `ctest`"，WithToken 分支在 0.5.0 口径上也有了成功样本。边界保留：各案样本量一轮、未进默认 CI，三阶段轮不构成 UAC 同意证据，且**发布资产仍取自 tag `3654907`**——tag 之后的 `6507050`（`relaunch_exe` 按 UTF-8 建 path、`relaunch_args` 严判）不在这批资产里。分析基线随之移到 `844e62c`。
 >
 > **版本注意（2026-12-05 收口追记，勘上一段标题）**：上一段标题里的"issue #8 结清"当时仅指 **Windows 上限生效主路径**结清，逐项结算已发在 issue 评论里。该 issue 原列三项残证据，其中两项已在同日晚些的真机轮补上（`tests/e2e/run_windows_v4_boundaries.ps1`，0.5.0 口径二进制）：旧 schema 3／99 被拒＝`relayup_app --apply` 退出 5、`relayup.log` 给出「拒绝旧版或未知 journal schema」（精确等值判定，不是 JSON 解析失败）；`preserved re-carry` 注入＝`RELAYUP_TEST_CRASH_POINT=preserve-copy` 让 updater 硬退出后抹掉 `new/` 侧两个载体，`relayup_boot --recover-pending --preserve` 从 `old/` 侧补搬并记该行、终态 `committed` 且装上的仍是旧内容；两侧同失的负例同轮判红（`保留项的载体与原件均已丢失`、`rolled_back`、包内容未换入）。**仍缺的一项＝macOS／Linux 带 `--preserve` 条目的服务模式安装轮**（需系统级安装的放行）。另裁一条：`6507050` 随 **v0.5.1** 发布，`v0.5.0` 的 tag 与已发资产**不重切**，因此本文与发行说明中"发布资产取自 `3654907`"的口径长期成立。
+>
+> **版本注意（2026-12-05 v0.5.1 发布链追记）**：分析基线移到发布提交 `578204c`（annotated tag `v0.5.1` 所指，GitHub 与 Gitee 两端已核到同点），上面的工程版本行随之为 `0.5.1`。本版**不改任何协议位号**，改动面都在协议之外：`6507050` 把 `relaunch_exe` 在校验／换入／备份三条路径上共七处 `std::filesystem::path` 构造改走 `path_from_utf8`（Windows 码页下非 ASCII 目标会被解成另一条名字，且失败点在 journal 提交之后），并让助手配置的 `relaunch_args` 与 v0.5.0 的 `preserved_paths` 走同一条严判线（非数组／非字符串项从静默跳过改为判红并点名下标，显式 `null` 等同缺键）；`54e8523` 给三平台卸载脚本加固定的一行后置核对与数据清理开关（Windows `-PurgeData`、macOS／Linux `--purge-data`），服务凭据改为无条件删除，但当机仍注册着其它 relayup helper 服务时保留并写明原因——`install-helper.ps1` 为每个 helper 账户复用同一份机器级 DPAPI 文件。验证等级新增两处真机收口：v4 边界两案与卸载后置两轮均有 Windows 真机样本（各一轮、未进默认 CI）；仍缺 macOS／Linux 带 `--preserve` 条目的服务模式安装轮、两平台 `--purge-data` 的带 root 卸载轮，以及非 ASCII `relaunch_exe` 的 Windows 真机落盘样本。逐项口径见 [release-notes/v0.5.1.md](release-notes/v0.5.1.md) 与 issue #7／#8 的 dated 追记。
 
 ---
 
@@ -1308,7 +1310,7 @@ public:
 
 以下内容来自当前代码与项目手册，使用时应按最新 CI/真机记录复核：
 
-- journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；发布链已落地（`project(...)` 版本 `0.5.0`、`docs/release-notes/v0.5.0.md`），不能再按 0.4.2 的行为解读，也不存在跨版本混部——0.4.2 及更早的二进制仍写 schema 3 / 发 helper v3 请求，与本代组件互拒。
+- journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；发布链已落地（`project(...)` 版本 `0.5.0`、`docs/release-notes/v0.5.0.md`），不能再按 0.4.2 的行为解读，也不存在跨版本混部——0.4.2 及更早的二进制仍写 schema 3 / 发 helper v3 请求，与本代组件互拒。其后的 `0.5.1` 是同协议位号的修复版（见 [release-notes/v0.5.1.md](release-notes/v0.5.1.md)），不改变本文对该世代的任何判定。
 - 原生 WKWebView/WebView2 宿主嵌入和消息桥 E2E 在手册中标记为未完全验证；浏览器 `?demo=1` 只能证明页面本身。
 - 更新器自更新的旧 worker → 新 worker ack 交接缺少完整真实进程 E2E；已有签名和协议单元测试。
 - 多 CDN 故障转移和真实网络断点续传主要由假传输单测覆盖，真实公网演练不足。
