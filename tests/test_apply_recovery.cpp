@@ -1,4 +1,7 @@
 #include "test_support.h"
+
+#include "relayup/path_utf8.h"
+
 #include "fake_http.h"
 
 namespace relayup_tests {
@@ -715,6 +718,145 @@ void test_backup_cleanup()
         CHECK(std::filesystem::exists(old) == (keep != 0));
         remove_tree(fixture.root);
     }
+}
+
+// #5 门禁：安装根之内的工作区/暂存区会被整根改名搬走，必须在策略校验就拒。
+// 反向（安装根在 work_root 内）是宿主自愿选择，不在拒绝范围，故也要证它绿。
+void test_apply_layout_gate()
+{
+    {
+        auto fixture = make_apply_fixture("layout-gate-work-inside");
+        fixture.policy.work_root = fixture.install / "work";
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        if (gated.ok())
+            std::cerr << "work_root 在安装根内未被拒绝\n";
+        CHECK(!gated.ok());
+        CHECK(!gated.ok() && gated.error().code == relayup::ErrorCode::InvalidState);
+        // 消息要带两个路径的 UTF-8 原文，否则宿主不知道自己指的是哪一对。
+        CHECK(!gated.ok() && gated.error().message.find("work_root") != std::string::npos);
+        CHECK(!gated.ok() && gated.error().message.find(relayup::path_to_utf8(fixture.install)) !=
+                                 std::string::npos);
+        // 光校验不够：真实 apply 入口同样必须拒，且不留半成品。
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        CHECK(!applied.ok());
+        remove_tree(fixture.root);
+    }
+    {
+        auto fixture = make_apply_fixture("layout-gate-staging-equal");
+        // 同一目录算违规：它一样会被 rename 进 old/。
+        fixture.policy.staging_root = fixture.install;
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        CHECK(!gated.ok());
+        CHECK(!gated.ok() && gated.error().message.find("staging_root") != std::string::npos);
+        remove_tree(fixture.root);
+    }
+    {
+        auto fixture = make_apply_fixture("layout-gate-staging-inside");
+        fixture.policy.staging_root = fixture.install / "nested" / "staging";
+        CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
+        remove_tree(fixture.root);
+    }
+    {
+        // 反向：安装根在 work_root 之内是宿主自愿，不得误伤。
+        auto fixture = make_apply_fixture("layout-gate-parent-work");
+        fixture.policy.work_root = fixture.root / "outer";
+        fixture.policy.install_root = fixture.policy.work_root / "install";
+        fixture.policy.staging_root = fixture.root / "staging";
+        std::filesystem::create_directories(fixture.policy.install_root);
+        write_text(fixture.policy.install_root / fake_relaunch_name(), "worker");
+        copy_fake_worker(fixture.policy.install_root / fake_relaunch_name());
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        if (!gated.ok())
+            std::cerr << "反向布置被误拒：" << gated.error().message << "\n";
+        CHECK(gated.ok());
+        remove_tree(fixture.root);
+    }
+    {
+        // 前缀同形不是包含：string().find() 会在这里误判，lexically_relative 不会。
+        auto fixture = make_apply_fixture("layout-gate-prefix");
+        fixture.policy.work_root = fixture.root / "install-sibling" / "work";
+        std::filesystem::create_directories(fixture.policy.work_root);
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        if (!gated.ok())
+            std::cerr << "安装根同名前缀的兄弟目录被误拒：" << gated.error().message << "\n";
+        CHECK(gated.ok());
+        remove_tree(fixture.root);
+    }
+}
+
+// #5 可观测：换入前的一行疑似数据计数（只记不搬）与备份删除失败行。
+void test_apply_landed_data_probe()
+{
+    {
+        auto fixture = make_apply_fixture("landed-probe-hit");
+        write_text(fixture.install / "app.db", "db");
+        write_text(fixture.install / "state.json", "{}");
+        write_text(fixture.install / "settings.INI", "k=1"); // 大小写不敏感
+        write_text(fixture.install / "notes.txt", "not counted");
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        const auto log = read_text(fixture.work / "relayup.log");
+        const auto line = log.find("landed tree data probe:");
+        if (line == std::string::npos)
+            std::cerr << "缺少换入前数据探测行，日志：" << log << "\n";
+        CHECK(line != std::string::npos);
+        // 命中三项，且 .txt 不计入（后缀表按设计只覆盖疑似数据形状）。
+        CHECK(line != std::string::npos &&
+              log.find("files=3 capped=0", line) != std::string::npos);
+        // 只记不搬：探测本身不得改变换入结果，旧根仍在 old/ 而不是被就地清走。
+        CHECK(std::filesystem::exists(fixture.install / "new.txt"));
+        remove_tree(fixture.root);
+    }
+    {
+        // 无命中也要成行：缺行与计数为零是两回事，后者才是"扫过了但没有"。
+        auto fixture = make_apply_fixture("landed-probe-zero");
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        const auto log = read_text(fixture.work / "relayup.log");
+        CHECK(log.find("landed tree data probe: files=0 capped=0") != std::string::npos);
+        remove_tree(fixture.root);
+    }
+#ifndef _WIN32
+    {
+        // 备份删不干净时必须留一行：过去 remove_entity 吞掉 error_code，堆积无人知晓。
+        // 触发方式是在旧安装根里放一个不可 unlink 子项的目录（缺写权），换入后它随
+        // 旧根一起进 old/，keep_backups=0 的清理就会在 remove_all 里拿到 EACCES。
+        auto fixture = make_apply_fixture("landed-remove-failed");
+        fixture.policy.keep_backups = 0;
+        const auto locked = fixture.install / "locked";
+        write_text(locked / "hold.txt", "hold");
+        std::error_code ec;
+        std::filesystem::permissions(locked, std::filesystem::perms::owner_write,
+                                    std::filesystem::perm_options::remove, ec);
+        CHECK(!ec);
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        const auto old = relayup::transaction_root_for(fixture.policy,
+                                                      fixture.binding.journal.update_id) / "old";
+        const auto log = read_text(fixture.work / "relayup.log");
+        const auto failed = log.find("entity remove failed:");
+        if (failed == std::string::npos)
+            std::cerr << "缺少删除失败行，日志：" << log << "\n";
+        CHECK(failed != std::string::npos);
+        CHECK(failed != std::string::npos &&
+              log.find(relayup::path_to_utf8(old), failed) != std::string::npos);
+        // 可观测不改判：清理失败既不回滚也不报错，旧根仍留在原地等下一轮。
+        CHECK(std::filesystem::exists(old));
+        std::filesystem::permissions(old / "locked", std::filesystem::perms::owner_write,
+                                    std::filesystem::perm_options::add, ec);
+        remove_tree(fixture.root);
+    }
+#endif
 }
 
 void test_manager_single_file_stage()

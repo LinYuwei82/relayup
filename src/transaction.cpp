@@ -2,6 +2,7 @@
 
 #include "relayup/helper_protocol.h"
 #include "relayup/isolation.h"
+#include "relayup/path_utf8.h"
 #include "relayup/random.h"
 #include "relayup/sha256.h"
 
@@ -96,6 +97,23 @@ Result<void> check_safe_relative(const std::filesystem::path &relative)
     return {};
 }
 
+// candidate 是否落在 install_root 之内（同一目录算在内：它同样会被整根改名搬走）。
+// 用 lexically_relative 而不是 string().find()：后者把 C:\a 与 C:\ab 判成包含关系。
+bool nested_within(const std::filesystem::path &install_root,
+                   const std::filesystem::path &candidate)
+{
+    if (candidate.empty())
+        return false;
+    const auto relative = candidate.lexically_relative(install_root);
+    // 无相对结果＝两者不同根；绝对/带根同理落在安装根之外。
+    if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
+        relative.has_root_directory())
+        return false;
+    const auto first = relative.begin();
+    // 同目录的相对结果是 "."；以 ".." 开头才是走出去。
+    return first == relative.end() || *first != "..";
+}
+
 Result<void> mirror_journal(detail::InstallTransaction &transaction)
 {
     auto written = write_journal(transaction.journal, transaction.journal_path);
@@ -164,6 +182,21 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
         return make_error(ErrorCode::InvalidState, "work_root 必须是绝对路径", "apply");
     if (!policy.staging_root.empty() && !policy.staging_root.is_absolute())
         return make_error(ErrorCode::InvalidState, "staging_root 必须是绝对路径", "apply");
+    // 安装根之内的工作区/暂存区会被整根改名搬走：交接 journal 与防降级状态随旧根一起
+    // 进 old/，表现为"更新成功但状态找不到"。反向（安装根在 work_root 内）是宿主自愿
+    // 的目录选择，危险方向只有这一支，故不判。
+    if (nested_within(policy.install_root, policy.work_root))
+        return make_error(ErrorCode::InvalidState,
+                          "work_root 不得位于 install_root 之内：" +
+                              path_to_utf8(policy.work_root) + " 在 " +
+                              path_to_utf8(policy.install_root) + " 之内",
+                          "apply");
+    if (nested_within(policy.install_root, policy.staging_root))
+        return make_error(ErrorCode::InvalidState,
+                          "staging_root 不得位于 install_root 之内：" +
+                              path_to_utf8(policy.staging_root) + " 在 " +
+                              path_to_utf8(policy.install_root) + " 之内",
+                          "apply");
     if (!policy.payload_path.empty() && !policy.payload_path.is_absolute())
         return make_error(ErrorCode::InvalidState, "payload_path 必须是绝对路径", "apply");
     auto safe = check_safe_relative(std::filesystem::path(policy.relaunch_exe));

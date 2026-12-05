@@ -7,11 +7,14 @@
 #include "relayup/sha256.h"
 #include "update_state.h"
 
-#ifdef _WIN32
-#include "transaction_acl_internal.h"
-
+#include <array>
+#include <cctype>
 #include <fstream>
 #include <iostream>
+#include <string_view>
+
+#ifdef _WIN32
+#include "transaction_acl_internal.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -149,10 +152,9 @@ Result<std::string> digest_path(const std::filesystem::path &path, bool file)
     return file ? sha256_file(path) : sha256_tree(path);
 }
 
-#ifdef _WIN32
-// 落地权审计：与恢复扫描的 report_recover_scan 同规则——stderr 为保证通道，
-// work_root/relayup.log 尽力追加。缺这行等于该分支未被真机验证过。
-void report_transaction_acl(const ApplyPolicy &policy, const std::string &line)
+// 事务侧可观测行：与恢复扫描的 report_recover_scan 同规则——stderr 为保证通道，
+// work_root/relayup.log 尽力追加（父目录不存在就放弃，不为记日志顺手建目录）。
+void report_transaction_note(const ApplyPolicy &policy, const std::string &line)
 {
     std::cerr << "[relayup] " << line << '\n';
     if (policy.work_root.empty())
@@ -162,6 +164,8 @@ void report_transaction_acl(const ApplyPolicy &policy, const std::string &line)
         output << line << '\n';
 }
 
+#ifdef _WIN32
+// 落地权审计：缺这行等于该分支未被真机验证过。
 // 换入前把安装根的应然访问权显式落到新载体：同卷 rename 保留载体自身的安全描述符、
 // 不按新父重算继承（docs/win-transaction-file-acl.md §1 第 4 点），换入之后再改只能靠
 // 子进程或逐文件回填。失败一律 fail closed，不把"桌面用户起不来"留给重启 API 的
@@ -176,7 +180,7 @@ Result<void> stage_landed_acl(const detail::InstallTransaction &transaction,
         const auto &fault = staged.error();
         // source/users/entries 在失败态无从得知（错误来自读、选、写任一环节），故标 unknown
         // 而不是"没有来源"；真正的原因放在 reason= 里原样带上，客户端与 relayup.log 同读一份。
-        report_transaction_acl(transaction.policy,
+        report_transaction_note(transaction.policy,
                                "transaction acl staged: source=unknown users=absent entries=0/0"
                                " inherit=0 failed=1 code=" +
                                    std::string(to_string(fault.code)) +
@@ -187,7 +191,7 @@ Result<void> stage_landed_acl(const detail::InstallTransaction &transaction,
                               "（原因：" + fault.message + "）",
                           "materialize", false, fault.sys_error);
     }
-    report_transaction_acl(transaction.policy,
+    report_transaction_note(transaction.policy,
                            "transaction acl staged: " + staged.value().audit);
     return {};
 }
@@ -304,10 +308,17 @@ bool entity_exists(const std::filesystem::path &path)
     return std::filesystem::exists(path, ec) && !ec;
 }
 
-void remove_entity(const std::filesystem::path &path)
+// 删除失败过去完全静默：备份删不干净就长期堆积，且无人知晓。这里只补可观测——
+// 清理失败不改变任何返回码语义，事务成败不由它决定。
+void remove_entity(const std::filesystem::path &path, const ApplyPolicy &policy)
 {
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
+    if (!ec)
+        return;
+    report_transaction_note(policy, "entity remove failed: path=" + path_to_utf8(path) +
+                                        " sys=" + std::to_string(ec.value()) +
+                                        " reason=" + ec.message());
 }
 
 Result<void> rollback_tree(detail::InstallTransaction &transaction)
@@ -318,7 +329,7 @@ Result<void> rollback_tree(detail::InstallTransaction &transaction)
         return {};
     if (entity_exists(install)) {
         if (entity_exists(transaction.rejected_path))
-            remove_entity(transaction.rejected_path);
+            remove_entity(transaction.rejected_path, transaction.policy);
         auto rejected = rename_same_volume(install, transaction.rejected_path);
         if (!rejected)
             return rejected.error();
@@ -338,7 +349,7 @@ Result<void> rollback_file(detail::InstallTransaction &transaction)
         return {};
     if (entity_exists(target)) {
         if (entity_exists(transaction.rejected_path))
-            remove_entity(transaction.rejected_path);
+            remove_entity(transaction.rejected_path, transaction.policy);
         auto rejected = rename_same_volume(target, transaction.rejected_path);
         if (!rejected)
             return rejected.error();
@@ -365,7 +376,7 @@ Result<void> materialize_transaction(InstallTransaction &transaction)
     auto saved = save_transaction(transaction, "materializing");
     if (!saved)
         return saved.error();
-    remove_entity(transaction.new_path);
+    remove_entity(transaction.new_path, transaction.policy);
     if (auto failed = fail_point("copy"); !failed)
         return failed.error();
     crash_point("copy");
@@ -378,6 +389,52 @@ Result<void> materialize_transaction(InstallTransaction &transaction)
     if (digest.value() != transaction.journal.artifact_sha256)
         return make_error(ErrorCode::HashMismatch, "安装卷内 payload 副本哈希不匹配", "materialize");
     return save_transaction(transaction, "ready");
+}
+
+// 换入前数一遍安装根内的"疑似宿主数据"。只记不搬：命中不等于保留义务，
+// 真正的保留由宿主登记 preserved_paths 决定；本行治的是"静默丢"这一半。
+constexpr std::size_t kDataProbeCap = 5000;
+
+void report_landed_tree_data(const detail::InstallTransaction &transaction)
+{
+    static constexpr std::array<std::string_view, 6> suffixes{
+        ".db", ".sqlite", ".sqlite-wal", ".ini", ".conf", ".json"};
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator cursor(
+        transaction.policy.install_root, std::filesystem::directory_options::skip_permission_denied,
+        ec);
+    if (ec) {
+        report_transaction_note(transaction.policy,
+                                "landed tree data probe: files=0 unreadable=1");
+        return;
+    }
+    std::size_t hits = 0;
+    bool capped = false;
+    const std::filesystem::recursive_directory_iterator end;
+    for (; cursor != end; cursor.increment(ec)) {
+        if (ec)
+            break;
+        std::error_code fec;
+        if (!cursor->is_regular_file(fec) || fec)
+            continue;
+        std::string name = path_to_utf8(cursor->path().filename());
+        for (auto &ch : name)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        for (const auto &suffix : suffixes) {
+            if (name.size() >= suffix.size() &&
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                ++hits;
+                break;
+            }
+        }
+        if (hits >= kDataProbeCap) {
+            capped = true;
+            break;
+        }
+    }
+    report_transaction_note(transaction.policy, "landed tree data probe: files=" +
+                                                    std::to_string(hits) +
+                                                    (capped ? " capped=1" : " capped=0"));
 }
 
 Result<void> swap_transaction(InstallTransaction &transaction)
@@ -396,6 +453,8 @@ Result<void> swap_transaction(InstallTransaction &transaction)
 
     if (transaction.journal.install_mode == "tree") {
         const auto &install = transaction.policy.install_root;
+        // 放在任何挪动之前：旧根此刻还完整挂在安装路径上。
+        report_landed_tree_data(transaction);
         if (entity_exists(transaction.new_path)) {
 #ifdef _WIN32
             // 换入前再定型一次：恢复路径可能接手旧版本 materialize 出的载体（未经定型），
@@ -412,7 +471,7 @@ Result<void> swap_transaction(InstallTransaction &transaction)
                         return backed.error();
                 } else {
                     if (entity_exists(transaction.rejected_path))
-                        remove_entity(transaction.rejected_path);
+                        remove_entity(transaction.rejected_path, transaction.policy);
                     auto rejected = rename_same_volume(install, transaction.rejected_path);
                     if (!rejected)
                         return rejected.error();
@@ -443,7 +502,7 @@ Result<void> swap_transaction(InstallTransaction &transaction)
                         return backed.error();
                 } else {
                     if (entity_exists(transaction.rejected_path))
-                        remove_entity(transaction.rejected_path);
+                        remove_entity(transaction.rejected_path, transaction.policy);
                     auto rejected = rename_same_volume(target, transaction.rejected_path);
                     if (!rejected)
                         return rejected.error();
@@ -533,8 +592,8 @@ Result<void> commit_transaction(InstallTransaction &transaction)
             return saved.error();
     }
     if (transaction.policy.keep_backups == 0)
-        remove_entity(transaction.old_path);
-    remove_entity(transaction.rejected_path);
+        remove_entity(transaction.old_path, transaction.policy);
+    remove_entity(transaction.rejected_path, transaction.policy);
     return {};
 }
 
