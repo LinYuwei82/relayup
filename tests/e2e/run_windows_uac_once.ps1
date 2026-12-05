@@ -363,14 +363,20 @@ if ($Phase -eq 'Finish') {
   # journal state (docs/win-relaunch-token-privileges.md §5.2, docs/win-transaction-file-acl.md
   # §5 判据 B). The staging area is deliberately granted no Users ACE above, so a green run
   # here means the landed entity got its access rights re-shaped, not inherited.
-  $helperLog = Join-Path $Root 'helper-work\relayup.log'
+  # Both audit lines are appended to policy.work_root, and the helper side has used two names
+  # for that log across layouts, so scan every candidate instead of betting on one file.
   $aclLines = @()
   $relaunchLines = @()
-  if (Test-Path -LiteralPath $helperLog) {
-    $aclLines = @(Select-String -LiteralPath $helperLog -Pattern 'transaction acl staged:' |
-      ForEach-Object { $_.Line })
-    $relaunchLines = @(Select-String -LiteralPath $helperLog -Pattern 'relaunch ' |
-      ForEach-Object { $_.Line })
+  $helperLogs = @()
+  foreach ($name in @('relayup.log', 'relayup-helper.log')) {
+    $candidate = Join-Path $Root (Join-Path 'helper-work' $name)
+    if (Test-Path -LiteralPath $candidate) {
+      $helperLogs += $candidate
+      $aclLines += @(Select-String -LiteralPath $candidate -Pattern 'transaction acl staged:' |
+        ForEach-Object { $_.Line })
+      $relaunchLines += @(Select-String -LiteralPath $candidate -Pattern 'relaunch ' |
+        ForEach-Object { $_.Line })
+    }
   }
   $result = [ordered]@{
     Phase            = 'Finish'
@@ -380,6 +386,7 @@ if ($Phase -eq 'Finish') {
     JournalState     = $journalState
     AclStagingLines  = $aclLines
     RelaunchLines    = $relaunchLines
+    HelperLogs       = $helperLogs
     InstallRecords   = Get-TreeRecords $install
     HelperWork       = Get-TreeRecords (Join-Path $Root 'helper-work')
     ClientWork       = Get-TreeRecords (Join-Path $Root 'client-work')
@@ -394,8 +401,10 @@ if ($Phase -eq 'Finish') {
   if (-not (Test-Path -LiteralPath (Join-Path $install 'new.txt'))) { $problems += 'install/new.txt missing' }
   if (Test-Path -LiteralPath (Join-Path $install 'old.txt')) { $problems += 'install/old.txt still present' }
 
-  if ($aclLines.Count -eq 0) {
-    $problems += 'no "transaction acl staged:" line in helper-work\relayup.log'
+  if ($helperLogs.Count -eq 0) {
+    $problems += 'no helper log under helper-work (neither relayup.log nor relayup-helper.log)'
+  } elseif ($aclLines.Count -eq 0) {
+    $problems += 'no "transaction acl staged:" line in the helper-work logs'
   } elseif ((($aclLines -join ' ') -match 'failed=1')) {
     $problems += 'transaction acl staging reported failed=1'
   } elseif ((($aclLines -join ' ') -match 'users=absent')) {
@@ -403,7 +412,7 @@ if ($Phase -eq 'Finish') {
   }
   $apiText = ($relaunchLines -join ' ')
   if ($apiText -notmatch 'relaunch api=') {
-    $problems += 'no "relaunch api=" line in helper-work\relayup.log'
+    $problems += 'no "relaunch api=" line in the helper-work logs'
   } elseif ($apiText -notmatch 'relaunch api=create-process-with-token') {
     # AsUser would mean the desktop token carried SeAssignPrimaryToken after all, so this
     # run does not cover the WithToken branch and 判据 B stays open.
