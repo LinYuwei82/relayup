@@ -345,7 +345,8 @@ Result<void> rollback_tree(detail::InstallTransaction &transaction)
 
 Result<void> rollback_file(detail::InstallTransaction &transaction)
 {
-    const auto target = transaction.policy.install_root / transaction.policy.relaunch_exe;
+    const auto target = transaction.policy.install_root /
+                        path_from_utf8(transaction.policy.relaunch_exe);
     if (!entity_exists(transaction.old_path) && entity_exists(transaction.new_path))
         return {};
     if (entity_exists(target)) {
@@ -548,7 +549,7 @@ Result<void> swap_transaction(InstallTransaction &transaction)
     if (transaction.journal.state != "applying")
         return {};
     auto links = reject_symlinks(transaction.policy.install_root,
-                                 std::filesystem::path(transaction.policy.relaunch_exe));
+                                 path_from_utf8(transaction.policy.relaunch_exe));
     if (!links)
         return links.error();
 
@@ -588,7 +589,8 @@ Result<void> swap_transaction(InstallTransaction &transaction)
             return make_error(ErrorCode::Internal, "事务实体不完整：install/new 均不存在", "recover");
         }
     } else {
-        const auto target = transaction.policy.install_root / transaction.policy.relaunch_exe;
+        const auto target = transaction.policy.install_root /
+                            path_from_utf8(transaction.policy.relaunch_exe);
         std::error_code ec;
         std::filesystem::create_directories(target.parent_path(), ec);
         if (ec)
@@ -706,14 +708,15 @@ Result<void> commit_transaction(InstallTransaction &transaction)
 
 std::filesystem::path transaction_executable(const InstallTransaction &transaction)
 {
-    return transaction.policy.install_root / transaction.policy.relaunch_exe;
+    return transaction.policy.install_root /
+           path_from_utf8(transaction.policy.relaunch_exe);
 }
 
 std::filesystem::path transaction_backup_executable(const InstallTransaction &transaction)
 {
     if (transaction.journal.install_mode == "file")
         return transaction.old_path;
-    return transaction.old_path / transaction.policy.relaunch_exe;
+    return transaction.old_path / path_from_utf8(transaction.policy.relaunch_exe);
 }
 
 } // namespace detail

@@ -202,11 +202,11 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
                           "apply");
     if (!policy.payload_path.empty() && !policy.payload_path.is_absolute())
         return make_error(ErrorCode::InvalidState, "payload_path 必须是绝对路径", "apply");
-    auto safe = check_safe_relative(std::filesystem::path(policy.relaunch_exe));
+    auto safe = check_safe_relative(path_from_utf8(policy.relaunch_exe));
     if (!safe)
         return safe.error();
     auto links = detail::reject_symlinks(policy.install_root,
-                                         std::filesystem::path(policy.relaunch_exe));
+                                         path_from_utf8(policy.relaunch_exe));
     if (!links)
         return links.error();
     // 保留清单走 journal 侧同一份平台中立形状判定（不用 relaunch_exe 的原生 path 校验：

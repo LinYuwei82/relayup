@@ -84,6 +84,32 @@ void test_helper_protocol()
     auto null_loaded = relayup::parse_helper_config(tamper_config("preserved_paths", nulled));
     CHECK(null_loaded.ok());
     CHECK(null_loaded.ok() && null_loaded.value().preserved_paths.empty());
+    // relaunch_args 走同一条严判线：静默跳过非字符串项会让转发给重启进程的参数比配置里少，
+    // 而失败点在 journal 提交之后，归因极难。
+    auto args_base = ceiling;
+    args_base.relaunch_args = {"--resume"};
+    const auto args_json = relayup::helper_config_json(args_base);
+    auto tamper_args = [&](const relayup::json::Value &value) {
+        auto node = relayup::json::parse(args_json);
+        CHECK(node.ok());
+        if (!node.ok())
+            return std::string{};
+        node.value().set("relaunch_args", value);
+        return relayup::json::dump(node.value(), 0);
+    };
+    CHECK(!relayup::parse_helper_config(
+        tamper_args(relayup::json::Value::make_string("--resume"))).ok());
+    relayup::json::Value args_mixed = relayup::json::Value::make_array();
+    args_mixed.children.push_back(relayup::json::Value::make_string("--resume"));
+    args_mixed.children.push_back(relayup::json::Value::make_number(1));
+    const auto args_error = relayup::parse_helper_config(tamper_args(args_mixed));
+    CHECK(!args_error.ok());
+    CHECK(!args_error.ok() &&
+          args_error.error().message.find("第 1 项") != std::string::npos);
+    const relayup::json::Value args_nulled;
+    auto args_null_loaded = relayup::parse_helper_config(tamper_args(args_nulled));
+    CHECK(args_null_loaded.ok());
+    CHECK(args_null_loaded.ok() && args_null_loaded.value().relaunch_args.empty());
 
     auto windows = config;
     windows.client_identifier.clear();

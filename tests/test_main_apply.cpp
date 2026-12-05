@@ -10,6 +10,7 @@ int main()
         test_resume_after_interruption();
         test_self_signed_certificate_rejected();
         test_apply_install_root_guard();
+        test_relaunch_exe_utf8();
         test_apply_layout_gate();
         test_apply_preserve_gate();
         test_apply_preserve_carry();

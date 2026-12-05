@@ -803,6 +803,7 @@ void test_spki_pinning();
 void test_self_update_ed25519();
 void test_self_update_version_shape();
 void test_apply_install_root_guard();
+void test_relaunch_exe_utf8();
 void test_apply_layout_gate();
 void test_apply_preserve_gate();
 void test_apply_preserve_carry();

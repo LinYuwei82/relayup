@@ -2,6 +2,8 @@
 
 #include "relayup/path_utf8.h"
 
+#include "transaction.h"
+
 #include "fake_http.h"
 
 namespace relayup_tests {
@@ -182,6 +184,39 @@ void test_apply_install_root_guard()
     }
 #endif
     remove_tree(fixture.root);
+}
+
+// relaunch_exe 承载 UTF-8 字节（仓库约定：std::string 一律 UTF-8，path 才是权威表示）。
+// Windows 上按码页建 path 时，中文段在 CP1252 下折叠成 '?'，而 '?' 不是合法文件名字符，
+// 于是换入后的执行目标与备份目标都指向另一条名字，重启校验与 exec 落在不存在的路上。
+void test_relaunch_exe_utf8()
+{
+    const auto root = make_temp("relaunch-exe-utf8");
+    const std::string relative = "\xe4\xb8\xad\xe6\x96\x87/app.exe"; // 中文/app.exe
+    const auto rel = relayup::path_from_utf8(relative);
+    relayup::detail::InstallTransaction transaction;
+    transaction.policy.product = "demo";
+    transaction.policy.install_root = root / "install";
+    transaction.policy.relaunch_exe = relative;
+    transaction.old_path = root / "transaction" / "old";
+    CHECK(relayup::detail::transaction_executable(transaction) ==
+          transaction.policy.install_root / rel);
+    CHECK(relayup::detail::transaction_backup_executable(transaction) ==
+          transaction.old_path / rel);
+
+    // 真实形要在盘上找得到：反向锚是码页形根本落不了盘。
+    std::error_code ec;
+    std::filesystem::create_directories(transaction.policy.install_root, ec);
+    CHECK(!ec);
+    std::filesystem::create_directories(
+        transaction.policy.install_root / rel.parent_path(), ec);
+    CHECK(!ec);
+    write_text(transaction.policy.install_root / rel, "exe");
+    CHECK(std::filesystem::exists(relayup::detail::transaction_executable(transaction)));
+    // 校验侧同源：非 ASCII 的 relaunch_exe 不得因解码差异被判非法。
+    const auto validated = relayup::validate_apply_policy(transaction.policy);
+    CHECK(validated.ok());
+    remove_tree(root);
 }
 
 void test_apply_committed_idempotent()

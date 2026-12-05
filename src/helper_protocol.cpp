@@ -29,7 +29,7 @@ Result<void> validate_helper_config(const HelperConfig &config)
         return make_error(ErrorCode::InvalidState, "拒绝把根目录作为安装根", "helper");
     if (!config.work_root.empty() && !config.work_root.is_absolute())
         return make_error(ErrorCode::InvalidState, "助手 work_root 必须是绝对路径", "helper");
-    const std::filesystem::path relaunch(config.relaunch_exe);
+    const auto relaunch = path_from_utf8(config.relaunch_exe);
     if (relaunch.empty() || relaunch.is_absolute() || relaunch.lexically_normal() != relaunch)
         return make_error(ErrorCode::InvalidState, "助手 relaunch_exe 必须是安全相对路径", "helper");
     for (const auto &part : relaunch) {
@@ -101,9 +101,19 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
         for (const auto &key : keys->children)
             if (key.is_string()) config.manifest_public_keys.push_back(key.string);
     }
-    if (const auto *args = root.find("relaunch_args"); args && args->is_array()) {
-        for (const auto &arg : args->children)
-            if (arg.is_string()) config.relaunch_args.push_back(arg.string);
+    // relaunch_args 与保留清单同一条严判线：静默跳过非字符串项会让转发给重启进程的
+    // 参数比运维写下的少，而重启侧的失败点在 journal 提交之后，归因极难。显式 null 等同缺键。
+    if (const auto *args = root.find("relaunch_args");
+        args && args->type != json::Value::Type::Null) {
+        if (!args->is_array())
+            return make_error(ErrorCode::InvalidState, "助手 relaunch_args 必须是数组", "helper");
+        for (std::size_t i = 0; i < args->children.size(); ++i) {
+            if (!args->children[i].is_string())
+                return make_error(ErrorCode::InvalidState,
+                                  "助手 relaunch_args 第 " + std::to_string(i) + " 项不是字符串",
+                                  "helper");
+            config.relaunch_args.push_back(args->children[i].string);
+        }
     }
     // 上限键的形状要严判：脚本侧序列化退化成标量或混进非字符串项时，宽松解析会把上限
     // 静默丢成空——运维以为授权面写好了，实际整条保留链在用户点更新时才判红。这里红在
