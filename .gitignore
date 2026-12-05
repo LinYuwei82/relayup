@@ -2,5 +2,6 @@
 /build*/
 /cmake-build-*/
 /dist/
+.scratch/
 .DS_Store
 *.swp
