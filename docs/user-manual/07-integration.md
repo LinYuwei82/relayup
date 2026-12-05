@@ -145,8 +145,8 @@ relayup_app --apply "$work/journal-<update_id>.json" \
   stage 阶段判红，不会静默忽略。
 - 包内与保留项同名时，旧内容让位给包内条目再被旧内容覆盖，最终以旧内容为准。
 - 服务模式（helper）的可申请集上限来自受保护的 `HelperConfig.preserved_paths`，不由请求或 journal
-  决定；越权条目在打开事务时判红。当前安装脚本没有对应参数，需在装完后按受保护配置手工维护并重启
-  helper。
+  决定；越权条目在打开事务时判红。安装脚本侧用 `--preserve <relative>`（Windows 为 `-Preserve`，
+  可重复）声明；已装好的部署要改上限，仍按受保护配置手工编辑并重启 helper。
 - 原件的删除排在事务 `committed` 之后，所以回滚仍是纯树改名，不需要反向搬运。
 
 字段语义、两段式搬运与崩溃恢复矩阵见 [docs/v4-protocol.md](../v4-protocol.md) §3–§4。

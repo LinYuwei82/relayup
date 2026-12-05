@@ -1077,6 +1077,11 @@ Windows 真机已验证服务命名管道真实替换（成功提交与健康失
 **该路径不得位于安装根内**：更新应用时安装根会被整体替换，放在其中的更新器会一起被覆盖，
 helper 也就无法再信任一个会被应用更新改写的镜像。
 
+`-Preserve "data\app.db"`（可重复）声明服务模式的保留清单上限：脚本把它写进受保护的
+`relayup-helper.json`，并以同样的 `--preserve` 转发给 `relayup_boot --recover-pending` 计划任务。
+两侧上限必须一致——boot 侧漏配会让重启后的恢复把 helper 已授权的 journal 判成越权。绝对、盘符/UNC
+与 `.`/`..` 组件在写盘前拒，最终判定仍是 `relayup_helper --check`。
+
 - 安装脚本创建专用本地低权账户（默认 `relayup-helper`，不在 Administrators），授予
   `SeServiceLogonRight`、`SeImpersonatePrivilege`、`SeAssignPrimaryTokenPrivilege`、
   `SeIncreaseQuotaPrivilege`；只对安装根与工作根授予写权限，helper 目录只读。
@@ -1133,6 +1138,8 @@ sudo platform/macos/install-helper.sh \
 - 脚本先 `codesign --verify --strict`，再执行 `relayup_helper --check` 自检配置，
   然后复制到 `/Library/PrivilegedHelperTools/com.relayup.helper`，渲染
   `/Library/LaunchDaemons/com.relayup.helper.plist` 并 `launchctl bootstrap`。
+- `--preserve data/app.db`（可重复）声明服务模式的保留清单上限，脚本把它与其它参数一起渲染进
+  plist 的 `ProgramArguments`；形状在写盘前判，最终判定仍是 `relayup_helper --check`。
 - plist 的 `MachServices` 注册服务名；`--relaunch-uid/gid` 由脚本按 `/dev/console`
   登录用户生成，避免助手以 root 身份启动 GUI。root 运行助手、普通用户运行应用。
 - 每个 XPC 连接先用 Security 框架校验客户端 `identifier` / Team ID（`anchor apple generic`），
@@ -1174,6 +1181,8 @@ sudo platform/linux/install-helper.sh \
 - 脚本安装 `/usr/local/libexec/relayup/relayup_helper`，写入 `/etc/relayup/helper.json`，
   安装 `relayup-helper.service` 并 `systemctl enable --now`；`RuntimeDirectory=relayup`
   创建 `/run/relayup`。
+- `--preserve data/app.db`（可重复）声明服务模式的保留清单上限，写进 `helper.json` 的
+  `preserved_paths`；形状在写盘前判，最终判定仍是 `relayup_helper --check --config`。
 - 协议与 macOS/Windows 相同，只是传输改为 4 字节大端长度前缀 + JSON 的 Unix socket；
   默认 `/run/relayup/helper.sock`（配置里的 `service_name`）。
 - 助手用 `SO_PEERCRED` 校验客户端 uid：允许 root 与配置的 `relaunch_uid`；
@@ -1217,9 +1226,10 @@ sudo platform/linux/install-helper.sh \
 - **v3 是统一信封台阶**（0.4.0）：不再接受 v2 形态清单（内嵌 `signature` / `signature_url`），
   也不兼容 RLDP1 与旧健康文件；台阶记录见
   [v3-protocol.md](docs/v3-protocol.md)。这些都是明确的版本边界，不会静默回退。
-- **保留清单只覆盖整树换入**：`preserved_paths` 的条目必须是安装根内安全相对路径规范形，单文件
-  产物带清单即在 stage 判红；服务模式的可申请集来自 `HelperConfig`，当前安装脚本没有对应参数，
-  需按受保护配置显式维护，见 [v4-protocol.md](docs/v4-protocol.md) §5。
+- **保留清单只覆盖整树换入**：`preserved_paths` 的条目必须是安装根内安全相对路径规范形（形状
+  判定跨平台同结论，不依赖原生 path 的绝对性视角），单文件产物带清单即在 stage 判红；服务模式
+  的可申请集来自 `HelperConfig` 上限，由安装脚本的 `--preserve` / `-Preserve` 写入并同步转发给
+  Windows 的 boot 恢复任务，见 [v4-protocol.md](docs/v4-protocol.md) §5。
 - **同权限攻击者不在普通模式保证范围内**：本地路径由可信 ApplyPolicy 提供，但普通用户模式不能抵御同权限
   本地攻击者篡改进程、配置或 staging；需要该威胁模型时必须使用特权 helper。
 - **单实例锁由内核释放**：POSIX 使用 `flock`，Windows 使用独占句柄；陈旧锁清理由恢复逻辑处理。

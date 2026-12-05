@@ -33,6 +33,11 @@ v4 **不读取 v3 journal，也不读取 v3 helper 请求**。旧数据会得到
    一脉相承：执行路径与授权从不进 journal。
 3. **条目必须是安装根内的安全相对路径规范形**。绝对、盘符/UNC、`..`、`.`、非规范形
    （含尾部分隔符）都拒；条目所在的父链带符号链接/reparse point 也拒（否则搬运穿链接）。
+   **形状判定不依赖平台原生的 path 视角**：Windows 的 `is_absolute()` 把无盘符的 `/example`
+   判成"相对当前盘"而非绝对，POSIX 的原生判定又看不出 `C:\x` 与 `\\server\x` 是绝对路径——
+   两侧各漏一半，漏下来的差异会让同一申请在不同平台上得到不同的成败与不同的 journal 字节。
+   所以绝对形先在字节层拒掉（前导 `/` 或 `\`、`X:` 盘符前缀），再叠加原生检查。
+   单字母加冒号（`x:`）在 POSIX 本是合法文件名，这里按盘符一并拒，换的是跨平台同结论。
    错误消息只报下标不回显原文：条目是宿主可控串，含换行会污染 `relayup.log`。
 
 ## 3. journal schema 4
@@ -86,9 +91,13 @@ tree 模式下，保留项只能在"旧安装根已挪成 `old/`、新树尚未�
 - `HelperConfig` 新增 `preserved_paths`（服务模式保留清单上限）。它进策略即进授权面：
   `helper_policy` 归一后交给 `ApplyPolicy`，journal 只能申请其子集。
 - 配置 JSON 始终写出该键（数组，与 `relaunch_args` 同风格），便于部署侧核对形状。
-- **上限的写入方仍是部署配置本身**：`install-helper.ps1` / `install-helper.sh` 目前没有对应的
-  命令行参数，只把 `relaunch_args` 一类字段落进 `helper.json`。服务模式要用保留清单，必须在
-  装完后按受保护配置手工补 `"preserved_paths": [...]` 并重启 helper；安装器自动写这个键属后续项。
+- **上限的写入方是部署配置，安装脚本已接通参数**：`install-helper.ps1 -Preserve`、
+  `install-helper.sh --preserve`、`install-helper.sh`（macOS，`--preserve` 进 LaunchDaemon 参数）
+  把它写进 `helper.json` 的 `preserved_paths` / 助手指命令行，`install-helper.ps1` 同时把同一份
+  清单转发给 `relayup_boot --recover-pending` 计划任务——**boot 与 helper 的上限必须一致**，
+  否则重启后的恢复会把 helper 已授权的 journal 判成越权。Windows 侧的读配置同样严判：
+  `preserved_paths` 若退化成标量或含非字符串项，`helper --check` 当场红，不会静默丢成空上限。
+  已装好的部署要改上限，仍按受保护配置手工编辑并重启 helper。
 - 客户端与 helper 必须成套升级：旧 helper 直接拒绝新请求，新 helper 拒绝旧请求。
 
 ## 6. 与 Windows 落地权的关系
