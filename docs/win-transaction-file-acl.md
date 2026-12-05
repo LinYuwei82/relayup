@@ -147,6 +147,19 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   `journal.state=committed`。判据 1（真人点同意）与 B 同轮可一并取。
 - **判据 C（负例）**：人为把"来源 DACL 读取"置空/让写 ACL 失败（scratch 副本，不进仓）时，
   必须看到 `transaction acl staged:` 失败行 + `rolled_back` + 客户端可读拒绝原因，而不是 `gle=5`。
+  - **2026-12-05 真机收口，两处形态按实测改述（原文保留不删）**：
+    ① **注入主体换成无特权旁路的账户**。本地用户模式跑不通：该机的 ssh/提权令牌上
+    `SeBackupPrivilege`/`SeRestorePrivilege`/`SeSecurityPrivilege` 均处于启用态，备份/还原语义绕过 DACL，
+    同一条 `icacls /deny` 加在安装根上**完全不生效**——探针读到拒绝项在位（`type=0x01` 首条）而
+    `GetNamedSecurityInfoW` 仍返回 0、用例照样 `committed`，负例是纯假绿。服务模式才是可判的主体：
+    helper 服务账户不在 Administrators、无备份特权。落点＝服务剧本的 scratch 副本，在 success 案派发前
+    `icacls <安装根> /deny "*<服务 SID>:(RC)"`，只撤 `READ_CONTROL`，目录列举与读执行不受影响，
+    于是任何拒绝唯一归因到 §3 的来源 DACL 读取（`stage_transaction_dacl` 在来源**读取失败**时立即返回错误，
+    不回落父目录——回落只存在于"安装根不存在"那一支）。
+    ② **终态是 `materializing` 而非 `rolled_back`**：定型在换入之前，安装根从未被改动，此刻没有可回的对象，
+    `rollback_transaction` 不适用（与 §7 判据 A 那条 `materializing` 自纠同源）。拒绝现场的实测形状：
+    `install/old.txt` 仍在位、`install/new.txt` 不存在、落地哈希仍是旧值、事务 `old/` 备份目录未创建、
+    客户端 exit 8。原文的 `rolled_back` 预期作废。
 - **单测**：§4 第 1 点的纯函数在任意平台穷举（含空 DACL、NULL DACL、仅 deny、无继承位、超上限 ACE 数）；
   Windows-only 的施加路径按姊妹文档惯例编译期断言锁常量，`windows-latest` Build 步骤出现该 TU
   的编译行才算覆盖（本地 mac 绿不算）。
@@ -225,6 +238,15 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   该剧本的安装根正是探针 ③ 那种纯继承形状，因此它同时是"修订后选择器不会 fail closed"的回归位。
   剧本侧无 relaunch，故 DACL 本身就是判据；PS 5.1 已在真机 `ParseFile` 过且读执行集合函数现场跑过
   （Git/Temp/relayup 三份形状的集合与预期一致），但**整剧本带新二进制的真跑仍待放行**。
+  - **2026-12-05 真跑已完成**（三案全绿、审计 `entries=5/5 inherit=5` 且无 `failed=1`，见 §7 末条）：
+    本条设的"回归位"预期成立——纯继承来源在修订后的选择器下不再被 fail closed。上一句的"仍待放行"作废，
+    原文保留不删。
+- **剧本取证卫生（未决，不属本方案缺陷）**：跨卷剧本的 `evidence\` 按 `-Root` 复用且**不自我清理**，
+  多次运行的 journal 快照、`relayup.log` 与 `FAILED.txt` 会堆在同一目录；`run.log` 也是追加式。
+  实测同一根下共存过四次运行，其中两份 12-04 的 `FAILED.txt` 与 12-05 的全绿结论同处一树——
+  只看目录里有没有 `FAILED.txt` 会把旧轮的失败误读成本轮红，反过来只看文件名也会把旧轮快照当新证据。
+  收敛方向（留给后续剧本改动）：每轮开一个带时间戳的子目录，或在准备阶段清 `evidence`；
+  取证侧的临时办法是按文件时间戳过滤后再归档。
 - **与 issue #2 的关系**：#2 的特权选择结论不变、不需要重开；本文只补"映像可读性"这一维。
 
 ## 7. 版本归属与记账
@@ -291,6 +313,10 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     见本节末条）；本条的 ② 两支（`install-acl-after.txt` 与 `install-exe-acl-after.txt`）随之落地。
     剩余真机轮＝判据 B（需人到显示器前点一次性 UAC 同意，与判据 1 同轮）与判据 C（撤权负例），
     外加跨卷剧本带新二进制真跑。历史待办原文保留不删。
+  - **2026-12-05 二次复核：判据 C 已收口、跨卷真跑已完成**（服务模式负例真机取到
+    `failed=1 code=PermissionDenied sys=5` 加内层 `reason=`，跨卷三案带新二进制全绿，均见本节末条；
+    §5 原文的 `rolled_back` 预期按实测改述为 `materializing`）。
+    剩余真机轮＝判据 B 与判据 1（同轮，需人到显示器前点一次性 UAC 同意）。
   **首跑前置门已满足**（run 47390734735 的 Build 步骤含该 TU 编译行，见上条）：该 TU 受 `_WIN32` 隔离，
   mac 本机从未编译过，本地绿不构成任何 Windows 侧证据；真机轮之前仍须以此为准，不得因"CI 绿"跳过 §5 的
   服务模式判据。
@@ -319,3 +345,40 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     错误带上内层原因——判据 C 要求"客户端可读拒绝原因"，初稿把内层消息整个丢弃。
   - 未证边界：上述两处改动中，`stage_landed_acl` 属 `_WIN32` 分支，mac 本机不参与编译；终证仍是
     `windows-latest` 出现该 TU 的编译行 + 判据 A 重跑（success 与 failure 两支都要求无 `failed=1`）。
+- **判据 C 负例（2026-12-05，Windows 真机服务模式）：来源 DACL 读不到时确实 fail closed，且拒绝可归因**。
+  - 布置：scratch 副本＝服务剧本原文加 9 行插桩（success 案派发前对安装根显式拒绝服务账户的 `(RC)`，
+    不带 OI/CI），插桩前后各 dump 一次 `icacls`。拒绝项落在 DACL 首位、先于该账户自身的 `(OI)(CI)(M)`
+    允许项，因此只有 `READ_CONTROL` 被遮蔽——读目录、读文件、换入本身不受影响。
+  - 审计现场（helper 侧 work 目录 `relayup.log`）字段依次为 `source=unknown`、`users=absent`、
+    `entries=0/0`、`inherit=0`、`failed=1`、`code=PermissionDenied`、`sys=5`、
+    `reason=读取访问权表失败：<安装根>（GetLastError=5）`。§4 第 4 点补的 `reason=` 在真机第一次被读到，
+    且内层消息确实随客户端可见错误一起出来：`无法为事务落地文件定型访问权：<new 树>（原因：读取访问权表失败：
+    <安装根>（GetLastError=5））`——判据 C 的"客户端可读拒绝原因"由这条满足。
+  - 拒绝发生在换入之前：`install/old.txt` 仍在位、`install/new.txt` 不存在、安装根可执行文件哈希仍是旧值、
+    事务 `old/` 备份目录未创建、客户端 exit 8、journal 停在 `materializing`。即 §5 ② 改述的形态。
+  - 同配置反证＝同日判据 A 重跑（同机、同一次构建产物、未插桩的原剧本）：同一条来源读取成功、
+    `users=0x001200a9`、无 `failed=1`、success 案 `committed`。两轮唯一变量就是那条拒绝 ACE，
+    故 `sys=5` 归因于撤权而非环境或构建漂移。
+  - 本轮 failure 案同时变红**不是回归**：拒绝项在 success 案之后未撤销，failure 案也停在 `materializing`，
+    预期的同卷 rename 失败根本没机会发生；判据 A 的 failure 支仍以插桩前那轮为准，本节不据此改写。
+  - 假绿/假红排除：helper 日志里 `apply failed via pipe: 助手协议版本不匹配` 来自 success 案的管道成帧探针
+    （客户端主动发 `{}`，由 `$Probe` 开关控制，failure 案不带），判据 A 对照轮同样出现该行且随后
+    `apply committed via pipe`，与本负例无关。
+  - 一轮作废的尝试记在 §5 ①：同样的注入先在**本地用户模式**做过，结果是"拒绝项逐条在位但读取仍成功、
+    用例照绿"——提权令牌的备份/还原特权绕过 DACL，那轮不构成任何交付证据，只作为主体选择的成因记录。
+    现场取证归档留在机外私有目录（含真机主机名与账户名，不入仓）。
+- **跨卷真跑（2026-12-05，带本轮二进制）：三案全绿，并首次实证"纯继承来源整份重放"这一支**。
+  - `run_windows_cross_volume.ps1` 自建 VHD、挂载 `V:\`、跑完卸载：`case=commit PASS`（
+    `materializing>ready>health_wait>health_passed>committed`）、`case=rollback PASS`、
+    `case=materialize PASS`（`fail_point=rename` → `rolled_back`），末尾 `CROSS_VOLUME_OK`、剧本退出码 0。
+  - 这一支的形状与服务模式轮相反：跨卷用例的安装根是**零显式条目、全部继承**的临时祖先形状
+    （`Administrators`/`SYSTEM`/`Users`/`Authenticated Users` 全带 `(I)`），正是 §4 第 1 点"整份重放"
+    要覆盖的那一支——只抄显式项会把这份 DACL 清空。三案审计均为
+    `transaction acl staged: source=install-root users=0x001200a9 entries=5/5 inherit=5`、无 `failed=1`；
+    换入后安装根带 3 条显式（含 `Users` 的 RX），落地 `MyApp.exe` 仍带 `Users:(I)(RX)`，
+    before/after 读执行集合无主体丢失（§5 防空转的 before 集非空断言同轮生效）。
+  - 取证边界（本轮踩到，记下来防误读）：跨卷剧本的证据目录**按 Root 复用且不自我清理**，同一个
+    `evidence\` 会堆叠多次运行的快照与 `FAILED.txt`。本次该根下共存四次运行（含二进制修复前那轮
+    的 `case=commit FAIL: final state rolled_back != committed`），归档时按文件时间戳滤掉了 19 个旧文件，
+    只留 08:33 一轮——判绿以 `run.log` 里带时间戳的 verdict 行为准，不看目录里是否残留 `FAILED.txt`。
+    这条不属于本方案的缺陷，是取证卫生，已单列进 §6 末条供后续剧本收敛（清理或按运行分目录）。
