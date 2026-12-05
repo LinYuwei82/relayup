@@ -146,10 +146,14 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 - 手册验证基线 0.5.0（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
   health protocol 2；RLDP2。schema 4 与 helper protocol 4 自本版起随二进制发布：0.4.2 及更早的二进制
   仍写 schema 3 / 发 helper v3 请求，与 0.5.0 的组件互拒，升级时主程序、更新器、helper 与配置需成套替换。
-- **验证等级要分开看**：v4 协议位（schema 4 / helper 4）的证据来自 CI 三平台矩阵与 `ctest`；本手册表中标
-  "真机"的 Windows 结论——落地访问权定型、服务模式判据 A/B/C、一次性 UAC 真人轮、三阶段剧本——都在
-  **0.4.2 口径的二进制**上取得，不带 v4 字段。保留清单带条目的上限生效路径（安装脚本 `-Preserve`/
-  `--preserve` → helper 配置 → 换入后旧内容保留）尚无真机样本，Windows 侧安装脚本还只经人工核对。
+- **验证等级要分开看**：v4 协议位（schema 4 / helper 4）的证据来自 CI 三平台矩阵与 `ctest`，并在
+  2026-12-05 的 0.5.0 口径真机轮补齐首次握手样本——服务模式管道 E2E 的回帧带 `relayup: 4`，终态 journal
+  带 `schema: 4` 且 `state: committed`。本手册表中标"真机"的更早 Windows 结论（落地访问权定型、服务模式
+  判据 A/B/C、一次性 UAC 真人轮、三阶段剧本）取自 0.4.2 口径的二进制，不带 v4 字段；其中服务模式与一次性
+  UAC 真人同意两轮已在 0.5.0 口径上重跑过，三阶段安装器剧本也重跑过，但该轮客户端在脚本内继承提权令牌、
+  未触发同意框，不得与真人同意轮合并成"UAC 已验"。保留清单带条目的上限生效路径（安装脚本
+  `-Preserve`/`--preserve` → helper 配置 → 换入后旧内容保留）已有真机样本，Windows 侧安装脚本与 E2E
+  剧本的真机 PS 5.1 `ParseFile` 均为 0 错；各案样本量一轮且未进默认 CI。
   各能力的具体依据见手册首页的验收状态表。
 - v3/v4 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

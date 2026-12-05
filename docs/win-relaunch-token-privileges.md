@@ -915,3 +915,12 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
   `service.credential` 262 B），无账户/任务/服务/画像目录。未删，等明令。这两件是卸载器在 v0.4.2
   之外的小残留，属 0.5.0 候选项（[v0.5.0-feed-and-layout-hardening.md](v0.5.0-feed-and-layout-hardening.md)
   §5 的落点与提交切分未含，若要收需先裁进范围）。
+
+> **追记（2026-12-05 晚，0.5.0 口径二进制）**：上面 §8 两行里"成功样本"的记账再补一格——同一台 Windows
+> 真机换成 0.5.0 口径（journal schema 4 / helper protocol 4）重编后，一次性 UAC 真人同意轮再次给出
+> `relaunch privilege acquire: assign_primary=未授予 … adjusted=1` ＋ `relaunch api=create-process-with-token`
+> ＋ journal `committed`（`schema: 4`、`revision 9`、客户端 exit 0），同轮 `transaction acl staged:
+> source=install-root users=0x001200a9 entries=3/3 inherit=0`；三阶段安装器剧本也重跑绿并带同一条 WithToken
+> 审计，但那轮客户端在脚本内继承提权令牌、`consent` 全程为 0，不构成同意框证据。判据归属不变：WithToken
+> 分支的成功同时依赖 #6 的副本掩码与事务落地文件的访问权（后者见 win-transaction-file-acl.md），单记其一
+> 都会把另一条链的验收丢掉。

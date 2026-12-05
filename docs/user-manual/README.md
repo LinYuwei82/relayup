@@ -52,10 +52,10 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | Windows 服务命名管道真实替换 | 已验证 | [06-helper.md](06-helper.md)：Windows 真机 `run_windows_service_pipe.ps1` 两案通过（成功案 journal `committed` 且 `health_passed`，失败案 `rolled_back` 加客户端 exit 8），全程无 UAC 同意弹窗；重启前特权启用（acquisition `adjusted=1` + `relaunch api=create-process-as-user`）与缺权 fail-closed（临时账户撤权负例＋同配置反证）同批转绿；服务安装、断 SSH 存活、ACL、自更新同批复验；事务落地实体的访问权定型同批复验（审计行 `transaction acl staged: … users=0x001200a9` 且无 `failed=1`、换入根与映像带 `Users:(I)(RX)`、撤权负例 fail closed 停在 `materializing`、真实跨卷的纯继承来源整份重放 `entries=5/5 inherit=5`） |
 | Windows 文件占用与真实跨卷恢复 | 已验证 | [06-helper.md](06-helper.md)：`run_windows_file_lock.ps1`（占用 / 重试 / 健康失败回滚）与 `run_windows_cross_volume.ps1`（自建 VHD：commit / rollback / materialize）真机三案通过 |
 | Linux systemd helper | 已验证 | [06-helper.md](06-helper.md)：Debian 13 安装/运行、伪签名拒绝、有效更新提交、卸载清理 |
-| Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows 服务命名管道真机替换；Debian 13 helper 真实提交 |
+| Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows 服务命名管道真机替换（0.4.2 与 0.5.0 口径各有一轮，后者带 schema 4／helper 4 字段与保留条目）；Debian 13 helper 真实提交 |
 | 更新器自更新 | 未验证 | 仅有 self-update 清单签名单测（`test_self_update_ed25519`）；缺旧更新器 → 新更新器 ack 交接的端到端演练 |
 | `relayup_boot` 恢复 | 已验证 | `ci.yml` 三平台 E2E 的健康超时用例：`rollback_pending` → `relayup_boot --recover-pending` → `rolled_back`；macOS 真机也执行过 |
-| 保留清单 `preserved_paths`（整树换入保数据） | 部分验证：协议面已绿，带条目的真机轮缺 | 形状门禁（绝对形／盘符／UNC／`.` `..`／非规范形）、授权子集判定、两段式搬运与 `preserved re-carry` 补搬由 `ctest` 的 core/apply 域与 `ci.yml` 三平台覆盖（含 Windows 侧根相对路径负例，即 MSVC `path::is_absolute` 与 POSIX 各漏一半那一处）。**未证的部分**：上限带条目时的完整生效路径（安装脚本 `-Preserve`/`--preserve` → 受保护 helper 配置 → 换入后旧内容仍是旧的）没有真机样本；`platform/windows/install-helper.ps1` 只经人工核对，PS 5.1 `ParseFile` 与三脚本的安装轮均未跑；CI 的 Windows E2E 覆盖的是空数组序列化形状。详见 [07-integration.md](07-integration.md) 与 [../v4-protocol.md](../v4-protocol.md) |
+| 保留清单 `preserved_paths`（整树换入保数据） | 已验证：协议面与带条目的 Windows 真机轮均已过 | 形状门禁（绝对形／盘符／UNC／`.` `..`／非规范形）、授权子集判定、两段式搬运与 `preserved re-carry` 补搬由 `ctest` 的 core/apply 域与 `ci.yml` 三平台覆盖（含 Windows 侧根相对路径负例，即 MSVC `path::is_absolute` 与 POSIX 各漏一半那一处）。**真机面（2026-12-05，0.5.0 口径二进制）**：服务模式命名管道 E2E 的 success 案登记一条安装根内条目，且负载里同路径给不同内容——实测换入后旧内容未被覆盖、未登记的同级文件仍被抹掉、提交后 old 侧副本摘除、上限进受保护配置并由 boot 恢复任务转发 `--preserve`，终态 journal 的 `preserved_paths`／`preserved_carried` 同时带条目（`schema: 4`、`committed`）；同一轮握手回帧带 `relayup: 4`＝helper protocol 4 的首个真机样本。三个 Windows 安装脚本与三个 E2E 剧本过真机 PS 5.1 `ParseFile`（0 错），并在同轮完成真实安装与卸载。**边界**：各案样本量一轮，未进默认 CI。详见 [07-integration.md](07-integration.md) 与 [../v4-protocol.md](../v4-protocol.md) |
 
 ## 目录
 
