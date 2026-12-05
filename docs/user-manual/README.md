@@ -1,4 +1,4 @@
-# relayup 用户手册（验证基线 v0.4.2）
+# relayup 用户手册（验证基线 v0.5.0）
 
 relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验签、下载和暂存，独立更新器负责在
 主程序退出后替换文件、健康检查、失败回滚并重启。仓库同时提供命令行工具、演示程序、安装器页面
@@ -9,7 +9,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 
 ## 适用环境
 
-- 手册验证基线：0.4.2（当前仓库版本）
+- 手册验证基线：0.5.0（当前仓库版本）
 - 命令行示例与截图：macOS 15.8.3（24H241），arm64；示例二进制为仓库 `build/` 下当日构建的
   macOS arm64 工具
 - Windows/Linux 的运行时结论来自 `ci.yml` 的矩阵 E2E 与各自真机记录（Windows 11 / Ubuntu 22.04 /
@@ -55,6 +55,7 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 | Windows/Linux 运行时更新 | 已验证 | `ci.yml` 三平台 E2E；Windows 服务命名管道真机替换；Debian 13 helper 真实提交 |
 | 更新器自更新 | 未验证 | 仅有 self-update 清单签名单测（`test_self_update_ed25519`）；缺旧更新器 → 新更新器 ack 交接的端到端演练 |
 | `relayup_boot` 恢复 | 已验证 | `ci.yml` 三平台 E2E 的健康超时用例：`rollback_pending` → `relayup_boot --recover-pending` → `rolled_back`；macOS 真机也执行过 |
+| 保留清单 `preserved_paths`（整树换入保数据） | 部分验证：协议面已绿，带条目的真机轮缺 | 形状门禁（绝对形／盘符／UNC／`.` `..`／非规范形）、授权子集判定、两段式搬运与 `preserved re-carry` 补搬由 `ctest` 的 core/apply 域与 `ci.yml` 三平台覆盖（含 Windows 侧根相对路径负例，即 MSVC `path::is_absolute` 与 POSIX 各漏一半那一处）。**未证的部分**：上限带条目时的完整生效路径（安装脚本 `-Preserve`/`--preserve` → 受保护 helper 配置 → 换入后旧内容仍是旧的）没有真机样本；`platform/windows/install-helper.ps1` 只经人工核对，PS 5.1 `ParseFile` 与三脚本的安装轮均未跑；CI 的 Windows E2E 覆盖的是空数组序列化形状。详见 [07-integration.md](07-integration.md) 与 [../v4-protocol.md](../v4-protocol.md) |
 
 ## 目录
 

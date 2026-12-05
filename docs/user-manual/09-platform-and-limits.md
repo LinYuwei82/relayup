@@ -143,8 +143,13 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册验证基线 0.4.2（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
-  health protocol 2；RLDP2。后两位是 0.5.0 的协议位，尚未随 0.4.2 发布：0.4.2 二进制仍写
-  schema 3 / 发 helper v3 请求，与树内新组件互拒。各能力的具体依据见手册首页的验收状态表。
+- 手册验证基线 0.5.0（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
+  health protocol 2；RLDP2。schema 4 与 helper protocol 4 自本版起随二进制发布：0.4.2 及更早的二进制
+  仍写 schema 3 / 发 helper v3 请求，与 0.5.0 的组件互拒，升级时主程序、更新器、helper 与配置需成套替换。
+- **验证等级要分开看**：v4 协议位（schema 4 / helper 4）的证据来自 CI 三平台矩阵与 `ctest`；本手册表中标
+  "真机"的 Windows 结论——落地访问权定型、服务模式判据 A/B/C、一次性 UAC 真人轮、三阶段剧本——都在
+  **0.4.2 口径的二进制**上取得，不带 v4 字段。保留清单带条目的上限生效路径（安装脚本 `-Preserve`/
+  `--preserve` → helper 配置 → 换入后旧内容保留）尚无真机样本，Windows 侧安装脚本还只经人工核对。
+  各能力的具体依据见手册首页的验收状态表。
 - v3/v4 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

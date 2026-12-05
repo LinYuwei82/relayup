@@ -3,7 +3,8 @@
 v4 把"安装根内哪些路径是宿主数据、换入后必须仍是旧内容"变成事务的一等概念
 （`preserved_paths`），并随之把 journal 与 helper 协议升版。对应版本为
 **journal schema 4、helper protocol 3→4、health protocol 2（不变）、C ABI 5（不变，仅尾部追加字段）、
-RLDP2（不变）、统一信封（不变）**。本批落在 **v0.5.0 里程碑**（版本号与发布说明随发布链改口）。
+RLDP2（不变）、统一信封（不变）**。本批落在 **v0.5.0 里程碑**，版本号与发行说明已随发布链落地
+（`CMakeLists.txt` 的 `project()` 版本 0.5.0、[release-notes/v0.5.0.md](release-notes/v0.5.0.md)）。
 
 ## 1. 破坏性变更与升级顺序
 

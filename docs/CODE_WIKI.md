@@ -4,11 +4,11 @@
 >
 > - 仓库：`relayup`
 > - 分析基线：`main` 分支提交 `e950c6f`，已纳入 journal / helper / 保留清单及配置形状校验改动
-> - CMake 工程版本：`0.4.2`
+> - CMake 工程版本：`0.5.0`
 > - 协议世代：journal schema **4**、helper protocol **4**、health protocol **2**、C ABI **5**、RLDP2、统一信封 v1
 > - 文档日期：2026-12-05
 >
-> **版本注意**：当前 `main` 包含面向 v0.5.0 里程碑的 v4 保留清单改动，但 `project(...)` 版本号仍是 `0.4.2`。本文按该基线代码描述；v4 与旧 journal/helper 不兼容，升级时必须成套替换宿主、`relayup_app`、`relayup_boot` 和 `relayup_helper`。
+> **版本注意（2026-12-05 发布链追记）**：上面的 `0.5.0` 是发布链 bump 之后的现行值——本文的分析基线提交 `e950c6f` 当时 `project(...)` 仍是 `0.4.2`，v4 改动已进 `main` 但未随该版发布。另需注意验证等级分层：v4 协议位（schema 4 / helper 4）的证据来自 CI 三平台与 `ctest`，手册里标"真机"的 Windows 结论（事务落地访问权定型、服务模式判据 A/B/C、一次性 UAC 真人轮、三阶段剧本）取自 0.4.2 口径的二进制，不带 v4 字段。v4 与旧 journal/helper 不兼容，升级时必须成套替换宿主、`relayup_app`、`relayup_boot` 和 `relayup_helper`。
 
 ---
 
@@ -1302,7 +1302,7 @@ public:
 
 以下内容来自当前代码与项目手册，使用时应按最新 CI/真机记录复核：
 
-- journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；当前已进入 `main`，但 CMake 工程版本仍为 0.4.2，不能将其视为已发布的 0.4.2 行为。
+- journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；发布链已落地（`project(...)` 版本 `0.5.0`、`docs/release-notes/v0.5.0.md`），不能再按 0.4.2 的行为解读，也不存在跨版本混部——0.4.2 及更早的二进制仍写 schema 3 / 发 helper v3 请求，与本代组件互拒。
 - 原生 WKWebView/WebView2 宿主嵌入和消息桥 E2E 在手册中标记为未完全验证；浏览器 `?demo=1` 只能证明页面本身。
 - 更新器自更新的旧 worker → 新 worker ack 交接缺少完整真实进程 E2E；已有签名和协议单元测试。
 - 多 CDN 故障转移和真实网络断点续传主要由假传输单测覆盖，真实公网演练不足。
