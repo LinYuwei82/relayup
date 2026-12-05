@@ -5,7 +5,13 @@
 #             (scheduled task, RunLevel Limited) sends the journal through
 #             \\.\pipe\relayup-helper; the helper replaces the tree, the new app
 #             completes the health handshake, the journal commits and the client
-#             exits 0. No UAC consent prompt is involved.
+#             exits 0. No UAC consent prompt is involved. The journal also asks
+#             for one preserved entry (data\keep.txt) that the payload ships with
+#             different content, so the ceiling -> authorization -> carry chain is
+#             exercised end to end: the retained file must stay old, the unlisted
+#             old.txt must still be wiped, both the helper config and the recovery
+#             task must carry the entry, and the old-side copy must be dropped once
+#             the journal is committed.
 #   failure   the same client sends a second update while install\MyApp.exe is
 #             held open without delete sharing. The same-volume rename fails, the
 #             transaction rolls back, the old install is left untouched and the
@@ -69,6 +75,8 @@ $failurePayload = Join-Path $failure 'payload'
 $failureFeed = Join-Path $failure 'feed'
 $failureEvidence = Join-Path $failure 'evidence'
 $adminSid = 'S-1-5-32-544'
+# 服务模式保留上限（journal 只能申请它的子集）：一个条目贯穿安装配置、journal、换入断言。
+$preserveEntry = 'data/keep.txt'
 $systemSid = 'S-1-5-18'
 $usersSid = 'S-1-5-32-545'
 $clientSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
@@ -172,8 +180,11 @@ function Set-FileAcl([string]$Path, [hashtable[]]$Rules) {
   Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function New-Journal([string]$CaseRoot, [string]$KeySpec) {
-  $output = & python $journalTool $CaseRoot $Product (Join-Path $Bin 'relayup_sign.exe') $KeySpec 2>&1
+function New-Journal([string]$CaseRoot, [string]$KeySpec, [string[]]$Preserved = @()) {
+  # $args 是 PowerShell 自动变量，不能挪用。
+  $toolArgs = @($CaseRoot, $Product, (Join-Path $Bin 'relayup_sign.exe'), $KeySpec)
+  foreach ($entry in @($Preserved)) { $toolArgs += @('--preserve', $entry) }
+  $output = & python $journalTool @toolArgs 2>&1
   if ($LASTEXITCODE -ne 0) { throw "journal generation failed ($CaseRoot): $($output -join ' ')" }
   $path = Join-Path $CaseRoot 'journal.json'
   if (-not (Test-Path -LiteralPath $path)) { throw "journal not created: $path" }
@@ -381,6 +392,14 @@ New-WorkerVariant $fakeWorker (Join-Path $install 'MyApp.exe') 'OLD'
 Set-Content -LiteralPath (Join-Path $install 'old.txt') -Value 'old' -NoNewline
 New-WorkerVariant $fakeWorker (Join-Path $payload 'MyApp.exe') 'NEW'
 Set-Content -LiteralPath (Join-Path $payload 'new.txt') -Value 'new' -NoNewline
+# 保留清单真机面：install 根内的宿主数据**同时在 payload 里带同名新版**，这才是用户实际
+# 会踩的形状（包自带配置默认值）。不登记保留时整树换入会把它覆盖成 keep-new，所以
+# "旧内容仍是旧的"是保留语义的正判据；old.txt 仍被抹掉那条既有断言不动，用来证
+# 保留是按条目生效、不是整根放行。
+New-Item -ItemType Directory -Force (Join-Path $install 'data'), (Join-Path $payload 'data') |
+  Out-Null
+Set-Content -LiteralPath (Join-Path $install 'data\keep.txt') -Value 'keep-old' -NoNewline
+Set-Content -LiteralPath (Join-Path $payload 'data\keep.txt') -Value 'keep-new' -NoNewline
 Copy-Item -LiteralPath (Join-Path $Bin 'relayup_app.exe') -Destination $binDir -Force
 
 $keygen = & (Join-Path $Bin 'relayup_sign.exe') keygen --id ci --out (Join-Path $success 'signing-key')
@@ -389,7 +408,7 @@ $plainline = @($keygen | Where-Object { $_ -like 'public_key=*' })[0]
 if (-not $specline -or -not $plainline) { throw 'keygen did not print public keys' }
 $keySpec = $specline -replace '^public_key_spec=', ''
 $publicKey = $plainline -replace '^public_key=', ''
-$successJournal = New-Journal $success $keySpec
+$successJournal = New-Journal $success $keySpec @($preserveEntry)
 $successJournalObject = Get-Content -LiteralPath $successJournal -Raw | ConvertFrom-Json
 $successUpdateId = $successJournalObject.update_id
 
@@ -425,9 +444,24 @@ foreach ($path in @((Join-Path $success 'signing-key.secret'), (Join-Path $failu
   -Product $Product -InstallRoot $install -RelaunchExe 'MyApp.exe' `
   -PublicKey $keySpec -ClientExe (Join-Path $Bin 'relayup_app.exe') -WorkRoot $helperWork `
   -AllowUnsigned -RequirePlatformSignature:$false -HealthTimeoutMs $HealthTimeoutMs -KeepBackups 1 `
+  -Preserve $preserveEntry `
   -ClientAccount $env:USERNAME -ServiceName $ServiceName -ServiceAccount $ServiceAccount
 $installed = $true
 $serviceSid = (Get-LocalUser -Name $ServiceAccount).SID.Value
+
+# 上限要真的落到受保护配置里才算接通：脚本传了但配置丢了，journal 侧的授权子集判定
+# 就退化成"永远为空"，保留链在真机上根本没被验证过。
+$configPreserved = @((Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).preserved_paths)
+if ($configPreserved -notcontains $preserveEntry) {
+  throw "helper config lost preserved_paths (has: $($configPreserved -join ','))"
+}
+# boot 恢复任务同样要吃 --preserve（删 old 的登记在提交之后，恢复侧漏了就会二次丢数据）。
+$recoverAction = @(Get-ScheduledTask -TaskName 'relayup-recover-pending' -ErrorAction SilentlyContinue).Actions
+$recoverArgs = @($recoverAction | ForEach-Object { $_.Arguments }) -join ' '
+if ($recoverArgs -notmatch '--preserve') {
+  throw "relayup-recover-pending task arguments do not forward --preserve ($recoverArgs)"
+}
+Set-Content -LiteralPath (Join-Path $successEvidence 'recover-task-args.txt') -Value $recoverArgs -Encoding UTF8
 
 $serviceModify = @{ Sid = $serviceSid; Rights = 'Modify' }
 $serviceRead = @{ Sid = $serviceSid; Rights = 'ReadAndExecute' }
@@ -546,6 +580,39 @@ try {
   if (Test-Path -LiteralPath (Join-Path $install 'old.txt')) {
     $successProblems += 'install/old.txt still present'
   }
+  # 保留清单生效路径（正判据）：payload 带同名新版时，登记的条目必须仍是旧内容。
+  $keptPath = Join-Path $install 'data\keep.txt'
+  $keptText = if (Test-Path -LiteralPath $keptPath) {
+    [IO.File]::ReadAllText($keptPath, [Text.Encoding]::UTF8)
+  } else { '<missing>' }
+  if ($keptText -ne 'keep-old') {
+    $successProblems += "preserved $preserveEntry is '$keptText' != keep-old"
+  }
+  & icacls.exe $keptPath 2>&1 |
+    Set-Content -LiteralPath (Join-Path $successEvidence 'install-keep-acl-after.txt') -Encoding UTF8
+  # 两段式搬运的顺序判据：原件在 committed 之后才从 old/ 摘除（keep_backups>0 时备份树
+  # 整体保留，但被保留的数据不在 old 里再存一份）。所以此处断"不存在"而不是"存在"。
+  $preservedDropped = if ($successTransaction) {
+    -not (Test-Path -LiteralPath (Join-Path $successTransaction 'old\data\keep.txt'))
+  } else { $false }
+  if (-not $preservedDropped) {
+    $successProblems += "old/$preserveEntry still present after commit (drop ordering)"
+  }
+  if ($relaunchAuditText -match 'preserved source remove failed') {
+    $successProblems += 'logs contain "preserved source remove failed"'
+  }
+  if ($successTransaction -and (Test-Path -LiteralPath (Join-Path $successTransaction 'old'))) {
+    & icacls.exe (Join-Path $successTransaction 'old\data') 2>&1 |
+      Set-Content -LiteralPath (Join-Path $successEvidence 'old-data-dir-after.txt') -Encoding UTF8
+  }
+  $journalPreserved = @($successFinal.preserved_paths)
+  if ($journalPreserved -notcontains $preserveEntry) {
+    $successProblems += 'committed journal lost preserved_paths'
+  }
+  $journalCarried = @($successFinal.preserved_carried)
+  if ($journalCarried -notcontains $preserveEntry) {
+    $successProblems += 'committed journal lacks preserved_carried for the entry'
+  }
   if ($successAfter.Sha256 -ne $newApp.Sha256) { $successProblems += 'installed MyApp.exe hash != payload hash' }
   if ($helperLog -notmatch 'apply committed via pipe') {
     $successProblems += 'helper log does not contain "apply committed via pipe"'
@@ -594,6 +661,12 @@ try {
     ConsentDetected = $successRun.ConsentDetected
     ClientIdentity = Convert-SafeText $whoami
     ClientWriteProbe = Convert-SafeText $writeProbe
+    PreservedEntry = Convert-SafeText $preserveEntry
+    PreservedCeiling = Convert-SafeText ($configPreserved -join ',')
+    PreservedKeptContent = Convert-SafeText $keptText
+    PreservedDropped = $preservedDropped
+    JournalPreserved = Convert-SafeText ($journalPreserved -join ',')
+    JournalCarried = Convert-SafeText ($journalCarried -join ',')
     PipeFraming = if (Test-Path -LiteralPath (Join-Path $successEvidence 'success-pipe-framing.txt')) {
       Convert-SafeText ([IO.File]::ReadAllText((Join-Path $successEvidence 'success-pipe-framing.txt'), [Text.Encoding]::UTF8))
     } else { '' }

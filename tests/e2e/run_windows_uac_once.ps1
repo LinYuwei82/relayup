@@ -290,7 +290,9 @@ Set-Content -LiteralPath (Join-Path $evidence 'client-exit.txt') -Value $code -E
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $wrapper)
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(365)
-  $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" `
+  # ssh/服务会话里 $env:USERDOMAIN 可能是登录域名而非机器名（如 WORKGROUP），
+  # 拼出的账号名无法映射 SID；与第 235 行同源，取当前登录身份限定的账户名。
+  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) `
     -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
     -Principal $principal -Force | Out-Null

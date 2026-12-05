@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""为 Windows 提权安装器 E2E 生成 v3 journal（统一信封清单 + 交接文件）。
+"""为 Windows 提权安装器 E2E 生成 v4 journal（统一信封清单 + 交接文件）。
 
-用法: write_windows_journal.py <root> <product> <signer> <public_key_spec>
-root 下需存在 payload/、feed/ 与 signing-key.secret。
+用法: write_windows_journal.py <root> <product> <signer> <public_key_spec> [--preserve rel]...
+root 下需存在 payload/、feed/ 与 signing-key.secret。--preserve 写进 journal 的
+preserved_paths，必须是已排序去重的安装根内相对路径（与产品侧规范形一致）。
 """
 import base64
 import hashlib
@@ -13,29 +14,50 @@ import subprocess
 import sys
 
 
-def main() -> int:
-    if len(sys.argv) != 5:
-        print(__doc__, file=sys.stderr)
-        return 2
-    root, product, signer, key = sys.argv[1:5]
-    payload = os.path.join(root, "payload")
-    feed = os.path.join(root, "feed")
-    names = sorted(
-        name for name in os.listdir(payload) if os.path.isfile(os.path.join(payload, name))
-    )
+def tree_digest(payload: str) -> str:
+    """镜像 src/sha256.cpp 的 updater-tree-v1：递归、仅普通文件、相对路径用正斜杠、
+    按 UTF-8 字节序排序。只有顶层文件时与旧实现逐字节一致，故不改动既有判据。
+    """
+    entries = []
+    for dirpath, _dirnames, filenames in os.walk(payload):
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            relative = os.path.relpath(full, payload).replace(os.sep, "/")
+            entries.append((relative, full))
+    entries.sort(key=lambda entry: entry[0].encode("utf-8"))
     hasher = hashlib.sha256(b"updater-tree-v1\n")
-    for name in names:
-        with open(os.path.join(payload, name), "rb") as handle:
+    for relative, full in entries:
+        with open(full, "rb") as handle:
             digest = hashlib.sha256(handle.read()).hexdigest()
-        hasher.update(name.encode("utf-8"))
+        hasher.update(relative.encode("utf-8"))
         hasher.update(b"\0")
         hasher.update(digest.encode())
         hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def main(argv: list) -> int:
+    if len(argv) < 5:
+        print(__doc__, file=sys.stderr)
+        return 2
+    root, product, signer, key = argv[1:5]
+    preserved = []
+    rest = argv[5:]
+    while rest:
+        if rest[0] != "--preserve" or len(rest) < 2:
+            print(__doc__, file=sys.stderr)
+            return 2
+        preserved.append(rest[1])
+        rest = rest[2:]
+    preserved = sorted(set(preserved))
+    payload = os.path.join(root, "payload")
+    feed = os.path.join(root, "feed")
+    digest = tree_digest(payload)
     manifest = json.dumps(
         {
             "version": "1.1.0",
             "build": 2,
-            "artifact": {"url": "payload", "size": 0, "sha256": hasher.hexdigest()},
+            "artifact": {"url": "payload", "size": 0, "sha256": digest},
         },
         separators=(",", ":"),
     )
@@ -82,7 +104,7 @@ def main() -> int:
         "from_build": 1,
         "to_version": "1.1.0",
         "to_build": 2,
-        "artifact_sha256": hasher.hexdigest(),
+        "artifact_sha256": digest,
         "artifact_size": 0,
         "install_mode": "tree",
         "payload_file": "",
@@ -97,6 +119,9 @@ def main() -> int:
         "health_passed": False,
         "recovery_count": 0,
     }
+    # 空列表不写键：与 src/journal.cpp 的规范序列化同形（产品侧仅在非空时输出该键）。
+    if preserved:
+        journal["preserved_paths"] = preserved
     with open(os.path.join(root, "journal.json"), "w", encoding="utf-8") as handle:
         json.dump(journal, handle)
     print(key)
@@ -104,4 +129,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))
