@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 更新器自更新：旧 worker → 新 worker 的 ack 交接真实进程演练（issue #10）。
 #
-# 覆盖 handoff 协议在真实进程链上的三条形态，外加一条反向锚：
+# 覆盖 handoff 协议在真实进程链上的以下形态（含崩溃注入、映像占用与反向锚）：
 #   1) handoff          旧 worker 检出更新的 updater → 暂存 → 拉起新映像 → 新侧回 ack
 #                       → 旧侧自行让位 → 新侧完成事务提交
 #   2) old-killed       暂存换成永不回 ack 的静默映像 → 旧侧停在 10s 等待窗口
@@ -11,6 +11,9 @@
 #                       两侧都必须走满超时（跨平台一致的 abort 分支）
 #   4) handoff-rollback 交接后新侧健康握手挂起 → rollback_pending
 #                       → relayup_boot --recover-pending 认出交接后的事务并回滚
+#   4b) locked-image    暂存位置上的映像正在运行（issue #10 判据 3）：Windows 的
+#                       copy_file(overwrite_existing) 必然 sharing violation → 自更新降级、
+#                       应用事务照常提交；POSIX 两侧结论不同，只断言"不留截断映像"这条不变量
 #   5) negative         --updater-build 与清单 build 相等 → 不暂存、不 ack、不拉起新映像
 #                       （证明 1–4 的 ack/暂存产物确实来自交接路径，而非普通更新顺带留下）
 #
@@ -94,6 +97,12 @@ cleanup() {
     done
   fi
   if [ "$KEEP" != "1" ]; then
+    # 用例 4b 会在失败路径上留下挂起的暂存映像，Windows 下它会钉住整个目录树。
+    if [ "$PLATFORM" = "windows" ]; then
+      taskkill //F //IM "relayup-2$SUFFIX" >/dev/null 2>&1 || true
+    else
+      pkill -x relayup-2 2>/dev/null || true
+    fi
     rm -rf "$ROOT" 2>/dev/null || true
   fi
   return "$status"
@@ -292,6 +301,29 @@ recover_journal() {
     sleep 0.5
   done
   [ "$recovered" = "1" ] || fail "$(basename "$case_dir") 用例 boot --recover 收尾失败"
+}
+
+# 暂存位置上的映像名（relayup-2）在每个用例目录里同名，按进程名清会跨目录命中——
+# 本剧本的用例串行、且只有本用例把该映像跑起来，所以按名回收是安全的。
+staged_running() {
+  if [ "$PLATFORM" = "windows" ]; then
+    tasklist //FI "IMAGENAME eq relayup-2$SUFFIX" //NH 2>/dev/null | grep -q "relayup-2"
+  else
+    pgrep -x relayup-2 >/dev/null 2>&1
+  fi
+}
+
+kill_staged_updater() {
+  if [ "$PLATFORM" = "windows" ]; then
+    taskkill //F //IM "relayup-2$SUFFIX" >/dev/null 2>&1 || true
+  else
+    pkill -x relayup-2 2>/dev/null || true
+  fi
+  for _ in $(seq 1 50); do
+    staged_running || return 0
+    sleep 0.2
+  done
+  return 1
 }
 
 prepare_case() {
@@ -522,6 +554,51 @@ fi
 assert_rolled_back_content "$RECOVER_DIR" "handoff-rollback"
 printf 'E2E self-update handoff -> rollback_pending -> recover: ok\n'
 
+# 4b) 更新器映像自身被锁（issue #10 判据 3）：先把一份"跑起来就挂住"的映像放进暂存落点
+#     work/relayup-<build>/relayup-<build> 并启动它，再触发同 build 的自更新检查。
+#     Windows：运行中映像占住文件 ⇒ SelfUpdater::stage 的 copy_file(overwrite_existing) 必然
+#     sharing violation，旧 worker 按设计降级为"跳过自更新、照常装应用"，映像字节保持不变。
+#     POSIX：Linux 写运行中映像回 ETXTBSY、macOS 允许覆写，两侧结论本就不同，因此只断言不变量＝
+#     字节要么完整是旧的、要么完整是新的（绝不截断半份），且应用事务必须走到终态提交。
+LOCKED_DIR="$ROOT/locked-image"
+stage "case=locked-image 进入"
+prepare_case "$LOCKED_DIR"
+sign_feed_manifest "$LOCKED_DIR"
+NEW_UPDATER_SHA="$(sign_updater_manifest "$LOCKED_DIR" good)"
+mkdir -p "$(staged_dir "$LOCKED_DIR")"
+cp "$(bin relayup_fake_worker)" "$(staged_exe "$LOCKED_DIR")"
+chmod +x "$(staged_exe "$LOCKED_DIR")" 2>/dev/null || true
+LOCKED_SHA="$(sha256_of "$(staged_exe "$LOCKED_DIR")")"
+RELAYUP_FAKE_MODE=hang "$(staged_exe "$LOCKED_DIR")" --apply >/dev/null 2>&1 &
+for _ in $(seq 1 50); do
+  staged_running && break
+  sleep 0.2
+done
+staged_running || fail "locked-image 用例没能把暂存映像跑起来（占用前提未建立）"
+stage "case=locked-image 占用中 image=relayup-2$SUFFIX"
+run_demo_self_update "$LOCKED_DIR" 1 "$ROOT/logs/locked-image.log" --apply ||
+  fail "locked-image 用例应用侧未交接"
+wait_for_state "$LOCKED_DIR" "committed" || fail "locked-image 用例未提交（映像被占用把整次更新打挂）"
+assert_committed_content "$LOCKED_DIR" "locked-image"
+AFTER_SHA="$(sha256_of "$(staged_exe "$LOCKED_DIR")")"
+if [ "$PLATFORM" = "windows" ]; then
+  [ "$AFTER_SHA" = "$LOCKED_SHA" ] ||
+    fail "locked-image 用例（windows）运行中的映像被覆写＝占用没被 stage 拒掉"
+  [ "$(count_marker "$LOCKED_DIR" ack)" = "0" ] ||
+    fail "locked-image 用例（windows）出现 ack＝stage 失败后仍走完了交接"
+  [ "$(count_marker "$LOCKED_DIR" abort)" = "0" ] ||
+    fail "locked-image 用例（windows）出现 abort＝映像占用退化成了 ack 超时分支"
+  stage "case=locked-image 降级确认：映像字节未变、无 ack/abort、事务 committed"
+else
+  case "$AFTER_SHA" in
+    "$LOCKED_SHA") stage "case=locked-image posix 结果＝stage 被拒（ETXTBSY），事务照常提交" ;;
+    "$NEW_UPDATER_SHA") stage "case=locked-image posix 结果＝覆写成功（macOS 允许写运行中映像），事务照常提交" ;;
+    *) fail "locked-image 用例暂存映像被写坏（既非旧字节也非新字节＝截断半份）" ;;
+  esac
+fi
+kill_staged_updater || fail "locked-image 用例回收挂起映像失败（会把后续目录清理挡住）"
+printf 'E2E self-update locked updater image -> degrade: ok\n'
+
 # 5) 反向锚：清单 build 不大于当前 build 时不得发生任何交接动作。
 NEGATIVE_DIR="$ROOT/negative"
 stage "case=negative 进入"
@@ -531,7 +608,7 @@ sign_updater_manifest "$NEGATIVE_DIR" good >/dev/null
 run_demo_self_update "$NEGATIVE_DIR" 2 "$ROOT/logs/negative.log" --apply ||
   fail "negative 用例交接失败"
 wait_for_state "$NEGATIVE_DIR" "committed" || fail "negative 用例未在 ${TIMEOUT}s 内提交"
-[ "$(count_marker "$NEGATIVE_DIR" ack)" = "0" ] || fail "negative 用例竟然产生 ack（用例 1–4 的归属不成立）"
+[ "$(count_marker "$NEGATIVE_DIR" ack)" = "0" ] || fail "negative 用例竟然产生 ack（用例 1–4b 的归属不成立）"
 [ "$(count_marker "$NEGATIVE_DIR" abort)" = "0" ] || fail "negative 用例竟然产生 abort"
 [ ! -e "$(staged_dir "$NEGATIVE_DIR")" ] || fail "negative 用例竟然暂存了更新器映像"
 assert_committed_content "$NEGATIVE_DIR" "negative"
