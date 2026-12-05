@@ -1025,6 +1025,58 @@ void test_apply_preserve_carry()
         CHECK(after.ok() && after.value().revision == revision);
         remove_tree(fixture.root);
     }
+    {
+        // 已 carried 但 new 侧两个载体都被清掉：进度不可信，从 old 侧重搬（§3.6 第 3 条）。
+        // 少这一条就会把"装上包内容"伪装成"保留成功"。
+        auto fixture = make_preserved_fixture("preserve-recarry", {"data/app.db"}, {"data/app.db"});
+        CHECK(crash_apply_in_child(fixture, "preserve-copy") == 90);
+        const auto transaction = relayup::transaction_root_for(
+            fixture.policy, fixture.binding.journal.update_id);
+        std::error_code ec;
+        std::filesystem::remove(transaction / "new" / "data/app.db.relayup-preserved", ec);
+        CHECK(!ec);
+        std::filesystem::remove(transaction / "new" / "data/app.db", ec);
+        CHECK(!ec);
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                               fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        if (!recovered.ok())
+            std::cerr << "重搬失败：" << recovered.error().message
+                      << " stage=" << recovered.error().stage << "\n";
+        CHECK(recovered.ok());
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        CHECK(journal.ok() && journal.value().preserved_carried.size() == 1);
+        CHECK(read_text(fixture.work / "relayup.log").find("preserved re-carry: data/app.db") !=
+              std::string::npos);
+        remove_tree(fixture.root);
+    }
+    {
+        // 重搬也无源可依（old 侧原件同样丢失）：判红，不静默换入包内容。
+        auto fixture = make_preserved_fixture("preserve-recarry-lost", {"data/app.db"},
+                                             {"data/app.db"});
+        CHECK(crash_apply_in_child(fixture, "preserve-copy") == 90);
+        const auto transaction = relayup::transaction_root_for(
+            fixture.policy, fixture.binding.journal.update_id);
+        std::error_code ec;
+        std::filesystem::remove(transaction / "new" / "data/app.db.relayup-preserved", ec);
+        std::filesystem::remove(transaction / "new" / "data/app.db", ec);
+        std::filesystem::remove(transaction / "old" / "data/app.db", ec);
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto failed = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                            fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(!failed.ok());
+        CHECK(!failed.ok() && failed.error().message.find("均已丢失") != std::string::npos);
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "rolled_back");
+        // 回滚＝old 树整体改回：包内容没换入，old 侧其余项照旧在位。
+        CHECK(!std::filesystem::exists(fixture.install / "data/app.db"));
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        remove_tree(fixture.root);
+    }
 #endif
 }
 

@@ -445,6 +445,8 @@ void report_landed_tree_data(const detail::InstallTransaction &transaction)
 // old 侧原件绝不在这里删——回滚就是把 old/ 整体改回安装根，原件必须原样在位，
 // 删除动作排在 journal 进入 committed 之后（见 drop_preserved_sources）。
 // 保留项不存在不判红：宿主首装或该数据尚未生成，只记一行可观测。
+// 但"已 carried 而两个载体都不在"不可信：从 old 侧重搬；old 侧也丢了才判红，
+// 否则装上去的就是包内容，等于把没保住伪装成保住了。
 Result<void> carry_preserved(detail::InstallTransaction &transaction)
 {
     if (transaction.journal.preserved_paths.empty())
@@ -458,8 +460,16 @@ Result<void> carry_preserved(detail::InstallTransaction &transaction)
         const auto scratch = path_with_suffix(landing, ".relayup-preserved");
         const auto &carried = transaction.journal.preserved_carried;
         const bool done = std::find(carried.begin(), carried.end(), relative) != carried.end();
-        if (!done) {
+        // carried 只是进度，不是既成事实：载体丢了就得从 old 侧重搬（设计 §3.6 第 3 条）。
+        // 静默跳过会把"承诺保留"变成"换成了包里的内容"，比判红更难发现。
+        const bool lost = done && !entity_exists(scratch) && !entity_exists(landing);
+        if (lost)
+            report_transaction_note(transaction.policy, "preserved re-carry: " + relative);
+        if (!done || lost) {
             if (!entity_exists(source)) {
+                if (lost)
+                    return make_error(ErrorCode::NotFound,
+                                      "保留项的载体与原件均已丢失：" + path_to_utf8(rel), "apply");
                 report_transaction_note(transaction.policy, "preserved missing: " + relative);
                 continue;
             }
@@ -478,11 +488,14 @@ Result<void> carry_preserved(detail::InstallTransaction &transaction)
             if (ec)
                 return make_error(ErrorCode::Internal, "保留项搬运复制失败：" + path_to_utf8(rel),
                                   "apply", false, ec.value());
-            transaction.journal.preserved_carried.push_back(relative);
-            advanced = true;
-            // carried 先落盘再进第二段：崩溃后重入才知道该项 copy 已完成。
-            if (auto saved = save_transaction(transaction, transaction.journal.state); !saved)
-                return saved.error();
+            if (!done) {
+                transaction.journal.preserved_carried.push_back(relative);
+                advanced = true;
+                // carried 先落盘再进第二段：崩溃后重入才知道该项 copy 已完成。
+                // 重搬（lost）时进度记录本就存在，不再写盘，避免同一申请写出重复项。
+                if (auto saved = save_transaction(transaction, transaction.journal.state); !saved)
+                    return saved.error();
+            }
             if (auto failed = detail::fail_point("preserve-copy"); !failed)
                 return failed.error();
             detail::crash_point("preserve-copy");
