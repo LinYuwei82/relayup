@@ -808,7 +808,9 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 >   读盘期望＝审计行与所选 api 自洽（一次性提升令牌的 assign 属「不在令牌」，acquisition 无从启用，
 >   故期望仍落 `relaunch api=create-process-with-token`）＋ journal `committed`＋客户端 exit 0。
 >   该行至今零成功样本，因此 v0.4.2 发布说明显式不宣称一次性 UAC 已修，§8 的 WithToken 两行按此口径
->   保持开账。**tag 未创建**：等这一轮真机绿。
+>   保持开账。**tag 未创建**：等这一轮真机绿。上述读盘期望现已写进
+>   `tests/e2e/run_windows_uac_once.ps1` 的 Finish 段（审计行、`relaunch api=`、privilege acquire、
+>   换入根与 exe 的 `BUILTIN\Users` 四项断言），该轮由剧本自行判红判绿，不再靠肉眼读日志。
 > - 交付边界沿用 2026-12-04 21:25 的里程碑裁决：v0.4.2 门＝#6 验收（判据 A/C 与跨卷已绿、B/1 待真人）
 >   ＋发布链；#2/#3/#4/#5 归 v0.4.3，不阻塞本版。
 

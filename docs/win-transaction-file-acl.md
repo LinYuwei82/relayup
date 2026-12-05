@@ -317,6 +317,9 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     `failed=1 code=PermissionDenied sys=5` 加内层 `reason=`，跨卷三案带新二进制全绿，均见本节末条；
     §5 原文的 `rolled_back` 预期按实测改述为 `materializing`）。
     剩余真机轮＝判据 B 与判据 1（同轮，需人到显示器前点一次性 UAC 同意）。
+    判据 B 的取证已落进剧本：`tests/e2e/run_windows_uac_once.ps1` 的 Finish 段现断言审计行存在且
+    无 `failed=1`、`users≠absent`、`relaunch api=create-process-with-token`、privilege acquire 行，
+    以及换入根与 `install\MyApp.exe` 带 `BUILTIN\Users`；该轮跑完由剧本自己判结，不再手工读日志。
   **首跑前置门已满足**（run 47390734735 的 Build 步骤含该 TU 编译行，见上条）：该 TU 受 `_WIN32` 隔离，
   mac 本机从未编译过，本地绿不构成任何 Windows 侧证据；真机轮之前仍须以此为准，不得因"CI 绿"跳过 §5 的
   服务模式判据。
