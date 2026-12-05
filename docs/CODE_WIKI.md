@@ -1106,7 +1106,8 @@ CMake 将单元测试拆成四个可执行文件，便于并行和故障隔离�
 - `relayup_c_abi_smoke`：C++ fixture 生成离线签名 feed，纯 C 程序验证 ABI 版本、版本号、check 和 stage。
 - `relayup_sdk_c_consumer`：UNIX 安装后创建纯 C CMake 消费者，验证 package config 和链接；sanitizer 构建自动跳过。
 - `relayup_fuzz_smoke_manifest/archive/delta`：确定性畸形输入冒烟，无需 Clang。
-- Windows 额外注册 helper profile PowerShell 测试。
+- Windows 额外注册 helper profile PowerShell 测试与 `relayup_windows_install_helper_reset_parse`
+  （安装脚本 ACL 重置的吞错/载体授权静态门，纯 AST＋文本断言，见 §11.3 末段）。
 
 当前 macOS 构建可用 `ctest --test-dir build -N` 查看实际测试列表。
 
@@ -1143,6 +1144,7 @@ CMake 将单元测试拆成四个可执行文件，便于并行和故障隔离�
 | `run_windows_service_pipe.ps1` | Windows 服务命名管道、令牌重启和 ACL |
 | `run_windows_uac_helper.ps1` / `run_windows_uac_once.ps1` | UAC 一次性提权路径 |
 | `test_windows_helper_profile.ps1` | helper profile 复用和清理 |
+| `test_windows_install_helper_reset_parse.ps1` | 安装脚本 ACL 重置的吞错门与载体显式授权门（读产品脚本的 AST，不复制被检逻辑） |
 
 运行本地 E2E 前通常设置：
 
@@ -1151,6 +1153,16 @@ export RELAYUP_BIN_DIR="$PWD/build"             # macOS/Linux
 # Windows CI: $PWD/build/Debug
 bash tests/e2e/run_local_update.sh
 ```
+
+Windows 脚本代系统执行外部命令时一律传 argv 数组（`& exe @args`、`Start-Process -ArgumentList @(...)`），
+不得拼成单个字符串：拼接串会被重新解析成**另一组**参数，被调工具不会对着你以为的目标失败。
+2026-12-06 的 #16 取证轮就以此踩出一次事故——`Start-Process -ArgumentList '<拼好的串>'` 调
+`icacls /reset /T`，目标解析丢失后转而对 junction 环路的伪路径（`C:\Documents and Settings\…`、
+`Application Data\Application Data\…`）递归改 ACL，46 MB stderr 后才 `taskkill /T /F` 收停
+（只读核对判定无损伤：icacls 只打印失败项，首 4000 行全是失败行、受保护哨兵 DACL 逐条未变）。
+同轮实测的另一条更容易踩：`icacls` 对**真不存在**的目标 `exit=0` 且回"已成功处理 0 个文件"，
+`/C` 只保证"继续跑"不保证"跑成功"——**没红不等于路径对了**；逐路径失败只在流里，
+见 `install-helper.ps1` 的 `Reset-RootAcl`。
 
 ### 11.4 CI 与发布
 

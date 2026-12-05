@@ -432,3 +432,29 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     脚本哈希与落库版本同值。**该轮全程没有同意框**：剧本要求管理员权限、任务按最高权限投递，客户端继承
     提权令牌，`ShellExecuteEx("runas")` 直接成功；真人点同意那一环的证据仍只来自按受限权限投递的
     `run_windows_uac_once.ps1`。样本量一次、未进默认 CI 两条边界不变。
+
+- **2026-12-06 issue #16 的 (a)(b)(c) 落地（不改本文契约，只补载体那条腿）**：
+  `platform/windows/install-helper.ps1` 新增 `Get-NativeAclRefusals`（`:108-124`）与 `Reset-RootAcl`
+  （`:126-172`），重置循环（`:411-414`）改走后者——`/C` 下 `takeown`/`icacls` 退出码恒 0，逐路径失败只在
+  流里，所以按盘符前缀取被拒路径（文件名不允许冒号，故切第一个 `": "`，说明文字里可以有），并打印
+  退出码与非路径错误行；三条 `Set-DirectoryAcl`（`:416-418`）之后对 `%ProgramData%\relayup\work` 下的
+  `relayup-helper.log`／`relayup.log` 逐个走 `Set-ProtectedFileAcl`（`:425-430`，不下 `/T`），把"载体靠
+  目录继承传播救回来"这条副作用腿换成显式授权。**work 根仍不含 Users ACE**，本文 §1 第 2 条与 §3 D 行的
+  契约未破；上层防线同步：`app/helper_win_common.cpp:86` 的 `log_line` 与 `src/applier.cpp:139` 的
+  `append_platform_log` 不再静默丢弃打不开的载体，各报一次到 stderr/clog。
+  引用位移一条：本文多处写的 `install-helper.ps1:339` 指 work 根那条 `Set-DirectoryAcl`，现位于 `:417`
+  （改动前该引用就已偏 14 行——本批父提交里它在 `:353`）；历史 dated 块按原样保留不追改。
+  验证等级：真机 PS 5.1 `Parser::ParseFile` 0 错（脚本 `bd35d7f1…`）、新注册的
+  `relayup_windows_install_helper_reset_parse` 机上 `VERDICT PASS`（`2792a6ac…`），且四条变异锚
+  （重新吞错／分隔符改回 `LastIndexOf`／整段退回父提交的裸 `| Out-Null` 循环／删掉一个载体）各自必红；
+  `Reset-RootAcl` 另有真机运行形状样本（干净树 `takeown=0 icacls=0 refused=0`、缺目标 `takeown=1`
+  且只落一条错误行——PS 5.1 把结尾空 stderr 行变成"消息为空、文本＝异常类型名"的记录，已按空消息过滤）。
+  `relayup_helper` 目标 MSVC Release `BUILD-EXIT=0` 0 警、`src/applier.cpp` 过本机
+  `clang++ -std=c++23 -fsyntax-only`、CMake configure 后 mac `ctest -N` 仍 9（PS 门按 `if(WIN32)` 注册，
+  mac 不发现）。**尚未跑真机安装轮**，所以本文与手册的 Windows 部署结论一律不升级，"永久冻住"分支
+  仍按 #16 追评记为"理论存在、无实机复现件（控制组 I 空断言已作废）"。
+  本批**未**加旧 SID ACE 回收：脚本对安装根父目录零引用（`grep -nE 'parent|Split-Path'` 无命中），
+  三个自管根由 `/inheritance:r` 整份剥显式项，跨轮不累积；真会累积的是画像目录，归 #7 的
+  `Remove-RelayupHelperProfiles -Keep 3`。取证与门件证据：`~/relayup-evidence/win-p16-20261206/`
+  （62 件＋`MANIFEST-20261206.txt`）与 `~/relayup-evidence/win-p16-fix-20261206/`（门件输出）。
+
