@@ -21,6 +21,7 @@ ALLOW_UNSIGNED=0
 DRY_RUN=0
 KEYS=()
 RELAUNCH_ARGS=()
+PRESERVED=()
 EXTRA=()
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +35,8 @@ usage() {
 用法: sudo $0 --helper <relayup_helper> --product <name> --install-root <MyApp.app> \\
        --relaunch-exe <relative-path> --public-key <base64|id=base64> [--public-key ...] \\
        --client-identifier <bundle-id> [--client-team-id <team-id>] \\
-       [--work-root <dir>] [--relaunch-arg <arg>] [--console-user <user>] \\
+       [--work-root <dir>] [--relaunch-arg <arg>] [--preserve <relative>]... \\
+       [--console-user <user>] \\
        [--label <label>] [--service <mach-service>] [--keep-backups <n>] \\
        [--health-timeout-ms <n>] [--max-payload-bytes <n>] [--max-payload-files <n>] \\
        [--require-platform-signature] [--require-notarization] \\
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --work-root) WORK_ROOT="${2:-}"; shift 2 ;;
     --relaunch-exe) RELAUNCH_EXE="${2:-}"; shift 2 ;;
     --relaunch-arg) RELAUNCH_ARGS+=("${2:-}"); shift 2 ;;
+    --preserve) PRESERVED+=("${2:-}"); shift 2 ;;
     --public-key) KEYS+=("${2:-}"); shift 2 ;;
     --client-identifier) CLIENT_IDENTIFIER="${2:-}"; shift 2 ;;
     --client-team-id) CLIENT_TEAM_ID="${2:-}"; shift 2 ;;
@@ -98,6 +101,24 @@ if [[ -z "$CLIENT_IDENTIFIER" && $ALLOW_UNSIGNED -ne 1 ]]; then
   exit 1
 fi
 
+# 保留清单是服务模式授权面的上限，写错等于整条链判红，所以在落盘前先拒一眼能看懂的形状。
+# 只报下标不回显原文（与库里同规则）；权威判定仍在下面 "$HELPER" --check：它红即脚本在
+# 写任何系统文件之前退出，这里漏掉的中间层 ".." 之类形状同样挡得住。
+if [[ ${#PRESERVED[@]} -gt 0 ]]; then
+  for index in "${!PRESERVED[@]}"; do
+    case "${PRESERVED[$index]}" in
+      ""|/*|\\*|[A-Za-z]:*)
+        echo "--preserve 第 $index 项必须是安装根内的相对路径（绝对、盘符与 UNC 形一律拒）" >&2
+        exit 1 ;;
+    esac
+    case "/${PRESERVED[$index]}/" in
+      *//*|*/.[/]*|*/..[/]*)
+        echo "--preserve 第 $index 项不得含空组件、. 或 .. 组件、尾部分隔符" >&2
+        exit 1 ;;
+    esac
+  done
+fi
+
 if [[ -z "$CONSOLE_USER" ]]; then
   CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"
 fi
@@ -134,6 +155,9 @@ HELPER_ARGS=(--service "$SERVICE" --product "$PRODUCT" --install-root "$INSTALL_
 [[ -n "$NOTARIZED_CDHASHES" ]] && HELPER_ARGS+=(--notarized-cdhashes "$NOTARIZED_RECORD")
 if [[ ${#RELAUNCH_ARGS[@]} -gt 0 ]]; then
   for arg in "${RELAUNCH_ARGS[@]}"; do HELPER_ARGS+=(--relaunch-arg "$arg"); done
+fi
+if [[ ${#PRESERVED[@]} -gt 0 ]]; then
+  for entry in "${PRESERVED[@]}"; do HELPER_ARGS+=(--preserve "$entry"); done
 fi
 for key in "${KEYS[@]}"; do HELPER_ARGS+=(--public-key "$key"); done
 if [[ ${#EXTRA[@]} -gt 0 ]]; then

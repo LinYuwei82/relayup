@@ -40,6 +40,7 @@ param(
   [Parameter(Mandatory = $true)][string]$ClientExe,
   [string]$WorkRoot = (Join-Path $env:ProgramData "relayup\work"),
   [string[]]$RelaunchArg = @(),
+  [string[]]$Preserve = @(),
   [string]$Destination = (Join-Path $env:ProgramFiles "relayup"),
   [string]$ServiceName = "relayup-helper",
   [string]$ServiceAccount = "relayup-helper",
@@ -263,6 +264,19 @@ if ([IO.Path]::IsPathRooted($RelaunchExe) -or [string]::IsNullOrWhiteSpace($Rela
 if (-not (Test-Path -LiteralPath $ClientExe -PathType Leaf)) { throw "client not found: $ClientExe" }
 if ($PublicKey.Count -eq 0) { throw "at least one PublicKey is required" }
 
+# -Preserve is the service-mode retention ceiling (an authorization surface): a malformed
+# entry would only surface as a red update chain later, so reject the obvious shapes here.
+# The authority is still the "relayup_helper --check" below, which aborts before any system
+# write. Report the index only, never the entry: it is operator-controlled text and a newline
+# would forge lines in the install log (same rule as the C++ side).
+for ($index = 0; $index -lt @($Preserve).Count; $index++) {
+  $entry = @($Preserve)[$index]
+  if ([string]::IsNullOrWhiteSpace($entry) -or [IO.Path]::IsPathRooted($entry) -or
+      $entry -match '^[A-Za-z]:' -or $entry -match '(^|[/\\])\.\.?([/\\]|$)') {
+    throw "Preserve entry $index must be a safe relative path inside InstallRoot"
+  }
+}
+
 $clientThumbprint = ""
 if (-not $AllowUnsigned) {
   foreach ($binary in @($Helper, $Boot, $ClientExe)) {
@@ -359,6 +373,7 @@ $config = [ordered]@{
   work_root                           = $resolvedWorkRoot
   relaunch_exe                        = $RelaunchExe
   relaunch_args                       = @($RelaunchArg)
+  preserved_paths                     = @($Preserve)
   service_name                        = $ServiceName
   public_keys                         = @($PublicKey)
   client_identifier                   = $clientThumbprint
@@ -439,6 +454,9 @@ $bootArguments = @(
 )
 foreach ($key in $PublicKey) { $bootArguments += @("--public-key", $key) }
 foreach ($arg in $RelaunchArg) { $bootArguments += @("--relaunch-arg", $arg) }
+# The boot task replays the same journals, so it needs the same retention ceiling: an
+# empty -Preserve here would make recovery reject a journal the helper authorized.
+foreach ($entry in @($Preserve)) { $bootArguments += @("--preserve", $entry) }
 if ($RequirePlatformSignature) { $bootArguments += "--require-platform-signature" }
 if ($RequireNotarization) { $bootArguments += "--require-notarization" }
 if ($RequireSigningIdentity) { $bootArguments += "--require-signing-identity" }

@@ -36,6 +36,15 @@ Result<void> validate_helper_config(const HelperConfig &config)
         if (part == ".." || part == ".")
             return make_error(ErrorCode::InvalidState, "助手 relaunch_exe 越界", "helper");
     }
+    // 保留清单上限是运维写的配置，形状与 journal 侧同源；在这里拒，装错的配置在
+    // helper --check 就红，而不是等用户点更新时才发现整条链判红。错误只报下标不回显原文。
+    for (std::size_t i = 0; i < config.preserved_paths.size(); ++i) {
+        if (!is_safe_preserved_relative(config.preserved_paths[i]))
+            return make_error(ErrorCode::InvalidState,
+                              "助手保留清单第 " + std::to_string(i) +
+                                  " 项必须是安装根内的安全相对路径",
+                              "helper");
+    }
     if (config.service_name.empty())
         return make_error(ErrorCode::InvalidState, "特权助手缺少服务名", "helper");
     if (config.manifest_public_keys.empty())
@@ -96,9 +105,20 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
         for (const auto &arg : args->children)
             if (arg.is_string()) config.relaunch_args.push_back(arg.string);
     }
-    if (const auto *preserved = root.find("preserved_paths"); preserved && preserved->is_array()) {
-        for (const auto &entry : preserved->children)
-            if (entry.is_string()) config.preserved_paths.push_back(entry.string);
+    // 上限键的形状要严判：脚本侧序列化退化成标量或混进非字符串项时，宽松解析会把上限
+    // 静默丢成空——运维以为授权面写好了，实际整条保留链在用户点更新时才判红。这里红在
+    // helper --check（Linux 在写任何系统文件之前跑临时配置，Windows 写完受保护配置后立刻跑），
+    // 而不是留到运行期。显式 null 等同缺键（空上限），只有"写了但不是数组"才是形状失真。
+    if (const auto *preserved = root.find("preserved_paths");
+        preserved && preserved->type != json::Value::Type::Null) {
+        if (!preserved->is_array())
+            return make_error(ErrorCode::InvalidState, "助手 preserved_paths 必须是数组", "helper");
+        for (std::size_t i = 0; i < preserved->children.size(); ++i) {
+            if (!preserved->children[i].is_string())
+                return make_error(ErrorCode::InvalidState,
+                                  "助手保留清单第 " + std::to_string(i) + " 项不是字符串", "helper");
+            config.preserved_paths.push_back(preserved->children[i].string);
+        }
     }
     constexpr std::uint64_t missing = static_cast<std::uint64_t>(-1);
     if (const auto *v = root.find("relaunch_uid"); v && v->as_u64(missing) != missing)

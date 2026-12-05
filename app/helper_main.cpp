@@ -63,6 +63,10 @@ bool parse_args(int argc, char **argv, Args &args)
             if (!next(value))
                 return false;
             args.config.relaunch_args.push_back(value);
+        } else if (flag == "--preserve") {
+            if (!next(value))
+                return false;
+            args.config.preserved_paths.push_back(value);
         } else if (flag == "--install-root") {
             if (!next(value))
                 return false;
@@ -327,7 +331,8 @@ int main(int argc, char **argv)
                          "[--allow-unsigned-client] [--relaunch-uid <n>] "
                          "[--relaunch-gid <n>] [--keep-backups <n>] "
                          "[--health-timeout-ms <n>] [--max-payload-bytes <n>] "
-                         "[--max-payload-files <n>] [--require-platform-signature] "
+                         "[--max-payload-files <n>] [--preserve <relative>]... "
+                         "[--require-platform-signature] "
                          "[--require-notarization] [--require-signing-identity] [--check]\n";
             return 2;
         }

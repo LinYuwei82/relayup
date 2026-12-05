@@ -23,13 +23,15 @@ REQUIRE_NOTARIZATION=0
 REQUIRE_SIGNING_IDENTITY=0
 KEYS=()
 RELAUNCH_ARGS=()
+PRESERVED=()
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<EOF
 用法: sudo $0 --helper <relayup_helper> --product <name> --install-root </opt/MyApp> \\
        --relaunch-exe <relative-path> --public-key <base64|id=base64> [--public-key ...] \\
-       [--work-root <dir>] [--relaunch-arg <arg>] [--client-uid <uid>] [--client-gid <gid>] \\
+       [--work-root <dir>] [--relaunch-arg <arg>] [--preserve <relative>]... \\
+       [--client-uid <uid>] [--client-gid <gid>] \\
        [--socket <path>] [--keep-backups <n>] [--health-timeout-ms <n>] \\
        [--max-payload-bytes <n>] [--max-payload-files <n>] \\
        [--require-platform-signature] [--require-notarization] [--require-signing-identity]
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --work-root) WORK_ROOT="${2:-}"; shift 2 ;;
     --relaunch-exe) RELAUNCH_EXE="${2:-}"; shift 2 ;;
     --relaunch-arg) RELAUNCH_ARGS+=("${2:-}"); shift 2 ;;
+    --preserve) PRESERVED+=("${2:-}"); shift 2 ;;
     --public-key) KEYS+=("${2:-}"); shift 2 ;;
     --client-uid) CLIENT_UID="${2:-}"; shift 2 ;;
     --client-gid) CLIENT_GID="${2:-}"; shift 2 ;;
@@ -97,6 +100,24 @@ if [[ -z "$CLIENT_UID" || -z "$CLIENT_GID" ]]; then
   echo "警告: 未提供 --client-uid/--client-gid；服务只接受 root 客户端，应用无法降权重启" >&2
 fi
 
+# 保留清单是服务模式授权面的上限，写错等于整条链判红，所以在落盘前先拒一眼能看懂的形状。
+# 只报下标不回显原文（与库里同规则）；权威判定仍在下面 "$HELPER" --check：它红即脚本在
+# 写任何系统文件之前退出，这里漏掉的中间层 ".." 之类形状同样挡得住。
+if [[ ${#PRESERVED[@]} -gt 0 ]]; then
+  for index in "${!PRESERVED[@]}"; do
+    case "${PRESERVED[$index]}" in
+      ""|/*|\\*|[A-Za-z]:*)
+        echo "--preserve 第 $index 项必须是安装根内的相对路径（绝对、盘符与 UNC 形一律拒）" >&2
+        exit 1 ;;
+    esac
+    case "/${PRESERVED[$index]}/" in
+      *//*|*/.[/]*|*/..[/]*)
+        echo "--preserve 第 $index 项不得含空组件、. 或 .. 组件、尾部分隔符" >&2
+        exit 1 ;;
+    esac
+  done
+fi
+
 json_escape() {
   local value="$1"
   value="${value//\\/\\\\}"
@@ -117,6 +138,13 @@ if [[ ${#RELAUNCH_ARGS[@]} -gt 0 ]]; then
     RELAUNCH_ARGS_JSON+="\"$(json_escape "$arg")\""
   done
 fi
+PRESERVED_JSON=""
+if [[ ${#PRESERVED[@]} -gt 0 ]]; then
+  for entry in "${PRESERVED[@]}"; do
+    [[ -n "$PRESERVED_JSON" ]] && PRESERVED_JSON+=","
+    PRESERVED_JSON+="\"$(json_escape "$entry")\""
+  done
+fi
 json_bool() {
   if [[ "$1" -eq 1 ]]; then printf 'true'; else printf 'false'; fi
 }
@@ -130,6 +158,7 @@ trap 'rm -f "$CONFIG_TMP"' EXIT
   printf '  "work_root": "%s",\n' "$(json_escape "$WORK_ROOT")"
   printf '  "relaunch_exe": "%s",\n' "$(json_escape "$RELAUNCH_EXE")"
   printf '  "relaunch_args": [%s],\n' "$RELAUNCH_ARGS_JSON"
+  printf '  "preserved_paths": [%s],\n' "$PRESERVED_JSON"
   printf '  "service_name": "%s",\n' "$(json_escape "$SOCKET_PATH")"
   printf '  "public_keys": [%s],\n' "$KEY_JSON"
   printf '  "client_identifier": "",\n'

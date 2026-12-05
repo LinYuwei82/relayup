@@ -46,6 +46,44 @@ void test_helper_protocol()
     CHECK(!relayup::validate_helper_config(broken).ok());
     broken = config; broken.relaunch_exe = "../escape";
     CHECK(!relayup::validate_helper_config(broken).ok());
+    // 保留清单上限同样是运维手写的配置：畸形条目在 helper --check 就红，而不是等用户点更新
+    // 时整条链判红。绝对形跨平台一致拒绝（POSIX 原生判定看不出盘符，Windows 不把 /x 当绝对）。
+    broken = config; broken.preserved_paths = {"data/app.db", "/var/lib/app.db"};
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.preserved_paths = {"C:\\Windows\\app.db"};
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.preserved_paths = {"./data"};
+    CHECK(!relayup::validate_helper_config(broken).ok());
+    broken = config; broken.preserved_paths = {"data/app.db"};
+    CHECK(relayup::validate_helper_config(broken).ok());
+    // 错误只报下标不回显原文：含换行的条目会把 relayup.log 写出多行伪记录。
+    broken = config; broken.preserved_paths = {"data/../app.db\nsecond"};
+    auto ceiling_error = relayup::validate_helper_config(broken);
+    CHECK(!ceiling_error.ok());
+    CHECK(!ceiling_error.ok() &&
+          ceiling_error.error().message.find("第 0 项") != std::string::npos);
+    CHECK(!ceiling_error.ok() && ceiling_error.error().message.find('\n') == std::string::npos);
+    // 序列化退化要在读配置时就红：脚本侧把数组写成标量或混进非字符串项，宽松解析会把上限
+    // 静默丢成空，运维以为授权面写好了，实际等到用户点更新才判红。
+    auto tamper_config = [&](const char *field, const relayup::json::Value &value) {
+        auto node = relayup::json::parse(relayup::helper_config_json(ceiling));
+        CHECK(node.ok());
+        if (!node.ok())
+            return std::string{};
+        node.value().set(field, value);
+        return relayup::json::dump(node.value(), 0);
+    };
+    CHECK(!relayup::parse_helper_config(
+        tamper_config("preserved_paths", relayup::json::Value::make_string("data/app.db"))).ok());
+    relayup::json::Value mixed = relayup::json::Value::make_array();
+    mixed.children.push_back(relayup::json::Value::make_string("data/app.db"));
+    mixed.children.push_back(relayup::json::Value::make_number(1));
+    CHECK(!relayup::parse_helper_config(tamper_config("preserved_paths", mixed)).ok());
+    // 显式 null 与缺键同义（没设上限），不算形状失真：脚本侧空清单的序列化形不该被误拒。
+    const relayup::json::Value nulled;
+    auto null_loaded = relayup::parse_helper_config(tamper_config("preserved_paths", nulled));
+    CHECK(null_loaded.ok());
+    CHECK(null_loaded.ok() && null_loaded.value().preserved_paths.empty());
 
     auto windows = config;
     windows.client_identifier.clear();
