@@ -1312,7 +1312,7 @@ public:
 
 - journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；发布链已落地（`project(...)` 版本 `0.5.0`、`docs/release-notes/v0.5.0.md`），不能再按 0.4.2 的行为解读，也不存在跨版本混部——0.4.2 及更早的二进制仍写 schema 3 / 发 helper v3 请求，与本代组件互拒。其后的 `0.5.1` 是同协议位号的修复版（见 [release-notes/v0.5.1.md](release-notes/v0.5.1.md)），不改变本文对该世代的任何判定。
 - 原生 WKWebView/WebView2 宿主嵌入和消息桥 E2E 在手册中标记为未完全验证；浏览器 `?demo=1` 只能证明页面本身。
-- 更新器自更新的旧 worker → 新 worker ack 交接缺少完整真实进程 E2E；已有签名和协议单元测试。
+- 更新器自更新的旧 worker → 新 worker ack 交接已有 CI 三平台真实进程 E2E（`tests/e2e/run_self_update_handoff.sh`：正向让位、交接窗口崩溃注入后由 boot 按 journal 恢复、两条超时降级、反向锚）；仍缺真机一轮，以及"正在运行的 updater 映像被锁"时的换入行为（issue #10 判据 3）。
 - 多 CDN 故障转移和真实网络断点续传主要由假传输单测覆盖，真实公网演练不足。
 - Windows Authenticode 真实证书签名、杀毒软件锁文件矩阵、系统服务故障矩阵尚未完整验证；UAC 一次性提权虽已有真机成功记录，但样本和场景仍有限。
 - macOS 发布脚本当前主要构建本机 arm64，不提供 Intel/universal；Windows Inno 安装包和 Linux deb/AppImage 未接入。

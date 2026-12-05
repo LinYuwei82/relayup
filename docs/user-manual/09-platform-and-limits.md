@@ -156,5 +156,7 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
   `-Preserve`/`--preserve` → helper 配置 → 换入后旧内容保留）已有真机样本，Windows 侧安装脚本与 E2E
   剧本的真机 PS 5.1 `ParseFile` 均为 0 错；各案样本量一轮且未进默认 CI。
   各能力的具体依据见手册首页的验收状态表。
+- 更新器自更新的 ack 交接演练（正向让位、交接窗口崩溃注入后按 journal 恢复、两条超时降级、反向锚）证据等级＝
+  **CI 三平台矩阵**，尚无真机一轮；该演练不含"正在运行的 updater 映像被锁"时的换入行为（issue #10 判据 3）。
 - v3/v4 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。
