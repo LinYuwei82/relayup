@@ -274,6 +274,10 @@ if(WIN32)
   add_test(NAME relayup_windows_helper_profile
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_helper_profile.ps1")
+  # 安装脚本重置 ACL 的吞错回归门：纯文本/AST 断言，不碰真实授权。
+  add_test(NAME relayup_windows_install_helper_reset_parse
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_install_helper_reset_parse.ps1")
 endif()
 add_test(NAME relayup_tests_core COMMAND relayup_tests_core)
 add_test(NAME relayup_tests_http COMMAND relayup_tests_http)
