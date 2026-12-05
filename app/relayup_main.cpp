@@ -220,7 +220,7 @@ static int real_main(int argc, char **argv)
     bool ok = false;
     const Args args = parse_args(argc, argv, ok);
     if (!ok) {
-        std::cerr << "usage: relayup_updater --apply <journal> --product <name> "
+        std::cerr << "usage: relayup_app --apply <journal> --product <name> "
                      "--install-root <dir> --payload <path> --relaunch-exe <relative> "
                      "[--work <dir>] [--lock <path>] [--public-key <key>]... "
                      "[--relaunch-arg <arg>]... [--preserve <relative>]... "
