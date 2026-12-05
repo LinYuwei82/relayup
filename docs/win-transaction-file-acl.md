@@ -95,6 +95,10 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
    `rejected_path`/`old_path` 不定型：它们是"旧安装根整体搬进事务根"，安全描述符随对象走，
    形状与在位时相同；给事务根补 Users 反而会把桌面用户引进备份树，违反 I2。
    写入后重读复核显式条目数，形状不符即按 I3 拒绝。
+   复核成立的前提是**重放集先按"剥继承位后的四元组（类型/标志/掩码/SID）"去重**：被换入定型过的
+   安装根，其 DACL 是"显式项 + 父目录传播的同形项"两份（真机 2026-12-05 实测 4 显式 + 3 继承），
+   整份抄写会得到带重复的 7 条，而 `SetNamedSecurityInfoW` 只落 4 条显式——不去重则第二次更新
+   永远复核不过，落地权本身却完全正确（详见 §7 的判据 A 首跑记账）。
 3. **快照来源生命周期**：旧安装根的 `GetNamedSecurityInfoW` 必须在
    `rename_same_volume(install → old/rejected)` 之前完成（`src/transaction_apply.cpp:406/412`
    tree、`:437/443` file），否则来源自己已被移走。恢复路径（`recover_pending_transactions` 续跑 pending 事务）同样要能在
@@ -103,7 +107,10 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
    `transaction acl staged: source=<install-root|parent> users=<0x 定宽 8 位掩码|absent> entries=<重放数/来源读数> inherit=<来源继承项数>`
    落 `<work>/relayup.log`（并同步 stderr），与姊妹文档 §3.5 的 `relaunch api=` / §3.6 的
    `relaunch privilege acquire:` 同规则：**缺行等于该分支未被验证**，失败态不得只在成功路径留痕。
-   失败行形如 `source=none users=absent entries=0/0 inherit=0 failed=1 code=<ErrorCode> sys=<GetLastError>`。
+   失败行形如 `source=unknown users=absent entries=0/0 inherit=0 failed=1 code=<ErrorCode> sys=<GetLastError> reason=<内层错误原文>`。
+   失败态拿不到来源与掩码（错误可能出自读、选、写任一环节），故标 `unknown` 而非 `none`——
+   `none` 会被误读成"没有来源"；`reason=` 原样带上内层消息（含失败环节的路径与 `GetLastError`），
+   与客户端可见错误同源，判据 C 的"客户端可读拒绝原因"以此为准。
    `inherit=` 用来把两支来源分开记账：helper 部署的显式策略（`inherit=0`）与"整份从祖先冻下来"
    （`inherit=n`）——两者都要重放，但真机日志必须能看出落地形状是哪种。
    `users=` 取**十六进制定宽掩码**而不是 `<rx|absent>` 二值：判据 2 二分轮证明
@@ -283,3 +290,28 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   **首跑前置门已满足**（run 47390734735 的 Build 步骤含该 TU 编译行，见上条）：该 TU 受 `_WIN32` 隔离，
   mac 本机从未编译过，本地绿不构成任何 Windows 侧证据；真机轮之前仍须以此为准，不得因"CI 绿"跳过 §5 的
   服务模式判据。
+- **判据 A 首跑（2026-12-05，Windows 真机）：success 分支转绿并取到交付核心证据，failure 分支红＝
+  本方案自己的第二处缺陷，已修**。
+  - success 侧：布置满足防掩盖前提（暂存根 `helper-work` 的 DACL 只有 SYSTEM/Administrators/服务账户三条
+    显式，**无 Users**）；换入后安装根为 4 条显式（含 `BUILTIN\Users` 的 `0x1200a9` 读执行）加 3 条继承，
+    落地可执行文件带 `BUILTIN\Users:(I)(RX)`；审计行 `transaction acl staged: source=install-root
+    users=0x001200a9 entries=4/4 inherit=0`，同轮另有 `relaunch privilege acquire: … adjusted=1` 与
+    `relaunch api=create-process-as-user`。
+  - failure 侧的拒绝出自 `write_file_dacl` 的显式条目数复核，而不是任何权限不足：该用例是同一安装根的
+    **第二次**更新，来源已被第一轮定型过，DACL 呈"4 显式 + 3 与暂存父目录传播项同形的继承项"；初稿
+    `select_replay_entries` 连继承项整份重放且不去重 ⇒ 提交 7 条、系统只落 4 条显式（另 3 条重新带上
+    `INHERITED_ACE`）⇒ `4 >= 7` 永不成立。**换入载体的实际 DACL 与目标形状逐条相同**（只读探针读失败
+    载体实证），即拒绝是误判：任何第二次更新都会被自己的复核 fail closed。
+  - 修复落点＝纯判定层去重（`acl_entry_same` + `select_replay_entries`），不改施加点、不改复核强度；
+    单测新增 `check_duplicate_entries_replay_once`，以真机形状构造 4/7 与 `inherit=3`，并断言输出去重后
+    两两不同。**该红否经变异实测**：临时关掉去重 ⇒ 7 条 CHECK 红，开回即绿，不是推理必红。
+  - 归因边界：`entries=` 已去重仍复核不符的情形本轮未观察到；success 轮实证"与父目录传播项同形的**显式**
+    项不会被折叠"（提交 4 条含 3 条同形，仍落 4 条显式），故只按提交集内部重复处理。若真机后续出现去重后
+    仍差一截，须回本节改写归因，而不是放宽复核。
+  - 同轮自纠一条疑案：`materialize_transaction` 在 `copy_payload` 失败后留在 `materializing`（非终态），
+    一度疑为滞留缺陷；读 `apply_journal`（`src/applier.cpp:308-310`）与恢复扫描后**否定**——旧安装根仍在位、
+    下次尝试先 `remove_entity(new_path)` 再重来，`rollback_transaction` 不适用此刻，无需改。
+  - 失败行取证性同步补强（§4 第 4 点）：`source=none` 改 `source=unknown` 并新增 `reason=`，客户端可见
+    错误带上内层原因——判据 C 要求"客户端可读拒绝原因"，初稿把内层消息整个丢弃。
+  - 未证边界：上述两处改动中，`stage_landed_acl` 属 `_WIN32` 分支，mac 本机不参与编译；终证仍是
+    `windows-latest` 出现该 TU 的编译行 + 判据 A 重跑（success 与 failure 两支都要求无 `failed=1`）。
