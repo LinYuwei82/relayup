@@ -812,7 +812,11 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 >   `tests/e2e/run_windows_uac_once.ps1` 的 Finish 段（审计行、`relaunch api=`、privilege acquire、
 >   换入根与 exe 的 `BUILTIN\Users` 四项断言），该轮由剧本自行判红判绿，不再靠肉眼读日志。
 > - 交付边界沿用 2026-12-04 21:25 的里程碑裁决：v0.4.2 门＝#6 验收（判据 A/C 与跨卷已绿、B/1 待真人）
->   ＋发布链；#2/#3/#4/#5 归 v0.4.3，不阻塞本版。
+>   ＋发布链；#2/#3/#4/#5 归 v0.4.3，不阻塞本版。**2026-12-05 13:5x 版本位改裁**：同轮评审把
+>   #5 的保留清单 `preserved_paths` 与 #3 的 app 层 argv 收口**一并纳入本批**，两者带来
+>   journal schema 3→4 与 helper protocol 升版两项**不兼容**改动，故该批载体由 v0.4.3 改为 **v0.5.0**，
+>   设计稿随之改名 [v0.5.0-feed-and-layout-hardening.md](v0.5.0-feed-and-layout-hardening.md)；
+>   v0.4.2 的交付边界本身不变（仍是 #6 验收＋发布链，已闭环），原文保留。
 
 > **dated 复核（2026-12-05 11:42，判据 B/1 真机转绿；本笔不改代码）**
 >
@@ -886,3 +890,24 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
   `RELAYUP_UPDATER=` 两行赋值）。**重拍仍是终态**：打码只保证字节级与像素级都读不出这两类串，不改变截图仍是真机事实。
   未遮盖项按性质保留：`--client-team-id` 是随发布产物公开的 Team ID，`/tmp/relayup-manual-*` 是手册
   示例目录，均不属本机指纹。四张 `NN-ui-*.png` 是安装器页面渲染，无终端文本。
+
+## 10. §9 清理执行状态（2026-12-05 13:2x–13:5x 追记，本笔不改代码）
+
+- **第一台 Windows 真机：§9 上面前两行的 Win 残项已执行清理**。7 个 `relayup-e2e-*` 计划任务、12 个
+  scratch/验证目录（含 `C:\relayup-verify-2026-12-03` 与 §9 第二行记的 `C:\relayup-verify-2026-12-05`
+  集合）、`C:\Program Files\relayup`、2 个 `%ProgramData%\relayup*` 目录、2 个本机服务账户全部移除；
+  后置盘点 `tasks=0 / users=0 / svc=0 / c_root=0 / d_root=0 / programdata=0`，本轮部署的取证与清理剧本
+  也一并撤走（机侧无残留脚本）。327 件取证（约 435 KB）与 `%ProgramData%\relayup` 残段只在机外私有归档，
+  **不入库**；`service.credential` 故意不归档。该机上一处与本项目无关的虚拟磁盘未触碰，只读核实仍在。
+- **残项收缩为一类：4 个画像目录需重启后才能删**。`C:\Users\relayup-helper*` 与
+  `C:\Users\relayup-p4*` 的 `NTUSER.DAT`（含 `.LOG1/.LOG2`、`.TM.blf`）由系统持有，三级尝试均被拒——
+  `Remove-CimInstance Win32_UserProfile` 报占用、`takeown /r` + `icacls /reset /t` + `\\?\` 前缀仍
+  `STILL`、**SYSTEM 上下文的 `reg unload HKU\<sid>` 也返回「拒绝访问」**。结论：本机不可解，只能重启后
+  `rmdir`；不做进程强杀换取可删性。顺带清掉 15 条 `ProfileList` 僵尸条目（目录已不存在者，按
+  `ProfileImagePath` 反查），注册表侧剩 2 条与在世画像对应。附带的方法坑：`\\?\` 前缀是删 AppleDouble
+  尾点名（`._.`）的唯一可行路径；`robocopy /MIR` 空镜像回退必须显式 `/R:0 /W:0`，否则默认百万次重试挂死；
+  非交互提权会话里 `Get-ChildItem HKU:\` 会空枚举，判 hive 是否挂载要认 `Win32_UserProfile.Loaded`。
+- **第二台 Windows 真机：仅 `%ProgramData%\relayup` 两文件未清**（`install.log` 89 B、
+  `service.credential` 262 B），无账户/任务/服务/画像目录。未删，等明令。这两件是卸载器在 v0.4.2
+  之外的小残留，属 0.5.0 候选项（[v0.5.0-feed-and-layout-hardening.md](v0.5.0-feed-and-layout-hardening.md)
+  §5 的落点与提交切分未含，若要收需先裁进范围）。
