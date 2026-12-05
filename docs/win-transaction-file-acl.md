@@ -413,3 +413,14 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     首页状态表 UAC 行、06-helper 注与 09-platform-and-limits 系统级安装格五处同批改口为「已真机跑通一轮」，
     并保留三条边界——样本量一次、未进默认 CI、`run_windows_uac_helper.ps1` 三阶段仍未跑。
     `v0.4.2` 标注 tag 已在本地建好指向 `26b4c01`，**仍未推**（推即触发 `release.yml` 构建段），等明令。
+  - **2026-12-05 12:1x 三阶段真机转绿，上面三条边界中的第三条就此撤销**：用户裁定
+    `run_windows_uac_helper.ps1` 三阶段算 v0.4.2 的门，载体是第二台 Windows 真机。三轮投递，前两轮红在
+    剧本自身——一是 `$ErrorActionPreference='Stop'` 下原生命令的 stderr 被升级成终止错误，二是 journal
+    只在安装树内查找，而事务按 helper 配置的 `work_root` 落在 `%ProgramData%` 下（产品侧恢复日志自己
+    列出两个扫描根）。终轮绿：负例 `helper rejected: 提权安装器退出码 6` 且客户端 exit 8、被拒安装根的
+    DACL 仍只剩继承项（未被碰），正向 journal `committed` 且 `health_passed`、审计两条
+    `transaction acl staged: source=install-root users=0x001200a9 entries=4/4 inherit=0`、换入根实读带显式
+    `BUILTIN\Users:(OI)(CI)(RX)`、映像带 `BUILTIN\Users:(I)(RX)`，终行 `WINDOWS_UAC_HELPER_OK`，取证里的
+    脚本哈希与落库版本同值。**该轮全程没有同意框**：剧本要求管理员权限、任务按最高权限投递，客户端继承
+    提权令牌，`ShellExecuteEx("runas")` 直接成功；真人点同意那一环的证据仍只来自按受限权限投递的
+    `run_windows_uac_once.ps1`。样本量一次、未进默认 CI 两条边界不变。

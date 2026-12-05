@@ -33,7 +33,11 @@
 > ＋ journal `committed` ＋ 客户端 exit 0，换入根带 `BUILTIN\Users:(OI)(CI)(RX)`、`install\MyApp.exe` 带
 > `BUILTIN\Users:(I)(RX)`。口径边界：样本量一次、载体是验证用假应用、未进默认 CI，且验收要求人处在显示器
 > 前——同意框满 120 秒被系统自动取消，其结果与人工点「否」在客户端同为 exit 7；
-> `run_windows_uac_helper.ps1` 三阶段（含未签名客户端负例）仍未跑。重启 API 选择规则与真机判据见
+> `run_windows_uac_helper.ps1` 三阶段（`install-helper.ps1` 安装＋未签名客户端负例＋正向提交）已于
+> 2026-12-05 真机跑通一轮：负例 `helper rejected: 提权安装器退出码 6` 且客户端 exit 8，正向 journal
+> `committed`、审计 `transaction acl staged: … users=0x001200a9`、终行 `WINDOWS_UAC_HELPER_OK`。
+> 该轮以已提权的计划任务投递，客户端继承提权令牌，因此**全程没有出现同意框**——真人点同意这一环仍只有
+> `run_windows_uac_once.ps1` 一轮证据。重启 API 选择规则与真机判据见
 > [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)。
 > macOS 已在本机验证 LaunchDaemon 安装/运行/卸载，以及经 Mach service 完成真实更新
 > （成功提交、健康失败回滚、提前退出回滚，客户端与重启进程均以 `501:20` 运行）；
