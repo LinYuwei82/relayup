@@ -42,8 +42,13 @@ def main(argv: list) -> int:
         return 2
     root, product, signer, key = argv[1:5]
     preserved = []
+    schema = 4
     rest = argv[5:]
     while rest:
+        if rest[0] == "--schema" and len(rest) >= 2:
+            schema = int(rest[1])
+            rest = rest[2:]
+            continue
         if rest[0] != "--preserve" or len(rest) < 2:
             print(__doc__, file=sys.stderr)
             return 2
@@ -97,7 +102,7 @@ def main(argv: list) -> int:
         encoded = value.encode("utf-8")
         identity += struct.pack(">Q", len(encoded)) + encoded
     journal = {
-        "schema": 4,
+        "schema": schema,
         "product": product,
         "update_id": hashlib.sha256(identity).hexdigest(),
         "from_version": "1.0.0",
