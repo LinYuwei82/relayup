@@ -841,3 +841,9 @@ UTF-8 带 BOM（本笔编辑后已复核脚本首三字节仍为 `EF BB BF`；�
 - 凭据：RAM 子用户 `relayup-e2e` 的 AccessKey 禁用/删除（v0.4.0 https-e2e 已闭环，AK/SK 全程 env 注入
   未落盘）。
 - 手册截图 `docs/user-manual/images/02-sign-verify.png` 仍是 v2 时代形态，需真人终端重拍。
+- 手册终端截图（`01-keygen` / `02-sign-verify` / `03-demo` / `04-delta` / `05-integration` /
+  `06-helper` / `12-sign-invalid`）的像素里带本机用户名＋主机名与构建路径，2026-12-05 已按位图模板
+  打码（遮盖提示符里的本机用户名＋主机名，以及构建目录的绝对路径串，含 `export PATH=` 与
+  `RELAYUP_UPDATER=` 两行赋值）。**重拍仍是终态**：打码只保证字节级与像素级都读不出这两类串，不改变截图仍是真机事实。
+  未遮盖项按性质保留：`--client-team-id` 是随发布产物公开的 Team ID，`/tmp/relayup-manual-*` 是手册
+  示例目录，均不属本机指纹。四张 `NN-ui-*.png` 是安装器页面渲染，无终端文本。
