@@ -156,7 +156,8 @@ Windows 上 `path::string()` 返回的是 CP936 等系统 ANSI 字节，不能�
 - **不存在"窄字符即 ACP 字节"的输入面**（0.5.0 起统一口径，见
   [v4-protocol.md](v4-protocol.md) 与本仓 `docs/v0.5.0-feed-and-layout-hardening.md` §4）：
   Windows 应用入口一律 `wmain(int, wchar_t**)` 取宽参数，经 `relayup/argv_utf8.h` 转 UTF-8 后
-  进入 CLI 解析（`CommandLineToArgvW`，`shell32` 由 `relayup_core` 链接）；含孤立代理对的
+  进入 CLI 解析（分词由 CRT 的 `wmain` 宽 argv 给出，与 `CommandLineToArgvW` 同一套引号/转义规则，
+  未经 `CommandLineToArgvW` 也无需为此新增 `shell32` 链接）；含孤立代理对的
   参数直接拒绝，不再有"宿主自行把 CP936 转 UTF-8"这一步。归档入口在 Windows 上走
   `archive_read_open_filename_w`，POSIX 的窄串本就是 UTF-8 字节。
 - 其余诊断信息仍可能用 `path::string()` 拼日志，在非 ASCII 路径下只影响可读性（不影响功能）；
