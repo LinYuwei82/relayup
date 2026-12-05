@@ -785,6 +785,70 @@ void test_apply_layout_gate()
     }
 }
 
+void test_apply_preserve_gate()
+{
+    {
+        // 越界项必须拒，且错误只报下标：条目是宿主可控串，回显原文会把换行带进日志。
+        auto fixture = make_apply_fixture("preserve-gate-escape");
+        fixture.policy.preserved_paths = {"data/app.db", "../outside\napp.db"};
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        if (gated.ok())
+            std::cerr << "保留清单越界项未被拒绝\n";
+        CHECK(!gated.ok());
+        CHECK(!gated.ok() && gated.error().code == relayup::ErrorCode::InvalidState);
+        CHECK(!gated.ok() && gated.error().message.find("第 1 项") != std::string::npos);
+        CHECK(!gated.ok() && gated.error().message.find('\n') == std::string::npos);
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        CHECK(!applied.ok());
+        remove_tree(fixture.root);
+    }
+    {
+        // 绝对路径与空项同属形状非法；带换行的合法形状名不在这里判，交给搬运落点。
+        auto fixture = make_apply_fixture("preserve-gate-absolute");
+        fixture.policy.preserved_paths = {"/var/lib/app.db"};
+        CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
+        fixture.policy.preserved_paths = {""};
+        auto empty = relayup::validate_apply_policy(fixture.policy);
+        CHECK(!empty.ok());
+        CHECK(!empty.ok() && empty.error().message.find("第 0 项") != std::string::npos);
+        remove_tree(fixture.root);
+    }
+#ifndef _WIN32
+    {
+        // 链接项会穿链接：搬运必须落在真实目录树里。
+        auto fixture = make_apply_fixture("preserve-gate-link");
+        std::error_code ec;
+        write_text(fixture.root / "elsewhere.db", "secret");
+        std::filesystem::create_symlink(fixture.root / "elsewhere.db", fixture.install / "app.db",
+                                        ec);
+        if (ec)
+            std::cerr << "符号链接构造失败：" << ec.message() << "\n";
+        fixture.policy.preserved_paths = {"app.db"};
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        CHECK(!ec);
+        CHECK(!gated.ok());
+        CHECK(!gated.ok() && gated.error().message.find("reparse") != std::string::npos);
+        remove_tree(fixture.root);
+    }
+#endif
+    {
+        // 合法项（含尚未生成的宿主数据）不得误拒：首装时保留项本就不存在。
+        auto fixture = make_apply_fixture("preserve-gate-ok");
+        std::filesystem::create_directories(fixture.install / "data");
+        write_text(fixture.install / "data" / "app.db", "old");
+        fixture.policy.preserved_paths = {"data/app.db", "data/future.json"};
+        auto gated = relayup::validate_apply_policy(fixture.policy);
+        if (!gated.ok())
+            std::cerr << "合法保留项被误拒：" << gated.error().message << "\n";
+        CHECK(gated.ok());
+        // 空清单＝与 HEAD 完全同形，不进任何校验分支。
+        fixture.policy.preserved_paths.clear();
+        CHECK(relayup::validate_apply_policy(fixture.policy).ok());
+        remove_tree(fixture.root);
+    }
+}
+
 // #5 可观测：换入前的一行疑似数据计数（只记不搬）与备份删除失败行。
 void test_apply_landed_data_probe()
 {

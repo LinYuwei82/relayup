@@ -56,6 +56,7 @@ ApplyPolicy make_policy(const BootstrapOptions &options)
     policy.payload_path = options.payload_path;
     policy.relaunch_exe = options.relaunch_exe;
     policy.relaunch_args = options.relaunch_args;
+    policy.preserved_paths = options.preserved_paths;
     policy.manifest_public_key = options.manifest_public_key;
     policy.manifest_public_keys = options.manifest_public_keys;
     policy.require_platform_signature = options.require_platform_signature;
@@ -82,6 +83,9 @@ std::vector<std::string> worker_args(const BootstrapOptions &options)
         "--max-payload-files", std::to_string(options.max_payload_files)};
     for (const auto &arg : options.relaunch_args) {
         args.push_back("--relaunch-arg"); args.push_back(arg);
+    }
+    for (const auto &relative : options.preserved_paths) {
+        args.push_back("--preserve"); args.push_back(relative);
     }
     for (const auto &key : manifest_keys(options)) {
         args.push_back("--public-key"); args.push_back(key);

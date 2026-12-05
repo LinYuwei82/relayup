@@ -40,6 +40,10 @@ std::vector<std::string> updater_args(const UpdateOptions &options,
         args.push_back("--relaunch-arg");
         args.push_back(arg);
     }
+    for (const auto &relative : options.preserved_paths) {
+        args.push_back("--preserve");
+        args.push_back(relative);
+    }
     if (!options.updater_manifest.empty()) {
         args.push_back("--updater-manifest");
         args.push_back(path_to_utf8(options.updater_manifest));

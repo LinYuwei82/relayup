@@ -41,6 +41,7 @@ Args parse_args(int argc, char **argv)
         else if (flag == "--product") { if (!next(options.product)) break; }
         else if (flag == "--relaunch-exe") { if (!next(options.relaunch_exe)) break; }
         else if (flag == "--relaunch-arg") { if (!next(value)) break; options.relaunch_args.push_back(value); }
+        else if (flag == "--preserve") { if (!next(value)) break; options.preserved_paths.push_back(value); }
         else if (flag == "--public-key") { if (!next(value)) break; options.manifest_public_keys.push_back(value); }
         else if (flag == "--updater-manifest") { if (!next_path(options.updater_manifest)) break; }
         else if (flag == "--current-updater-version") { if (!next(options.updater_version)) break; }

@@ -22,6 +22,7 @@ struct BootstrapOptions {
     std::filesystem::path supervisor_lock;
     std::string relaunch_exe;
     std::vector<std::string> relaunch_args;
+    std::vector<std::string> preserved_paths;
 
     std::string manifest_public_key;
     std::vector<std::string> manifest_public_keys;

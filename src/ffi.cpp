@@ -207,6 +207,14 @@ relayup_manager *create_manager(const relayup_options *options,
                                        sizeof(options->allow_untrusted_platform_signature))
             cpp.allow_untrusted_platform_signature =
                 options->allow_untrusted_platform_signature != 0;
+        if (options->struct_size >=
+                offsetof(relayup_options, preserved_paths) + sizeof(options->preserved_paths) +
+                    sizeof(options->preserved_len) &&
+            options->preserved_paths && options->preserved_len > 0) {
+            cpp.preserved_paths.reserve(options->preserved_len);
+            for (std::size_t i = 0; i < options->preserved_len; ++i)
+                cpp.preserved_paths.push_back(copy_string(options->preserved_paths[i]));
+        }
         // FFI 始终开启 journal 绑定：公钥同时用于清单验签与更新器复核。
         cpp.manifest_public_keys = public_keys;
 

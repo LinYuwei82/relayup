@@ -159,6 +159,12 @@ typedef struct relayup_options {
     // 0.3.1 追加：平台签名降级开关。0=严格（默认），1=未签名/不受信只记录不拒绝。
     // 旧调用方 struct_size 截止到 max_payload_files 仍然兼容；库只读取 struct_size 覆盖的字段。
     int32_t allow_untrusted_platform_signature;
+
+    // 0.5.0 追加：安装根内需跨换入保留的相对路径（UTF-8），语义同 C++ ApplyPolicy。
+    // 数组与字符串仅在本调用期间借用，库内部会复制。NULL/0＝现有行为。
+    // 同样按 struct_size 门控：旧调用方截止到 allow_untrusted_platform_signature 仍兼容。
+    const char *const *preserved_paths;
+    size_t preserved_len;
 } relayup_options;
 
 typedef struct relayup_manager relayup_manager;

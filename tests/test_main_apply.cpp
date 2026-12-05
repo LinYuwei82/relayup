@@ -11,6 +11,7 @@ int main()
         test_self_signed_certificate_rejected();
         test_apply_install_root_guard();
         test_apply_layout_gate();
+        test_apply_preserve_gate();
         test_apply_landed_data_probe();
         test_apply_committed_idempotent();
         test_apply_downgrade_rejected();

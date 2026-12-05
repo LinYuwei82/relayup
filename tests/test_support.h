@@ -727,6 +727,7 @@ inline relayup::ApplyPolicy make_test_policy(const relayup::UpdateOptions &optio
     policy.payload_path = payload;
     policy.relaunch_exe = options.relaunch_exe;
     policy.relaunch_args = options.relaunch_args;
+    policy.preserved_paths = options.preserved_paths;
     policy.manifest_public_key = options.manifest_public_key;
     policy.manifest_public_keys = options.manifest_public_keys;
     policy.require_platform_signature = options.require_platform_signature;
@@ -803,6 +804,7 @@ void test_self_update_ed25519();
 void test_self_update_version_shape();
 void test_apply_install_root_guard();
 void test_apply_layout_gate();
+void test_apply_preserve_gate();
 void test_apply_landed_data_probe();
 void test_apply_committed_idempotent();
 void test_apply_downgrade_rejected();

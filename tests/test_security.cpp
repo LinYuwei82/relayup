@@ -465,6 +465,45 @@ void test_ffi()
     options.struct_size = sizeof(options);
     options.bootstrap_exe = nullptr;
 
+    // 0.5.0 尾部追加保留清单：旧 struct_size 截止在降级开关的调用方即使把新字段位
+    // 放成野指针也不能被读——库只解引用 struct_size 覆盖到的部分。
+    {
+        relayup_options legacy_preserve = options;
+        legacy_preserve.struct_size = offsetof(relayup_options, preserved_paths);
+        legacy_preserve.preserved_paths = reinterpret_cast<const char *const *>(0x1);
+        legacy_preserve.preserved_len = 8;
+        relayup_error legacy_preserve_error{};
+        relayup_manager *legacy_preserve_manager = relayup_manager_create(
+            &legacy_preserve, &provider, public_key.c_str(), &legacy_preserve_error);
+        CHECK(legacy_preserve_manager != nullptr);
+        relayup_manager_destroy(legacy_preserve_manager);
+        relayup_error_free(&legacy_preserve_error);
+    }
+
+    // 完整 struct_size 下新字段被读取：create 不校验保留清单形状（校验在 apply/stage 的
+    // 策略门禁里），这里只断言复制路径本身不因空数组/非法项在 ABI 边界上炸掉。
+    {
+        static const char *const preserved_ok[] = {"data/app.db"};
+        relayup_options with_preserve = options;
+        with_preserve.preserved_paths = preserved_ok;
+        with_preserve.preserved_len = 1;
+        relayup_error preserve_error{};
+        relayup_manager *preserve_manager =
+            relayup_manager_create(&with_preserve, &provider, public_key.c_str(), &preserve_error);
+        CHECK(preserve_manager != nullptr);
+        relayup_manager_destroy(preserve_manager);
+        relayup_error_free(&preserve_error);
+
+        with_preserve.preserved_paths = nullptr;
+        with_preserve.preserved_len = 3;
+        relayup_error null_list_error{};
+        relayup_manager *null_list_manager =
+            relayup_manager_create(&with_preserve, &provider, public_key.c_str(), &null_list_error);
+        CHECK(null_list_manager != nullptr);
+        relayup_manager_destroy(null_list_manager);
+        relayup_error_free(&null_list_error);
+    }
+
     // 更新器本身由 noop 代替，替换动作由 applier 单测覆盖；这里只验证 ABI 流程。
 
     // 空公钥必须 fail closed。

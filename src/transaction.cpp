@@ -206,6 +206,21 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
                                          std::filesystem::path(policy.relaunch_exe));
     if (!links)
         return links.error();
+    // 保留清单复用 relaunch_exe 的相对路径校验与链接拒绝。错误只报下标不回显原文：
+    // 条目是宿主可控串，含换行的值会污染 relayup.log（与更新器清单 version 同规则）。
+    for (std::size_t i = 0; i < policy.preserved_paths.size(); ++i) {
+        const auto relative = path_from_utf8(policy.preserved_paths[i]);
+        if (!check_safe_relative(relative))
+            return make_error(ErrorCode::InvalidState,
+                              "保留清单第 " + std::to_string(i) +
+                                  " 项必须是安装根内的安全相对路径",
+                              "apply");
+        if (!detail::reject_symlinks(policy.install_root, relative))
+            return make_error(ErrorCode::InvalidState,
+                              "保留清单第 " + std::to_string(i) +
+                                  " 项包含链接/reparse point，搬运会穿链接",
+                              "apply");
+    }
     std::error_code ec;
     const auto parent = policy.install_root.parent_path();
     if (!std::filesystem::is_directory(parent, ec))

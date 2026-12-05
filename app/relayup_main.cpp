@@ -31,6 +31,7 @@ struct Args {
     std::string product;
     std::string relaunch_exe;
     std::vector<std::string> relaunch_args;
+    std::vector<std::string> preserved_paths;
     std::vector<std::string> public_keys;
     std::string helper_service;
     std::chrono::milliseconds helper_timeout{120000};
@@ -87,6 +88,7 @@ Args parse_args(int argc, char **argv, bool &ok)
         else if (flag == "--product") { if (!next(args.product)) return args; }
         else if (flag == "--relaunch-exe") { if (!next(args.relaunch_exe)) return args; }
         else if (flag == "--relaunch-arg") { if (!next(value)) return args; args.relaunch_args.push_back(value); }
+        else if (flag == "--preserve") { if (!next(value)) return args; args.preserved_paths.push_back(value); }
         else if (flag == "--helper-service") { if (!next(args.helper_service)) return args; }
         else if (flag == "--helper-timeout-ms") { if (!next(value)) return args; args.helper_timeout = std::chrono::milliseconds(std::stoll(value)); }
         else if (flag == "--health-timeout-ms") { if (!next(value)) return args; args.health_timeout = std::chrono::milliseconds(std::stoll(value)); }
@@ -122,6 +124,7 @@ ApplyPolicy make_policy(const Args &args)
     policy.payload_path = args.payload;
     policy.relaunch_exe = args.relaunch_exe;
     policy.relaunch_args = args.relaunch_args;
+    policy.preserved_paths = args.preserved_paths;
     policy.manifest_public_keys = args.public_keys;
     policy.require_platform_signature = args.require_platform_signature;
     policy.require_notarization = args.require_notarization;
@@ -146,6 +149,9 @@ std::vector<std::string> policy_forward_args(const Args &args)
         "--max-payload-files", std::to_string(args.max_payload_files)};
     for (const auto &arg : args.relaunch_args) {
         out.push_back("--relaunch-arg"); out.push_back(arg);
+    }
+    for (const auto &relative : args.preserved_paths) {
+        out.push_back("--preserve"); out.push_back(relative);
     }
     if (!args.helper_service.empty()) {
         out.push_back("--helper-service"); out.push_back(args.helper_service);
@@ -217,7 +223,8 @@ static int real_main(int argc, char **argv)
         std::cerr << "usage: relayup_updater --apply <journal> --product <name> "
                      "--install-root <dir> --payload <path> --relaunch-exe <relative> "
                      "[--work <dir>] [--lock <path>] [--public-key <key>]... "
-                     "[--relaunch-arg <arg>]... [--health-timeout-ms <n>] "
+                     "[--relaunch-arg <arg>]... [--preserve <relative>]... "
+                     "[--health-timeout-ms <n>] "
                      "[--helper-service <name>] [--wait-pid <pid>]\n";
         return 2;
     }

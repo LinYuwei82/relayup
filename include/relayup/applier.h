@@ -25,6 +25,11 @@ struct ApplyPolicy {
     // 必须为 install_root 内的安全相对路径。
     std::string relaunch_exe;
     std::vector<std::string> relaunch_args;
+    // 宿主声明"安装根内这些相对路径是数据，换入后必须仍是换入前的那份"。
+    // 与 relaunch_exe 复用同一条相对路径校验，另加 reparse point 拒绝。
+    // 搬运以 journal 里的登记集为准（journal 是崩溃恢复的唯一权威）：
+    // 这里只是入口声明与校验，tree 模式专用，file 模式带非空清单会被拒。
+    std::vector<std::string> preserved_paths;
 
     std::string manifest_public_key;
     std::vector<std::string> manifest_public_keys;

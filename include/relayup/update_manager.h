@@ -32,6 +32,9 @@ struct UpdateOptions {
     std::filesystem::path bootstrap_exe;
     std::string relaunch_exe;          // install_root 内的安全相对路径
     std::vector<std::string> relaunch_args;
+    // 安装根内需跨换入保留的相对路径，随 stage 写进 journal 并由更新器搬运。
+    // 空清单＝现有行为；file 模式带非空清单会在 stage 被拒（见 ApplyPolicy 注释）。
+    std::vector<std::string> preserved_paths;
     std::chrono::milliseconds health_timeout{30000};
     int keep_backups = 1;
     std::uint64_t max_payload_bytes = 8ULL * 1024 * 1024 * 1024;
