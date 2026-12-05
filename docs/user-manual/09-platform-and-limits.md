@@ -143,9 +143,10 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册验证基线 0.5.0（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
-  health protocol 2；RLDP2。schema 4 与 helper protocol 4 自本版起随二进制发布：0.4.2 及更早的二进制
-  仍写 schema 3 / 发 helper v3 请求，与 0.5.0 的组件互拒，升级时主程序、更新器、helper 与配置需成套替换。
+- 手册验证基线 0.5.1（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
+  health protocol 2；RLDP2。schema 4 与 helper protocol 4 自 0.5.0 起随二进制发布：0.4.2 及更早的二进制
+  仍写 schema 3 / 发 helper v3 请求，与本代组件互拒，升级时主程序、更新器、helper 与配置需成套替换。
+  0.5.1 未改动任何协议位号，与 0.5.0 可直接互升。
 - **验证等级要分开看**：v4 协议位（schema 4 / helper 4）的证据来自 CI 三平台矩阵与 `ctest`，并在
   2026-12-05 的 0.5.0 口径真机轮补齐首次握手样本——服务模式管道 E2E 的回帧带 `relayup: 4`，终态 journal
   带 `schema: 4` 且 `state: committed`。本手册表中标"真机"的更早 Windows 结论（落地访问权定型、服务模式
