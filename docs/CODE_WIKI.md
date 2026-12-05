@@ -13,6 +13,8 @@
 > **版本注意（2026-12-05 v0.5.0 发布后追记）**：分析基线已从 `e950c6f` 移到 `3654907`，即 `v0.5.0` tag 所指提交；上一段中"未随该版发布"仅对旧基线时点成立，`3654907` 起版本号、发行说明与本文口径成套一致。分段中"真机结论取自 0.4.2 口径二进制"的分层**仍然成立**：v4 协议位至今没有真机样本，带 `preserved_paths` 条目的保留清单上限生效路径、schema 4 / helper 4 的首次真机握手都还缺，跟踪在 issue #8。本节后续更新本文时按新基线改写"分析基线"行，历史分段只追加不改写。
 >
 > **版本注意（2026-12-05 真机轮追记，issue #8 结清）**：上一段里"仍然成立"的分层已被后续事实取代，按追加留档——同一台 Windows 真机在 0.5.0 口径二进制上跑绿了三轮：服务模式命名管道 E2E（journal `schema: 4` 的 `committed` 终态、握手回帧 `relayup: 4`、带一条 `preserved_paths` 条目且负载同路径给不同内容的完整上限生效路径，含恢复任务 `--preserve` 转发与提交后 old 侧摘除）、一次性 UAC 真人同意轮（`api=create-process-with-token` + `adjusted=1` + `assign_primary=未授予`，同轮 `transaction acl staged: users=0x001200a9`）、三阶段安装器剧本（负例未签名客户端 `exit=8`、正向 ACL 定型、同一条 WithToken 审计，但该轮客户端继承提权令牌、未触发同意框）。因此 v4 协议位不再是"只有 CI 与 `ctest`"，WithToken 分支在 0.5.0 口径上也有了成功样本。边界保留：各案样本量一轮、未进默认 CI，三阶段轮不构成 UAC 同意证据，且**发布资产仍取自 tag `3654907`**——tag 之后的 `6507050`（`relaunch_exe` 按 UTF-8 建 path、`relaunch_args` 严判）不在这批资产里。分析基线随之移到 `844e62c`。
+>
+> **版本注意（2026-12-05 收口追记，勘上一段标题）**：上一段标题里的"issue #8 结清"当时仅指 **Windows 上限生效主路径**结清，逐项结算已发在 issue 评论里。该 issue 原列三项残证据，其中两项已在同日晚些的真机轮补上（`tests/e2e/run_windows_v4_boundaries.ps1`，0.5.0 口径二进制）：旧 schema 3／99 被拒＝`relayup_app --apply` 退出 5、`relayup.log` 给出「拒绝旧版或未知 journal schema」（精确等值判定，不是 JSON 解析失败）；`preserved re-carry` 注入＝`RELAYUP_TEST_CRASH_POINT=preserve-copy` 让 updater 硬退出后抹掉 `new/` 侧两个载体，`relayup_boot --recover-pending --preserve` 从 `old/` 侧补搬并记该行、终态 `committed` 且装上的仍是旧内容；两侧同失的负例同轮判红（`保留项的载体与原件均已丢失`、`rolled_back`、包内容未换入）。**仍缺的一项＝macOS／Linux 带 `--preserve` 条目的服务模式安装轮**（需系统级安装的放行）。另裁一条：`6507050` 随 **v0.5.1** 发布，`v0.5.0` 的 tag 与已发资产**不重切**，因此本文与发行说明中"发布资产取自 `3654907`"的口径长期成立。
 
 ---
 
