@@ -14,7 +14,7 @@
 
 namespace relayup {
 
-inline constexpr int kHelperProtocolVersion = 3;
+inline constexpr int kHelperProtocolVersion = 4;
 
 struct HelperConfig {
     std::string product;
@@ -22,6 +22,8 @@ struct HelperConfig {
     std::filesystem::path work_root;
     std::string relaunch_exe;
     std::vector<std::string> relaunch_args;
+    // 服务模式保留清单上限：journal 只能申请本清单之内的相对路径（0.5.0）。
+    std::vector<std::string> preserved_paths;
     std::vector<std::string> manifest_public_keys;
     std::string service_name = "com.relayup.helper";
     bool require_signed_client = true;

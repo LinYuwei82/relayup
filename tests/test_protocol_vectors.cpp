@@ -60,6 +60,18 @@ void journal_fields_check(const relayup::Journal &journal, const relayup::json::
     check_str("state", journal.state);
     check_u64("revision", journal.revision);
     check_str("health_nonce", journal.health_nonce);
+    // 保留清单是数组字段：语义期望值缺省即不校验，写了就必须逐字节同序。
+    auto check_list = [&](const char *field, const std::vector<std::string> &actual) {
+        const auto *node = expected.find(field);
+        if (node == nullptr || !node->is_array())
+            return;
+        std::vector<std::string> wanted;
+        for (const auto &item : node->children)
+            wanted.push_back(item.as_string());
+        CHECK(actual == wanted);
+    };
+    check_list("preserved_paths", journal.preserved_paths);
+    check_list("preserved_carried", journal.preserved_carried);
 }
 
 std::string vector_name(const relayup::json::Value &vector)
@@ -173,6 +185,16 @@ void test_protocol_vectors()
 
             auto dumped = relayup::helper_request_json(request.value().update,
                                                        request.value().payload_path);
+#if !defined(_WIN32)
+            // POSIX 侧路径无需改写，请求报文可以逐字节锁定：保留清单这类
+            // 数组字段的线上形状（紧凑模式每项一行）由这里承担，Windows 侧只锁语义。
+            const std::string canonical = vector.find("expected")->as_string();
+            if (dumped != canonical) {
+                std::cerr << "helper request 向量 " << name << " 序列化不一致:\n  期望 "
+                          << canonical << "\n  实际 " << dumped << "\n";
+                CHECK(false);
+            }
+#endif
             auto roundtrip = relayup::parse_helper_request(dumped);
             CHECK(roundtrip.ok());
             if (roundtrip.ok()) {

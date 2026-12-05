@@ -96,6 +96,10 @@ Result<HelperConfig> parse_helper_config(std::string_view json_text)
         for (const auto &arg : args->children)
             if (arg.is_string()) config.relaunch_args.push_back(arg.string);
     }
+    if (const auto *preserved = root.find("preserved_paths"); preserved && preserved->is_array()) {
+        for (const auto &entry : preserved->children)
+            if (entry.is_string()) config.preserved_paths.push_back(entry.string);
+    }
     constexpr std::uint64_t missing = static_cast<std::uint64_t>(-1);
     if (const auto *v = root.find("relaunch_uid"); v && v->as_u64(missing) != missing)
         config.relaunch_uid = static_cast<std::uint32_t>(v->as_u64());
@@ -136,6 +140,10 @@ std::string helper_config_json(const HelperConfig &config)
     json::Value args = json::Value::make_array();
     for (const auto &arg : config.relaunch_args) args.children.push_back(json::Value::make_string(arg));
     root.set("relaunch_args", std::move(args));
+    json::Value preserved = json::Value::make_array();
+    for (const auto &entry : config.preserved_paths)
+        preserved.children.push_back(json::Value::make_string(entry));
+    root.set("preserved_paths", std::move(preserved));
     if (config.relaunch_uid) root.set("relaunch_uid", json::Value::make_number(*config.relaunch_uid));
     if (config.relaunch_gid) root.set("relaunch_gid", json::Value::make_number(*config.relaunch_gid));
     return json::dump(root, 0);
@@ -150,6 +158,8 @@ ApplyPolicy helper_policy(const HelperConfig &config)
                            ? config.install_root.parent_path() / ".relayup-helper" : config.work_root;
     policy.relaunch_exe = config.relaunch_exe;
     policy.relaunch_args = config.relaunch_args;
+    // 服务模式的保留清单上限：进策略即进授权面，journal 只能申请其子集。
+    policy.preserved_paths = normalize_preserved(config.preserved_paths);
     policy.manifest_public_keys = config.manifest_public_keys;
     policy.require_platform_signature = config.require_platform_signature;
     policy.require_notarization = config.require_notarization;

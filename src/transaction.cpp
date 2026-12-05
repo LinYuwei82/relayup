@@ -260,6 +260,21 @@ Result<InstallTransaction> open_transaction(Journal journal,
         return valid.error();
     if (journal.product != policy.product)
         return make_error(ErrorCode::InvalidJournal, "更新 product 与可信策略不一致", "apply");
+    // journal 的保留清单只是自述：授权面在可信策略里，越权条目一律判红。
+    // 错误只报下标不回显原文（条目是宿主可控串，换行会污染日志）。
+    auto authorized = [&policy](const Journal &self) -> Result<void> {
+        const auto ceiling = normalize_preserved(policy.preserved_paths);
+        for (std::size_t i = 0; i < self.preserved_paths.size(); ++i) {
+            if (std::find(ceiling.begin(), ceiling.end(), self.preserved_paths[i]) == ceiling.end())
+                return make_error(ErrorCode::InvalidJournal,
+                                  "journal 保留清单第 " + std::to_string(i) +
+                                      " 项超出可信策略授权",
+                                  "apply");
+        }
+        return {};
+    };
+    if (auto allowed = authorized(journal); !allowed)
+        return allowed.error();
     InstallTransaction transaction;
     transaction.policy = policy;
     transaction.handoff_path = handoff_path;
@@ -294,6 +309,9 @@ Result<InstallTransaction> open_transaction(Journal journal,
         if (!retry_after_rollback && existing.value().revision > journal.revision)
             journal = existing.take();
     }
+    // 事务目录内已落盘的 journal 可能出自授权更宽的策略：接手前按当前策略再核一遍。
+    if (auto allowed = authorized(journal); !allowed)
+        return allowed.error();
     transaction.journal = std::move(journal);
     if (transaction.journal.health_nonce.empty() && !terminal(transaction.journal.state))
         transaction.journal.health_nonce = random_hex(16);

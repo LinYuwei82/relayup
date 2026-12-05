@@ -805,6 +805,7 @@ void test_self_update_version_shape();
 void test_apply_install_root_guard();
 void test_apply_layout_gate();
 void test_apply_preserve_gate();
+void test_apply_preserve_carry();
 void test_apply_landed_data_probe();
 void test_apply_committed_idempotent();
 void test_apply_downgrade_rejected();

@@ -85,7 +85,7 @@ for value in (product, manifest, signature):
     identity += struct.pack(">Q", len(encoded)) + encoded
 info = json.loads(manifest)
 journal = {
-    "schema": 3,
+    "schema": 4,
     "product": product,
     "update_id": hashlib.sha256(identity).hexdigest(),
     "from_version": "1.0.0",

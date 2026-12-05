@@ -121,7 +121,7 @@ void test_journal()
     auto parsed = relayup::parse_journal(relayup::serialize_journal(journal));
     CHECK(parsed.ok());
     if (parsed.ok()) {
-        CHECK(parsed.value().schema == 3);
+        CHECK(parsed.value().schema == 4);
         CHECK(parsed.value().to_build == 31);
         CHECK(parsed.value().update_id == journal.update_id);
         CHECK(parsed.value().install_mode == "file");
@@ -135,6 +135,90 @@ void test_journal()
     CHECK(!relayup::parse_journal(R"({"schema":1,"install_root":"/tmp/x"})").ok());
     // schema 2（manifest_raw 明文承载）与携带 manifest_raw 的 v3 journal 都要拒绝。
     CHECK(!relayup::parse_journal(R"({"schema":2,"product":"demo","manifest_raw":"{}"})").ok());
+    // schema 3 没有保留清单语义，旧交接件一律拒收（升级需重新 stage）。
+    CHECK(!relayup::parse_journal(R"({"schema":3,"product":"demo","install_mode":"tree"})").ok());
+
+    // 保留清单往返：归一后落盘，同一清单两次序列化逐字节相同。
+    auto preserved = journal;
+    preserved.install_mode = "tree";
+    preserved.payload_file.clear();
+    preserved.preserved_paths = relayup::normalize_preserved(
+        {"settings/config.ini", "data/app.db", "data/app.db"});
+    const std::vector<std::string> canonical{"data/app.db", "settings/config.ini"};
+    CHECK(preserved.preserved_paths == canonical);
+    preserved.preserved_carried = {"data/app.db"};
+    const std::string preserved_text = relayup::serialize_journal(preserved);
+    CHECK(relayup::serialize_journal(preserved) == preserved_text);
+    auto preserved_parsed = relayup::parse_journal(preserved_text);
+    CHECK(preserved_parsed.ok());
+    if (preserved_parsed.ok()) {
+        CHECK(preserved_parsed.value().preserved_paths == preserved.preserved_paths);
+        CHECK(preserved_parsed.value().preserved_carried == preserved.preserved_carried);
+    }
+    // 空清单不写键：除 schema 位以外与 schema 3 时代的字节完全一致（回归护栏）。
+    CHECK(relayup::serialize_journal(journal).find("preserved_paths") == std::string::npos);
+    CHECK(relayup::serialize_journal(journal).find("preserved_carried") == std::string::npos);
+
+    auto tamper_preserved = [&](const char *field, const relayup::json::Value &value) {
+        auto node = relayup::json::parse(preserved_text);
+        CHECK(node.ok());
+        if (!node.ok())
+            return std::string{};
+        node.value().set(field, value);
+        return relayup::json::dump(node.value(), 0);
+    };
+    // 形状负例要能单独归因：同步清空 carried，否则"子集"规则先挡下，
+    // 看不出越界项本身是否真的被拒。
+    auto tamper_paths_only = [&](const relayup::json::Value &value) {
+        auto node = relayup::json::parse(preserved_text);
+        CHECK(node.ok());
+        if (!node.ok())
+            return std::string{};
+        node.value().set("preserved_paths", value);
+        node.value().set("preserved_carried", relayup::json::Value::make_array());
+        return relayup::json::dump(node.value(), 0);
+    };
+    relayup::json::Value escaping = relayup::json::Value::make_array();
+    escaping.children.push_back(relayup::json::Value::make_string("../outside"));
+    CHECK(!relayup::parse_journal(tamper_paths_only(escaping)).ok());
+    relayup::json::Value absolute = relayup::json::Value::make_array();
+    absolute.children.push_back(relayup::json::Value::make_string("/etc/passwd"));
+    CHECK(!relayup::parse_journal(tamper_paths_only(absolute)).ok());
+    relayup::json::Value non_normal = relayup::json::Value::make_array();
+    non_normal.children.push_back(relayup::json::Value::make_string("data/../app.db"));
+    CHECK(!relayup::parse_journal(tamper_paths_only(non_normal)).ok());
+    relayup::json::Value not_array = relayup::json::Value::make_string("data/app.db");
+    CHECK(!relayup::parse_journal(tamper_preserved("preserved_paths", not_array)).ok());
+    // carried 越出申请集：按它搬运等于让交接件指挥未登记的条目。
+    relayup::json::Value beyond = relayup::json::Value::make_array();
+    beyond.children.push_back(relayup::json::Value::make_string("etc/hosts"));
+    CHECK(!relayup::parse_journal(tamper_preserved("preserved_carried", beyond)).ok());
+    // 解析侧宽容：线上乱序/重复在入库前归一，重序列化仍是规范形。
+    relayup::json::Value unsorted = relayup::json::Value::make_array();
+    unsorted.children.push_back(relayup::json::Value::make_string("settings/config.ini"));
+    unsorted.children.push_back(relayup::json::Value::make_string("data/app.db"));
+    unsorted.children.push_back(relayup::json::Value::make_string("data/app.db"));
+    auto loosened = relayup::parse_journal(tamper_preserved("preserved_paths", unsorted));
+    CHECK(loosened.ok());
+    if (loosened.ok()) {
+        CHECK(loosened.value().preserved_paths == preserved.preserved_paths);
+        CHECK(relayup::serialize_journal(loosened.value()) == preserved_text);
+    }
+    // 写入侧严格：内存里未归一的 journal 不落盘，避免同一申请写出两种字节形。
+    // 用重复项而不是乱序做样本：乱序还会同时踩"carried 是子集"（includes 要求
+    // 两侧都已排序），那条规则会先把用例挡下，归一规则本身就没在接受检验。
+    auto strict_dir = make_temp("journal-preserved-strict");
+    auto unsorted_journal = preserved;
+    unsorted_journal.preserved_paths = {"data/app.db", "data/app.db", "settings/config.ini"};
+    CHECK(!relayup::write_journal(unsorted_journal, strict_dir / "journal.json").ok());
+    CHECK(!std::filesystem::exists(strict_dir / "journal.json"));
+    // file 模式带清单即拒：逐文件覆盖没有"换入后仍是旧内容"的落点。
+    auto file_preserved = preserved;
+    file_preserved.install_mode = "file";
+    file_preserved.payload_file = "MyApp.bin";
+    CHECK(!relayup::parse_journal(relayup::serialize_journal(file_preserved)).ok());
+    remove_tree(strict_dir);
+
     auto legacy_text = relayup::serialize_journal(journal);
     const auto payload_key = legacy_text.find("\"manifest_payload_b64\"");
     CHECK(payload_key != std::string::npos);

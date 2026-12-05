@@ -7,6 +7,7 @@
 #include "relayup/sha256.h"
 #include "update_state.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <fstream>
@@ -437,6 +438,93 @@ void report_landed_tree_data(const detail::InstallTransaction &transaction)
                                                     (capped ? " capped=1" : " capped=0"));
 }
 
+// 保留清单搬运（设计 §3.6）：在旧根已挪成 old/、新树尚未换入的窗口里执行。
+// 两段式让每个崩溃点都能判位：
+//   第一段 copy：old/<rel> -> new/<rel>.relayup-preserved，成功即记入 preserved_carried 并落盘；
+//   第二段 rename：把暂名就位为 new/<rel>（先摘掉同名项，包内同名条目按保留语义让位）。
+// old 侧原件绝不在这里删——回滚就是把 old/ 整体改回安装根，原件必须原样在位，
+// 删除动作排在 journal 进入 committed 之后（见 drop_preserved_sources）。
+// 保留项不存在不判红：宿主首装或该数据尚未生成，只记一行可观测。
+Result<void> carry_preserved(detail::InstallTransaction &transaction)
+{
+    if (transaction.journal.preserved_paths.empty())
+        return {};
+    bool advanced = false;
+    std::error_code ec;
+    for (const auto &relative : transaction.journal.preserved_paths) {
+        const auto rel = path_from_utf8(relative);
+        const auto source = transaction.old_path / rel;
+        const auto landing = transaction.new_path / rel;
+        const auto scratch = path_with_suffix(landing, ".relayup-preserved");
+        const auto &carried = transaction.journal.preserved_carried;
+        const bool done = std::find(carried.begin(), carried.end(), relative) != carried.end();
+        if (!done) {
+            if (!entity_exists(source)) {
+                report_transaction_note(transaction.policy, "preserved missing: " + relative);
+                continue;
+            }
+            // 暂名是本轮自己写的载体：先清掉再复制，覆盖语义才确定。
+            std::filesystem::remove_all(scratch, ec);
+            ec.clear();
+            std::filesystem::create_directories(scratch.parent_path(), ec);
+            if (ec)
+                return make_error(ErrorCode::PermissionDenied, "创建保留项目录失败", "apply",
+                                  false, ec.value());
+            if (std::filesystem::is_directory(source, ec))
+                std::filesystem::copy(source, scratch, std::filesystem::copy_options::recursive, ec);
+            else
+                std::filesystem::copy_file(source, scratch,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+                return make_error(ErrorCode::Internal, "保留项搬运复制失败：" + path_to_utf8(rel),
+                                  "apply", false, ec.value());
+            transaction.journal.preserved_carried.push_back(relative);
+            advanced = true;
+            // carried 先落盘再进第二段：崩溃后重入才知道该项 copy 已完成。
+            if (auto saved = save_transaction(transaction, transaction.journal.state); !saved)
+                return saved.error();
+            if (auto failed = detail::fail_point("preserve-copy"); !failed)
+                return failed.error();
+            detail::crash_point("preserve-copy");
+        }
+        if (!entity_exists(scratch))
+            continue;
+        if (entity_exists(landing)) {
+            std::filesystem::remove_all(landing, ec);
+            if (ec)
+                return make_error(ErrorCode::Internal, "保留项让位失败：" + path_to_utf8(rel),
+                                  "apply", false, ec.value());
+        }
+        auto moved = rename_same_volume(scratch, landing);
+        if (!moved)
+            return moved.error();
+    }
+    if (advanced) {
+        transaction.journal.preserved_carried =
+            normalize_preserved(transaction.journal.preserved_carried);
+        if (auto saved = save_transaction(transaction, transaction.journal.state); !saved)
+            return saved.error();
+    }
+    return flush_tree(transaction.new_path);
+}
+
+// committed 之后才摘除 old 侧原件：keep_backups > 0 时备份树整体保留，
+// 不逐条删除的话，被"保留"的数据会在 old/ 里再存一份且永不回收。
+void drop_preserved_sources(detail::InstallTransaction &transaction)
+{
+    std::error_code ec;
+    for (const auto &relative : transaction.journal.preserved_carried) {
+        const auto source = transaction.old_path / path_from_utf8(relative);
+        if (!entity_exists(source))
+            continue;
+        std::filesystem::remove_all(source, ec);
+        if (ec)
+            report_transaction_note(transaction.policy,
+                                    "preserved source remove failed: " + relative + " sys=" +
+                                        std::to_string(ec.value()) + " reason=" + ec.message());
+    }
+}
+
 Result<void> swap_transaction(InstallTransaction &transaction)
 {
     if (transaction.journal.state == "ready") {
@@ -477,6 +565,9 @@ Result<void> swap_transaction(InstallTransaction &transaction)
                         return rejected.error();
                 }
             }
+            // old/ 此刻在位、new/ 尚未成为安装根：保留项只能在这个窗口里搬。
+            if (auto carried = carry_preserved(transaction); !carried)
+                return carried.error();
             auto installed = rename_same_volume(transaction.new_path, install);
             if (!installed)
                 return installed.error();
@@ -591,6 +682,9 @@ Result<void> commit_transaction(InstallTransaction &transaction)
         if (!saved)
             return saved.error();
     }
+    // committed 已落盘：old 侧的保留项原件此刻才有资格摘除（回滚窗口已关闭）。
+    detail::crash_point("commit");
+    drop_preserved_sources(transaction);
     if (transaction.policy.keep_backups == 0)
         remove_entity(transaction.old_path, transaction.policy);
     remove_entity(transaction.rejected_path, transaction.policy);

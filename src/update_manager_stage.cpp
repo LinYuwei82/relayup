@@ -136,6 +136,10 @@ Result<StagedPayload> inspect_staged_payload(const std::filesystem::path &payloa
         if (options.relaunch_exe.empty())
             return make_error(ErrorCode::InvalidManifest,
                               "单文件产物必须配置 relaunch_exe 作为覆盖目标", "verify");
+        // 逐文件覆盖没有"换入后仍是旧内容"的落点；静默忽略比判红更糟。
+        if (!options.preserved_paths.empty())
+            return make_error(ErrorCode::InvalidState,
+                              "单文件产物没有整根换入，保留清单无处安放", "verify");
         auto digest = sha256_file(payload);
         if (!digest)
             return digest.error();
@@ -174,6 +178,9 @@ Journal build_journal(const UpdateOptions &options, const UpdateInfo &info,
     journal.artifact_size = payload_info.size;
     journal.install_mode = payload_info.is_file ? "file" : "tree";
     journal.payload_file = payload_info.is_file ? path_to_utf8(payload.filename()) : "";
+    // 申请集随 journal 落盘（自述与重入进度）；授权面在 ApplyPolicy/HelperConfig 里，
+    // 越权条目由 open_transaction 判红。归一后序列化字节稳定。
+    journal.preserved_paths = normalize_preserved(options.preserved_paths);
     journal.archive_sha256 = info.artifact.archive ? info.artifact.sha256 : "";
     journal.archive_size = info.artifact.archive ? info.artifact.size : 0;
     journal.archive_expanded_size = info.artifact.expanded_size;

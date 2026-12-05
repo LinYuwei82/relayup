@@ -75,7 +75,7 @@ def main() -> int:
         encoded = value.encode("utf-8")
         identity += struct.pack(">Q", len(encoded)) + encoded
     journal = {
-        "schema": 3,
+        "schema": 4,
         "product": product,
         "update_id": hashlib.sha256(identity).hexdigest(),
         "from_version": "1.0.0",

@@ -12,6 +12,7 @@ int main()
         test_apply_install_root_guard();
         test_apply_layout_gate();
         test_apply_preserve_gate();
+        test_apply_preserve_carry();
         test_apply_landed_data_probe();
         test_apply_committed_idempotent();
         test_apply_downgrade_rejected();

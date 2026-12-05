@@ -23,6 +23,13 @@ void test_helper_protocol()
     auto policy = relayup::helper_policy(config);
     CHECK(policy.product == "demo" && policy.relaunch_exe == config.relaunch_exe);
     CHECK(policy.enforce_helper_boundary);
+    // 保留清单进策略即进授权面：配置里写乱序或重复，策略拿到的是归一形。
+    auto ceiling = config;
+    ceiling.preserved_paths = {"settings/config.ini", "data/app.db", "data/app.db"};
+    CHECK(relayup::validate_helper_config(ceiling).ok());
+    const std::vector<std::string> ceiling_policy{"data/app.db", "settings/config.ini"};
+    CHECK(relayup::helper_policy(ceiling).preserved_paths == ceiling_policy);
+    CHECK(relayup::helper_policy(config).preserved_paths.empty());
 
     auto broken = config;
     broken.client_identifier.clear();
@@ -58,6 +65,7 @@ void test_helper_protocol()
     windows.max_payload_bytes = 1234567;
     windows.max_payload_files = 4567;
     windows.notarized_cdhashes = "/Library/Application Support/com.relayup.helper/notarized-cdhashes.txt";
+    windows.preserved_paths = {"data/app.db"};
     CHECK(relayup::validate_helper_config(windows).ok());
     auto reloaded = relayup::parse_helper_config(relayup::helper_config_json(windows));
     CHECK(reloaded.ok());
@@ -83,6 +91,7 @@ void test_helper_protocol()
         }
         CHECK(actual.relaunch_exe == windows.relaunch_exe);
         CHECK(actual.relaunch_args == windows.relaunch_args);
+        CHECK(actual.preserved_paths == windows.preserved_paths);
         CHECK(actual.manifest_public_keys == windows.manifest_public_keys);
         CHECK(actual.service_name == windows.service_name);
         CHECK(actual.require_signed_client == windows.require_signed_client);
@@ -117,6 +126,8 @@ void test_helper_protocol()
     CHECK(!relayup::parse_helper_request("not json").ok());
     CHECK(!relayup::parse_helper_request(R"({"relayup":1,"action":"apply","journal":"/tmp/j"})").ok());
     CHECK(!relayup::parse_helper_request(R"({"relayup":2,"action":"apply"})").ok());
+    // v3 请求（内嵌 schema 3 journal）随 0.5.0 一并拒收，不做兼容层。
+    CHECK(!relayup::parse_helper_request(R"({"relayup":3,"action":"apply"})").ok());
 
     relayup::HelperReply reply{true, "None", "applied"};
     auto parsed_reply = relayup::parse_helper_reply(relayup::helper_reply_json(reply));

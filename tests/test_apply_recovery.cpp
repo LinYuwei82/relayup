@@ -849,6 +849,185 @@ void test_apply_preserve_gate()
     }
 }
 
+namespace {
+
+// 保留清单夹具：old 侧数据与包内同名项必须在 journal 摘要定稿之前建好——
+// materialize 的哈希比对先于搬运，摘要定稿后再加文件会让用例红在错误的地方。
+// 以 "/" 结尾的条目按目录建（old 侧放 keep.txt，包内在同目录放另一个文件），
+// 覆盖整目录搬运与"包内同名让位"两条分支；尾部分隔符只作构造标记，
+// 进 journal/policy 前一律剥掉——安全相对路径要求规范形。
+ApplyFixture make_preserved_fixture(const std::string &name,
+                                    const std::vector<std::string> &entries,
+                                    const std::vector<std::string> &authorized)
+{
+    auto strip = [](std::string value) {
+        while (value.size() > 1 && value.back() == '/')
+            value.pop_back();
+        return value;
+    };
+    std::vector<std::string> registered;
+    for (const auto &entry : authorized)
+        registered.push_back(strip(entry));
+    auto fixture = make_apply_fixture(name);
+    std::error_code ec;
+    for (const auto &entry : entries) {
+        const bool as_directory = entry.size() > 1 && entry.back() == '/';
+        const auto rel = relayup::path_from_utf8(strip(entry));
+        if (as_directory) {
+            std::filesystem::create_directories(fixture.install / rel, ec);
+            std::filesystem::create_directories(fixture.payload / rel, ec);
+            write_text(fixture.install / rel / "keep.txt", "old-data");
+            write_text(fixture.payload / rel / "added.txt", "package-data");
+            continue;
+        }
+        std::filesystem::create_directories((fixture.install / rel).parent_path(), ec);
+        std::filesystem::create_directories((fixture.payload / rel).parent_path(), ec);
+        write_text(fixture.install / rel, "old-data");
+        write_text(fixture.payload / rel, "package-data");
+    }
+    auto digest = relayup::sha256_tree(fixture.payload);
+    CHECK(digest.ok());
+    fixture.binding = make_test_journal("demo", digest.ok() ? digest.take() : std::string(64, '0'));
+    auto &journal = fixture.binding.journal;
+    journal.preserved_paths = relayup::normalize_preserved(registered);
+    CHECK(relayup::write_journal(journal, fixture.journal_path).ok());
+    fixture.policy.preserved_paths = registered;
+    fixture.policy.manifest_public_key = fixture.binding.key.public_key_base64();
+    return fixture;
+}
+
+} // namespace
+
+// #5 搬运本体：换入后保留项是旧内容而非包内容；两个崩溃窗口重入幂等；
+// 越权条目在任何挪动之前判红；缺失项只记不判红。
+void test_apply_preserve_carry()
+{
+    {
+        // 正题：包内同名条目让位给旧数据，未登记条目照常换入。
+        auto fixture = make_preserved_fixture("preserve-carry",
+                                             {"data/app.db", "settings/config.ini"},
+                                             {"data/app.db", "settings/config.ini"});
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        if (!applied.ok())
+            std::cerr << "保留搬运失败：" << applied.error().message
+                      << " stage=" << applied.error().stage << "\n";
+        CHECK(applied.ok());
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        CHECK(read_text(fixture.install / "settings/config.ini") == "old-data");
+        CHECK(read_text(fixture.install / "new.txt") == "new");
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        CHECK(journal.ok() && journal.value().preserved_carried.size() == 2);
+        const auto transaction = relayup::transaction_root_for(
+            fixture.policy, fixture.binding.journal.update_id);
+        // committed 之后 old 侧原件已摘除，备份树其余部分照旧保留；暂名不残留。
+        CHECK(!std::filesystem::exists(transaction / "old" / "data/app.db"));
+        CHECK(std::filesystem::exists(transaction / "old" / "old.txt"));
+        CHECK(!std::filesystem::exists(transaction / "new"));
+        CHECK(!std::filesystem::exists(fixture.install / "data/app.db.relayup-preserved"));
+        // 已提交事务重入：不再做任何搬运动作，结果保持不变。
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto again = relayup::apply_journal(journal.take(), fixture.journal_path, fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(again.ok());
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        remove_tree(fixture.root);
+    }
+    {
+        // 整目录保留：old 侧目录整体搬过去，包内在同目录里加的文件随旧根一起让位。
+        auto fixture = make_preserved_fixture("preserve-carry-dir", {"data/cache/"}, {"data/cache/"});
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        CHECK(read_text(fixture.install / "data/cache/keep.txt") == "old-data");
+        CHECK(!std::filesystem::exists(fixture.install / "data/cache/added.txt"));
+        remove_tree(fixture.root);
+    }
+    {
+        // 越权条目：journal 是自述不是授权，policy 未登记即在任何挪动之前判红。
+        auto fixture = make_preserved_fixture("preserve-unauthorized", {"data/app.db"},
+                                             {"data/app.db"});
+        fixture.policy.preserved_paths = {"other.cfg"};
+        auto rejected = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                              fixture.policy);
+        CHECK(!rejected.ok());
+        CHECK(!rejected.ok() && rejected.error().code == relayup::ErrorCode::InvalidJournal);
+        CHECK(!rejected.ok() && rejected.error().message.find("第 0 项") != std::string::npos);
+        CHECK(std::filesystem::exists(fixture.install / "old.txt"));
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        CHECK(std::filesystem::exists(fixture.payload / "new.txt"));
+        remove_tree(fixture.root);
+    }
+    {
+        // 保留项不存在：首装或数据尚未生成，只记一行，不判红也不记 carried。
+        auto fixture = make_preserved_fixture("preserve-missing", {}, {"data/gone.db"});
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto applied = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                             fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(applied.ok());
+        CHECK(!std::filesystem::exists(fixture.install / "data/gone.db"));
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        CHECK(journal.ok() && journal.value().preserved_carried.empty());
+        CHECK(read_text(fixture.work / "relayup.log").find("preserved missing: data/gone.db") !=
+              std::string::npos);
+        remove_tree(fixture.root);
+    }
+#ifndef _WIN32
+    {
+        // copy 段之后、rename 之前崩溃：carried 已落盘，old 侧原件仍在，重入补齐第二段。
+        auto fixture = make_preserved_fixture("preserve-crash-copy", {"data/app.db"}, {"data/app.db"});
+        CHECK(crash_apply_in_child(fixture, "preserve-copy") == 90);
+        const auto transaction = relayup::transaction_root_for(
+            fixture.policy, fixture.binding.journal.update_id);
+        auto crashed = relayup::read_journal(fixture.journal_path);
+        CHECK(crashed.ok() && crashed.value().state == "applying");
+        CHECK(crashed.ok() && crashed.value().preserved_carried.size() == 1);
+        CHECK(std::filesystem::exists(transaction / "new" / "data/app.db.relayup-preserved"));
+        CHECK(read_text(transaction / "old" / "data/app.db") == "old-data");
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto recovered = relayup::apply_journal(fixture.binding.journal, fixture.journal_path,
+                                               fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(recovered.ok());
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        CHECK(read_text(fixture.install / "new.txt") == "new");
+        auto journal = relayup::read_journal(fixture.journal_path);
+        CHECK(journal.ok() && journal.value().state == "committed");
+        CHECK(!std::filesystem::exists(transaction / "old" / "data/app.db"));
+        remove_tree(fixture.root);
+    }
+    {
+        // committed 已落盘、原件未删的窗口：重入只做清理，不再搬运也不改写 journal。
+        auto fixture = make_preserved_fixture("preserve-crash-commit", {"data/app.db"},
+                                             {"data/app.db"});
+        CHECK(crash_apply_in_child(fixture, "commit") == 90);
+        const auto transaction = relayup::transaction_root_for(
+            fixture.policy, fixture.binding.journal.update_id);
+        auto committed = relayup::read_journal(fixture.journal_path);
+        CHECK(committed.ok() && committed.value().state == "committed");
+        CHECK(committed.ok() && committed.value().preserved_carried.size() == 1);
+        CHECK(read_text(transaction / "old" / "data/app.db") == "old-data");
+        CHECK(read_text(fixture.install / "data/app.db") == "old-data");
+        const auto revision = committed.ok() ? committed.value().revision : 0;
+        set_test_env("RELAYUP_FAKE_MODE", "ready");
+        auto again = relayup::apply_journal(committed.take(), fixture.journal_path, fixture.policy);
+        clear_test_env("RELAYUP_FAKE_MODE");
+        CHECK(again.ok());
+        CHECK(!std::filesystem::exists(transaction / "old" / "data/app.db"));
+        auto after = relayup::read_journal(fixture.journal_path);
+        CHECK(after.ok() && after.value().revision == revision);
+        remove_tree(fixture.root);
+    }
+#endif
+}
+
 // #5 可观测：换入前的一行疑似数据计数（只记不搬）与备份删除失败行。
 void test_apply_landed_data_probe()
 {

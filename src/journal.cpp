@@ -7,6 +7,7 @@
 #include "relayup/provider.h"
 #include "relayup/sha256.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <fstream>
@@ -42,6 +43,29 @@ bool is_sha256(std::string_view value)
             return false;
     }
     return true;
+}
+
+// 保留项的形状与 ApplyPolicy 侧同源：安装根内的安全相对路径。journal 侧再查一遍是
+// 纵深防御——它只自述事务，不构成授权，但畸形条目不该一路走到搬运现场。
+bool is_safe_preserved_relative(std::string_view relative)
+{
+    if (relative.empty())
+        return false;
+    const auto path = path_from_utf8(relative);
+    if (path.is_absolute() || path.has_root_name() || path.has_root_directory() ||
+        path.lexically_normal() != path)
+        return false;
+    for (const auto &part : path) {
+        if (part == ".." || part == ".")
+            return false;
+    }
+    return true;
+}
+
+// 已排序去重的两个集合做 ⊆ 判定（调用方保证两侧都过 normalize_preserved）。
+bool is_subset(const std::vector<std::string> &candidate, const std::vector<std::string> &ceiling)
+{
+    return std::includes(ceiling.begin(), ceiling.end(), candidate.begin(), candidate.end());
 }
 
 Result<void> flush_path(const std::filesystem::path &path)
@@ -140,10 +164,23 @@ std::string derive_update_id(std::string_view product, std::string_view manifest
     return sha256_hex(input);
 }
 
+std::vector<std::string> normalize_preserved(std::vector<std::string> paths)
+{
+    std::vector<std::string> out;
+    out.reserve(paths.size());
+    for (auto &relative : paths) {
+        if (!relative.empty())
+            out.push_back(std::move(relative));
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 Result<void> validate_journal_identity(const Journal &journal)
 {
     if (journal.schema != kJournalSchemaVersion)
-        return make_error(ErrorCode::Unsupported, "仅支持 journal schema 3", "journal");
+        return make_error(ErrorCode::Unsupported, "仅支持 journal schema 4", "journal");
     if (journal.product.empty() || journal.to_version.empty() || journal.to_build <= 0)
         return make_error(ErrorCode::InvalidJournal, "journal 缺少 product/version/build", "journal");
     if (!is_sha256(journal.artifact_sha256))
@@ -166,6 +203,26 @@ Result<void> validate_journal_identity(const Journal &journal)
             payload.lexically_normal() != payload || journal.payload_file.find("..") != std::string::npos)
             return make_error(ErrorCode::InvalidJournal, "单文件 payload_file 非法", "journal");
     }
+    // file 模式逐文件覆盖，没有"整根换入后仍是旧内容"这回事：带清单即拒，
+    // 不能静默忽略，否则宿主以为保了。
+    if (journal.install_mode == "file" && !journal.preserved_paths.empty())
+        return make_error(ErrorCode::InvalidJournal,
+                          "file 模式不支持保留清单：没有整根换入，保留语义无处安放", "journal");
+    if (journal.preserved_paths != normalize_preserved(journal.preserved_paths))
+        return make_error(ErrorCode::InvalidJournal,
+                          "preserved_paths 必须是排序去重后的规范形", "journal");
+    if (journal.preserved_carried != normalize_preserved(journal.preserved_carried))
+        return make_error(ErrorCode::InvalidJournal,
+                          "preserved_carried 必须是排序去重后的规范形", "journal");
+    for (const auto &relative : journal.preserved_paths) {
+        if (!is_safe_preserved_relative(relative))
+            return make_error(ErrorCode::InvalidJournal, "保留清单条目不是安全相对路径", "journal");
+    }
+    // 进度只能是申请集的子集：越界的 carried 意味着交接件被改过或写错，
+    // 按它搬运等于让 journal 指挥未登记的条目。
+    if (!is_subset(journal.preserved_carried, journal.preserved_paths))
+        return make_error(ErrorCode::InvalidJournal,
+                          "preserved_carried 必须是 preserved_paths 的子集", "journal");
     static const std::set<std::string> states = {
         "prepared", "materializing", "ready", "applying", "applied", "health_wait",
         "health_passed", "rollback_pending", "committed", "rolled_back"};
@@ -210,12 +267,39 @@ Result<Journal> parse_journal(std::string_view json_text)
             return make_error(ErrorCode::InvalidJournal,
                               "journal 不得包含执行路径字段：" + std::string(name), "journal");
     }
-    // schema 3 用 manifest_payload_b64 承载清单原始字节；旧的 JSON 字符串拼写直接拒绝。
+    // schema 3 起以 manifest_payload_b64 承载清单原始字节；旧的 JSON 字符串拼写直接拒绝。
     if (root.find("manifest_raw"))
         return make_error(ErrorCode::InvalidJournal,
-                          "v3 journal 必须使用 manifest_payload_b64，不得携带 manifest_raw", "journal");
+                          "journal 必须使用 manifest_payload_b64，不得携带 manifest_raw", "journal");
 
     Journal journal;
+    auto read_array = [&root](std::string_view name) -> Result<std::vector<std::string>> {
+        std::vector<std::string> out;
+        const auto *node = root.find(name);
+        if (!node)
+            return out;
+        if (!node->is_array())
+            return make_error(ErrorCode::InvalidJournal,
+                              std::string("journal 字段 ") + std::string(name) + " 必须是数组",
+                              "journal");
+        for (const auto &item : node->children) {
+            if (!item.is_string())
+                return make_error(ErrorCode::InvalidJournal,
+                                  std::string("journal 字段 ") + std::string(name) +
+                                      " 含非字符串项",
+                                  "journal");
+            out.push_back(item.string);
+        }
+        return out;
+    };
+    if (auto paths = read_array("preserved_paths"); !paths)
+        return paths.error();
+    else
+        journal.preserved_paths = normalize_preserved(paths.take());
+    if (auto carried = read_array("preserved_carried"); !carried)
+        return carried.error();
+    else
+        journal.preserved_carried = normalize_preserved(carried.take());
     journal.product = string_member(root, "product");
     journal.update_id = string_member(root, "update_id");
     journal.from_version = string_member(root, "from_version");
@@ -279,6 +363,19 @@ std::string serialize_journal(const Journal &journal)
                  json::Value::make_number(static_cast<double>(*journal.archive_expanded_size)));
     root.set("install_mode", json::Value::make_string(journal.install_mode));
     root.set("payload_file", json::Value::make_string(journal.payload_file));
+    // 缺省即不写键：空清单的 journal 与 schema 3 时代逐字节一致（除 schema 位）。
+    if (!journal.preserved_paths.empty()) {
+        json::Value array = json::Value::make_array();
+        for (const auto &relative : journal.preserved_paths)
+            array.children.push_back(json::Value::make_string(relative));
+        root.set("preserved_paths", std::move(array));
+    }
+    if (!journal.preserved_carried.empty()) {
+        json::Value array = json::Value::make_array();
+        for (const auto &relative : journal.preserved_carried)
+            array.children.push_back(json::Value::make_string(relative));
+        root.set("preserved_carried", std::move(array));
+    }
     if (auto encoded = base64_encode(journal.manifest_raw); encoded)
         root.set("manifest_payload_b64", json::Value::make_string(encoded.take()));
     else
