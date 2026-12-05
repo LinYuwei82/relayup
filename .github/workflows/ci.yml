@@ -38,10 +38,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
 
-      # 真实进程端到端：签名清单 → demo 暂存 → updater 换入 → 健康握手 → 提交/回滚/篡改拒绝。
+      # 真实进程端到端：签名清单 → demo 暂存 → updater 换入 → 健康握手 → 提交/回滚/篡改拒绝；
+      # 另跑更新器自更新的旧→新 ack 交接（含两条 ack 超时与交接后 pending 恢复，各含固定等待）。
       - name: Real-process E2E
         shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -50,6 +51,7 @@ jobs:
             export RELAYUP_BIN_DIR="$PWD/build"
           fi
           bash tests/e2e/run_local_update.sh
+          bash tests/e2e/run_self_update_handoff.sh
 
       - name: Linux systemd helper smoke
         if: runner.os == 'Linux'
