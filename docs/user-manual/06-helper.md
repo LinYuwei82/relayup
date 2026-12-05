@@ -111,6 +111,14 @@ Developer ID 签名并公证 helper，宿主与 helper 使用同一 Team ID。
 sudo platform/macos/uninstall-helper.sh
 ```
 
+默认保留数据与日志目录（`/Library/Application Support/com.relayup.helper` 与
+`/Library/Logs/relayup-helper.log`）：服务模式把 work root 放在数据目录下，未提交或未恢复的事务
+可能还在里面。脚本结尾固定输出一行后置核对（`daemon/plist/binary/data-root/log`），保留项逐条列出；
+`--purge-data` 连数据目录与日志一并删除，删除前先把日志复制到 `/tmp` 备查。
+
+**验证等级（2026-12-05）**：脚本过 `bash -n` 与形状复核；**带 root 的卸载轮尚无真机证据**（需要
+系统级安装的放行），同一后置核对契约在 Windows 侧已实机验绿。
+
 本安装/卸载流程与 Mach service 更新链路已在本机 macOS 15.8.3 验证（开发模式 `--allow-unsigned`）：
 
 - 安装：`launchctl print` 显示 `state = running`、`type = LaunchDaemon`、
@@ -236,8 +244,30 @@ helper 自更新：重跑安装脚本即可，脚本会停服、替换、重启�
 .\platform\windows\uninstall-helper.ps1
 ```
 
-默认保留账户与 profile，便于下次更新复用。需要彻底删除时使用 `-RemoveAccount`：脚本会删除账户，
-并尽力删除其 ProfileList 注册和 profile 目录（占用/锁定项跳过并记录日志）。
+默认保留账户与 profile，便于下次更新复用；`%ProgramData%\relayup` 作为服务模式默认 work root 同样
+保留（未提交或未恢复的事务可能在里面），保留内容会在结尾逐条列出。需要彻底删除时使用
+`-RemoveAccount`：脚本会删除账户，并尽力删除其 ProfileList 注册和 profile 目录（占用/锁定项跳过并
+记录日志）；`-PurgeData` 连数据目录一并删除，删除前先把 `install.log` 复制到 `%TEMP%`，否则purged
+的那轮不留任何"卸载到底做了什么"的痕迹。
+
+服务凭据 `%ProgramData%\relayup\service.credential` 的删除**不再只跟随 `-RemoveAccount`**：安装脚本
+为它创建的每个 helper 账户复用同一份机器级 DPAPI 文件，所以凭据必须无条件清理；但当机上仍注册着
+其它 relayup helper 服务时脚本改为保留并写明原因——此时删掉它等于把另一个账户的口令 strand 掉。
+
+卸载结尾固定输出一行后置核对，把"卸载失败"与"按设计保留"分开（此前只能靠人工逐目录翻找）：
+
+```text
+uninstall post-check: service=0 account=1 tasks=0 install-root=0 data-root=1 credential=0 profile-dir=2
+```
+
+`profile-dir` 非零时脚本另给一行原因：账户已删但系统仍持有该画像的 `NTUSER.DAT`/`UsrClass.dat`
+hive，`Remove-Item` 与 SYSTEM 身份的 `reg unload` 都会拒绝，只能重启后再清——这属 OS 约束，
+不是卸载失败。
+
+**验证等级（2026-12-05）**：以上行为在一台 Windows 真机（0.5.0 口径二进制）由
+`tests/e2e/run_windows_uninstall_postcheck.ps1` 两轮验绿：默认轮断言 `credential=0`、账户与数据根
+按设计保留且逐条报告、空安装根被移除；`-RemoveAccount -PurgeData` 轮断言计数全 0 且日志已备份。
+剧本自身在真机 PowerShell 5.1 过 `ParseFile`（0 错）。样本量各一轮、未进默认 CI。
 
 ## 6.4 Linux 安装（不在承诺范围）
 
@@ -274,6 +304,11 @@ sudo platform/linux/install-helper.sh \
 ```bash
 sudo platform/linux/uninstall-helper.sh
 ```
+
+默认保留数据目录 `/var/lib/relayup`（服务模式 work root，可能有未恢复事务），结尾的后置核对行
+（`unit/active/binary/config/data-root`）会列出保留内容；`--purge-data` 连数据目录与
+`/run/relayup` 一并清理。**验证等级（2026-12-05）**：脚本过 `bash -n` 与形状复核；带 root 的卸载轮
+尚无真机证据（需要系统级安装的放行），同一后置核对契约在 Windows 侧已实机验绿。
 
 已在 Debian 13（kernel 6.12、systemd 257）验证：脚本安装并启动 `relayup-helper.service`，
 `/run/relayup/helper.sock` 就绪；伪签名 journal 被拒绝，有效更新完成换入、健康握手并提交；
