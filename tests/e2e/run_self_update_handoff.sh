@@ -4,8 +4,8 @@
 # 覆盖 handoff 协议在真实进程链上的三条形态，外加一条反向锚：
 #   1) handoff          旧 worker 检出更新的 updater → 暂存 → 拉起新映像 → 新侧回 ack
 #                       → 旧侧自行让位 → 新侧完成事务提交
-#   2) old-killed       ack 出现后立刻硬杀旧 worker（新侧此刻还堵在锁上）
-#                       → 内核释放锁 → 新侧接管并提交
+#   2) old-killed       暂存换成永不回 ack 的静默映像 → 旧侧停在 10s 等待窗口
+#                       → 窗口内硬杀旧 worker → 无人执行事务 → boot --recover-pending 接管提交
 #   3) no-ack           暂存映像不可执行 → 新侧永远回不了 ack → 旧侧超时降级自办
 #   3b) no-ack-silent   暂存换成本不认识 --ack 的合法映像：进程起得来、永不回 ack，
 #                       两侧都必须走满超时（跨平台一致的 abort 分支）
@@ -16,6 +16,12 @@
 #
 # 已知不可断言的面：handoff 在 work/relayup.log 里不留任何行（append_log 只有 [boot] 前缀那几条），
 # 所以归属证据是「ack 文件 + 暂存映像 + 旧 pid 的死法」，不是日志文本。
+#
+# 注入窗口的形状：SelfUpdater::handoff 用 10s 超时 + 50ms 轮询（src/self_update.cpp:253），
+# 旧侧一旦看见 ack 就 return 0 让位，所以「ack 之后旧侧仍活着」的可观测区间 ≤50ms；剧本每 tick
+# 都要 spawn（Windows 的 tasklist、find 计数）能吃掉同等量级，击杀竞速在共享 runner 上必输。
+# 因此本剧本不在 ack 之后注入：ack 后的接管由用例 1（旧侧自行让位）覆盖，用例 2 借静默映像
+# 把窗口撑到 10s，在确定成立的区间内硬杀旧侧。
 #
 # 输入全部来自环境变量，脚本不含凭据：
 #   RELAYUP_BIN_DIR      构建产物目录（必填，含 relayup_demo/relayup_app/relayup_boot/
@@ -254,6 +260,40 @@ recover_pending() {
     fail "$(basename "$case_dir") 用例 recover 未在扫描根发现事务（检查 --work 与事务放置是否一致）"
 }
 
+# 交接前的 journal 落在 work/journal-<hash>.json（事务目录尚未建立），--recover-pending 的
+# 扫描根只认事务目录，因此这一段必须走 boot 的按 journal 收尾分支 --recover。
+work_journal() { find "$1/work" -maxdepth 1 -name 'journal-*.json' 2>/dev/null | head -1; }
+
+staged_payload() { find "$1/work" -maxdepth 2 -type d -name payload 2>/dev/null | head -1; }
+
+work_journal_state() {
+  local journal
+  journal="$(work_journal "$1")"
+  [ -n "$journal" ] || return 0
+  sed -n 's/.*"state": "\([^"]*\)".*/\1/p' "$journal" | head -1
+}
+
+recover_journal() {
+  local case_dir="$1" journal log payload recovered
+  journal="$(work_journal "$case_dir")"
+  [ -n "$journal" ] || fail "$(basename "$case_dir") 用例找不到交接 journal"
+  # prepared 态还没物化，载荷路径属于宿主可信策略：journal 不自带，必须由 --payload 给出。
+  payload="$(staged_payload "$case_dir")"
+  [ -n "$payload" ] || fail "$(basename "$case_dir") 用例找不到暂存载荷（--recover 需要可信策略载荷路径）"
+  log="$ROOT/logs/$(basename "$case_dir")-recover.log"
+  recovered=0
+  for _ in $(seq 1 10); do
+    if "$(bin relayup_boot)" --apply "$journal" --recover --payload "$payload" \
+        --product demo --install-root "$case_dir/install" \
+        --relaunch-exe "MyApp$SUFFIX" --public-key "$PUBLIC_KEY" > "$log" 2>&1; then
+      recovered=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ "$recovered" = "1" ] || fail "$(basename "$case_dir") 用例 boot --recover 收尾失败"
+}
+
 prepare_case() {
   local case_dir="$1"
   rm -rf "$case_dir"
@@ -365,34 +405,54 @@ wait_for_state "$HANDOFF_DIR" "committed" || fail "handoff 用例未在 ${TIMEOU
 assert_committed_content "$HANDOFF_DIR" "handoff"
 printf 'E2E self-update handoff ack: ok\n'
 
-# 2) 交接窗口内杀旧侧：ack 一出现就硬杀旧 worker（旧侧此时仍持锁），
-#    新侧必须靠内核锁随进程死亡自动释放而接管并完成提交。
+# 2) 交接窗口内硬杀旧 worker：把暂存的新映像换成"合法但永不回 ack"的静默字节，旧侧只能停在
+#    10s ack 轮询里——注入窗口从一次 50ms 竞速变成秒级确定区间。旧侧死在超时之前 ⇒ abort 永不
+#    产生、无人执行事务，journal 必须停在 prepared 且安装根仍是完整旧版本，再由
+#    relayup_boot --apply <journal> --recover 按 journal 接管完成提交。
+#    与用例 3b 的唯一变量＝旧侧在超时前死掉（3b 让它活到写 abort 并自办）。
 KILLED_DIR="$ROOT/old-killed"
 stage "case=old-killed 进入"
 prepare_case "$KILLED_DIR"
 sign_feed_manifest "$KILLED_DIR"
-sign_updater_manifest "$KILLED_DIR" good >/dev/null
+sign_updater_manifest "$KILLED_DIR" silent >/dev/null
 run_demo_self_update "$KILLED_DIR" 1 "$ROOT/logs/old-killed.log" --apply ||
-  fail "old-killed 用例交接失败"
-wait_for_ack "$KILLED_DIR" || fail "old-killed 用例新侧未回 ack"
+  fail "old-killed 用例应用侧未交接"
 OLD_PID="$(updater_pid_from_log "$ROOT/logs/old-killed.log")"
 [ -n "$OLD_PID" ] || fail "old-killed 用例没解析到旧 worker pid"
-# 只有"杀的时候旧侧还活着"才构成交接窗口内崩溃；否则本轮退化成用例 1，必须可见。
-if process_alive "$OLD_PID"; then
-  kill_process "$OLD_PID"
-  stage "case=old-killed killed_while_alive=1 pid=$OLD_PID"
-else
-  fail "old-killed 用例旧 worker 在被杀前已自行退出（窗口太窄，本轮不构成注入证据）"
-fi
+sleep 1
+# 暂存发生在旧 worker 里（应用侧只负责拉起它），所以要等一拍再断言窗口已建立。
+[ -f "$(staged_exe "$KILLED_DIR")" ] || fail "old-killed 用例缺少暂存的静默映像（窗口未建立）"
+# 静默映像不可能回 ack，此时旧侧还活着＝窗口成立；若它已退出＝没有 ack 也让位，是真缺陷，显式红。
+process_alive "$OLD_PID" ||
+  fail "old-killed 用例旧 worker 在无 ack 的等待窗口内自行退出（无 ack 让位＝注入窗口未建立）"
+kill_process "$OLD_PID"
 for _ in $(seq 1 100); do
   process_alive "$OLD_PID" || break
   sleep 0.05
 done
 process_alive "$OLD_PID" && fail "old-killed 用例旧 worker 未被杀死"
-wait_for_state "$KILLED_DIR" "committed" || fail "old-killed 用例新侧未接管提交"
+stage "case=old-killed killed_while_alive=1 pid=$OLD_PID"
+# 标记只在注入落地、终态确认后读：旧侧死在超时前，abort 不该出现；静默映像也不该回 ack。
+[ "$(count_marker "$KILLED_DIR" abort)" = "0" ] || fail "old-killed 用例旧侧已死却出现 abort"
+[ "$(count_marker "$KILLED_DIR" ack)" = "0" ] || fail "old-killed 用例静默映像回了 ack，窗口前提不成立"
+state="$(work_journal_state "$KILLED_DIR")"
+[ -n "$state" ] || fail "old-killed 用例注入后读不到交接 journal（非终态断言会退化成空断言）"
+case "$state" in
+  committed|rolled_back) fail "old-killed 用例无人执行事务却已终态（state=$state）" ;;
+esac
+# 交接窗口内没有任何落盘动作，崩溃点的安装根必须仍是完整旧版本，不得半新半旧。
+[ -f "$KILLED_DIR/install/old.txt" ] || fail "old-killed 用例注入后旧版本文件丢失"
+[ ! -f "$KILLED_DIR/install/new.txt" ] || fail "old-killed 用例注入后出现新版本残留（半新半旧）"
+stage "case=old-killed 注入后 journal 停在非终态 state=$state 事务目录=$(find "$KILLED_DIR" -path '*/.relayup-demo-*/journal/journal.json' 2>/dev/null | wc -l | tr -d ' ')"
+recover_journal "$KILLED_DIR"
+for _ in $(seq 1 50); do
+  [ "$(work_journal_state "$KILLED_DIR")" = "committed" ] && break
+  sleep 0.2
+done
+state="$(work_journal_state "$KILLED_DIR")"
+[ "$state" = "committed" ] || fail "old-killed 用例 boot --recover 未接管提交（state=$state）"
 assert_committed_content "$KILLED_DIR" "old-killed"
-[ "$(count_marker "$KILLED_DIR" ack)" != "0" ] || fail "old-killed 用例交接证据丢失"
-printf 'E2E self-update old-side killed -> new-side commit: ok\n'
+printf 'E2E self-update old-side crash -> boot recover: ok\n'
 
 # 3) 新侧永远回不了 ack：暂存映像被换成合法摘要但不可执行的字节。
 #    POSIX 的 fork 总是成功、子进程 exec 才 ENOEXEC，所以旧侧走满 10s ack 超时再写 abort；
