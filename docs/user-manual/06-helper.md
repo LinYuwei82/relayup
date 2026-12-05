@@ -269,6 +269,15 @@ hive，`Remove-Item` 与 SYSTEM 身份的 `reg unload` 都会拒绝，只能重�
 按设计保留且逐条报告、空安装根被移除；`-RemoveAccount -PurgeData` 轮断言计数全 0 且日志已备份。
 剧本自身在真机 PowerShell 5.1 过 `ParseFile`（0 错）。样本量各一轮、未进默认 CI。
 
+**默认 CI 到底覆盖了哪一层（2026-12-05 读 job log 实核，run `47523761102`／提交 `f482748`，逐 job 6/6 success）**：
+`windows-latest` 的 Build 步带 `transaction_acl_win.cpp` 编译行 1 条，Test 步 `100% tests passed out of 9`（57.14s），
+Real-process E2E 步执行 `tests/e2e/run_local_update.sh`，四轮 `acl-audit: ok`（`case=commit`／`rollback`／
+`failure`／`timeout`）之后落 `RELAYUP_E2E_OK`。但**上一段的真机结论不在 CI 里**：同一份日志中
+`install-helper`、`uninstall-helper`、`run_windows_uninstall_postcheck.ps1`、`run_windows_v4_boundaries.ps1`、
+`run_windows_uac_once.ps1`、`probe_windows_stale_helper_log.ps1` 全部 0 命中——这些是需要真机与单独放行的
+取证件，`ci.yml` 在 Windows 侧只调 `run_local_update.sh`（Linux 侧另跑 `platform/linux/smoke-test.sh`）。
+所以 CI 绿证明的是事务与落地访问权判定在 windows-latest 上成立，**不等于**本节安装/卸载脚本的行为被 CI 复现过。
+
 ## 6.4 Linux 安装（不在承诺范围）
 
 > **边界说明**：Linux 只承诺用户级安装（安装根在当前用户可写目录，不需要 root、systemd、
