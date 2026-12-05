@@ -10,6 +10,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace relayup {
@@ -24,8 +25,13 @@ struct UpdaterRelease {
     std::filesystem::path source_dir;
 };
 
+// 更新器清单 version 串的形状边界：^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$。
+// 首字符限字母数字，排除 "."/".." 与以 '-' 开头的参数样式。它只用于日志与
+// --current-updater-version 上报；落盘路径由 build 数值决定，不吃这个串。
+bool is_safe_updater_version(std::string_view version);
+
 // 更新器自更新：
-//   旧更新器：校验新更新器 -> 落到 work/relayup-<ver>/ -> 启动新更新器 -> 等 ack -> 退出
+//   旧更新器：校验新更新器 -> 落到 work/relayup-<build>/ -> 启动新更新器 -> 等 ack -> 退出
 //   新更新器：先写 ack，再等旧更新器释放锁，然后继续执行同一个 journal
 //
 // 失败保护：

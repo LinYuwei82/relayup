@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include "relayup/path_utf8.h"
+
 #include <cstddef>
 
 namespace relayup_tests {
@@ -748,6 +750,134 @@ void test_self_update_ed25519()
     CHECK(!tampered_stage.ok());
     CHECK(!tampered_stage.ok() &&
           tampered_stage.error().code == relayup::ErrorCode::HashMismatch);
+
+    remove_tree(root);
+}
+
+// #4：清单 version 串的形状边界，以及"落点与映像名不吃清单串"。
+// 单看 check() 红不够——被绕过 check 直接 stage 的路径同样必须拦，
+// 且路径断言要落在生成的文件名本身，不只目录。
+void test_self_update_version_shape()
+{
+    const std::string oversized = std::string(64, '1') + '2'; // 65 字符
+    std::string boundary = "1";
+    boundary.append(63, '0'); // 64 字符：正则上界，须放行
+
+    CHECK(!relayup::is_safe_updater_version("../escape"));
+    CHECK(!relayup::is_safe_updater_version("a/b"));
+    CHECK(!relayup::is_safe_updater_version("a\\b"));
+    CHECK(!relayup::is_safe_updater_version("C:x"));
+    CHECK(!relayup::is_safe_updater_version("*"));
+    CHECK(!relayup::is_safe_updater_version(""));
+    CHECK(!relayup::is_safe_updater_version(".hidden"));
+    CHECK(!relayup::is_safe_updater_version("-flag"));
+    CHECK(!relayup::is_safe_updater_version("1.0.0\n"));
+    CHECK(!relayup::is_safe_updater_version("1.0.0 1"));
+    CHECK(!relayup::is_safe_updater_version(oversized));
+    CHECK(relayup::is_safe_updater_version("1.0.43"));
+    CHECK(relayup::is_safe_updater_version("1.0.0-rc.1"));
+    CHECK(relayup::is_safe_updater_version("1.0.0+build.7"));
+    CHECK(relayup::is_safe_updater_version(boundary));
+
+    const auto root = make_temp("self-update-version-shape");
+    const auto work = root / "work";
+    const auto feed = root / "feed";
+    std::filesystem::create_directories(work);
+    std::filesystem::create_directories(feed);
+
+    const std::string artifact_bytes = "new-updater-binary";
+    write_text(feed / "relayup-artifact", artifact_bytes);
+    auto key = relayup::generate_ed25519_keypair();
+    CHECK(key.ok());
+    if (!key.ok()) {
+        remove_tree(root);
+        return;
+    }
+    auto verifier = std::make_shared<relayup::Ed25519Verifier>(key.value().public_key);
+    relayup::SelfUpdater self(work, verifier);
+
+    // 写进 JSON 前把反斜杠转义掉：否则 "a\b" 会被解析成退格符，用例通过的成因就变了。
+    const auto write_manifest = [&](const std::string &version) {
+        std::string escaped;
+        for (const char ch : version) {
+            if (ch == '\\' || ch == '"')
+                escaped.push_back('\\');
+            escaped.push_back(ch);
+        }
+        const std::string payload =
+            R"({"version":")" + escaped + R"(","build":5,"artifact":{)"
+            R"("url":"relayup-artifact","size":)" + std::to_string(artifact_bytes.size()) +
+            R"(,"sha256":")" + relayup::sha256_hex(artifact_bytes) + R"("}})";
+        write_text(feed / "manifest.json", make_sealed_manifest(payload, key.value()) + "\n");
+    };
+
+    // 签好名的越界 version：必须在 check 阶段就红，而不是靠后续路径拼接失败。
+    for (const std::string &bad : {std::string("../escape"), std::string("a/b"),
+                                   std::string("a\\b"), std::string("C:x"), std::string("*"),
+                                   oversized}) {
+        write_manifest(bad);
+        auto checked = self.check(feed / "manifest.json", 4);
+        if (checked.ok())
+            std::cerr << "非法 version 未被 check 拒绝：" << bad << "\n";
+        CHECK(!checked.ok());
+        CHECK(!checked.ok() &&
+              checked.error().code == relayup::ErrorCode::InvalidManifest);
+    }
+
+    // 合法 version：落点与映像名由 build 决定，version 串不得出现在路径里。
+    write_manifest("1.2.0");
+    auto release = self.check(feed / "manifest.json", 4);
+    CHECK(release.ok());
+    CHECK(release.ok() && release.value().has_value());
+    if (release.ok() && release.value()) {
+        // 在野的旧命名目录（relayup-<version>）先摆上，验它既不被复用也不被回收。
+        const auto legacy = work / "relayup-1.0.0";
+        std::filesystem::create_directories(legacy);
+        write_text(legacy / "relayup-1.0.0", "legacy-updater");
+
+        auto staged = self.stage(*release.value());
+        CHECK(staged.ok());
+        const std::string expected =
+#ifdef _WIN32
+            "relayup-5\\relayup-5.exe";
+#else
+            "relayup-5/relayup-5";
+#endif
+        const auto want = work / expected;
+        std::error_code se;
+        if (staged.ok() && relayup::path_to_utf8(staged.value()) != relayup::path_to_utf8(want))
+            std::cerr << "暂存路径不是 build 派生：" << relayup::path_to_utf8(staged.value())
+                      << "\n";
+        CHECK(staged.ok() && staged.value() == want);
+        CHECK(staged.ok() && std::filesystem::exists(staged.value()));
+        CHECK(std::filesystem::exists(legacy / "relayup-1.0.0"));
+        CHECK(!std::filesystem::exists(work / "relayup-1.2.0"));
+        // 换入后的映像要能被 execvp 起起来，POSIX 侧等价断言是可执行位。
+        if (staged.ok()) {
+            const auto perms = std::filesystem::status(staged.value(), se).permissions();
+            CHECK(se == std::error_code{} &&
+                  (perms & std::filesystem::perms::owner_exec) != std::filesystem::perms::none);
+        }
+
+        // 绕过 check 直接构造 release：stage 入口的第二道校验必须挡住。
+        relayup::UpdaterRelease forged;
+        forged.version = "../escape";
+        forged.build = 6;
+        forged.artifact.url = "relayup-artifact";
+        forged.artifact.sha256 = relayup::sha256_hex(artifact_bytes);
+        forged.source_dir = feed;
+        auto rejected = self.stage(forged);
+        CHECK(!rejected.ok());
+        CHECK(!rejected.ok() &&
+              rejected.error().code == relayup::ErrorCode::InvalidManifest);
+        // 反向锚：被拒的那次 stage 不得在 work 下多留一个目录（旧实现会拼出 relayup-../escape）。
+        int staged_dirs = 0;
+        for (const auto &entry : std::filesystem::directory_iterator(work)) {
+            if (entry.is_directory())
+                ++staged_dirs;
+        }
+        CHECK(staged_dirs == 2);
+    }
 
     remove_tree(root);
 }

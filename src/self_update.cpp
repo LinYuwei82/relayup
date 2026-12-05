@@ -8,6 +8,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <string_view>
 #include <thread>
 
 #ifndef _WIN32
@@ -26,16 +27,35 @@ std::string read_all(const std::filesystem::path &path)
 }
 
 
-std::filesystem::path executable_name(const std::string &version)
+std::filesystem::path executable_name(std::int64_t build)
 {
 #ifdef _WIN32
-    return std::filesystem::path("relayup-" + version + ".exe");
+    return std::filesystem::path("relayup-" + std::to_string(build) + ".exe");
 #else
-    return std::filesystem::path("relayup-" + version);
+    return std::filesystem::path("relayup-" + std::to_string(build));
 #endif
 }
 
 } // namespace
+
+bool is_safe_updater_version(std::string_view version)
+{
+    if (version.empty() || version.size() > 64)
+        return false;
+    const auto first = version.front();
+    const bool head_ok = (first >= '0' && first <= '9') || (first >= 'A' && first <= 'Z') ||
+                         (first >= 'a' && first <= 'z');
+    if (!head_ok)
+        return false;
+    for (const char ch : version) {
+        const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= 'a' && ch <= 'z') || ch == '.' || ch == '_' || ch == '+' ||
+                        ch == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
 
 SelfUpdater::SelfUpdater(std::filesystem::path work_root,
                          std::shared_ptr<const SignatureVerifier> verifier)
@@ -84,6 +104,11 @@ Result<std::optional<UpdaterRelease>> SelfUpdater::check(
     if (release.version.empty() || release.build <= 0)
         return make_error(ErrorCode::InvalidManifest, "更新器清单缺少 version/build",
                           "self-update-check");
+    // 不回报清单原文：version 是用户可控串，含换行的值会污染 relayup.log。
+    if (!is_safe_updater_version(release.version))
+        return make_error(ErrorCode::InvalidManifest,
+                          "更新器清单 version 形状非法（首字符须字母数字，仅限 [0-9A-Za-z._+-]，≤64）",
+                          "self-update-check");
 
     const json::Value *artifact = root.find("artifact");
     if (!artifact || !artifact->is_object())
@@ -125,20 +150,26 @@ Result<std::filesystem::path> SelfUpdater::stage(const UpdaterRelease &release,
     if (!is_safe_artifact_url(release.artifact.url))
         return make_error(ErrorCode::InvalidManifest, "更新器 artifact.url 不是安全的相对路径",
                           "self-update-stage");
+    // check 已拦过一次；调用方可绕过 check 直接构造 release，落盘原语前再钉一道。
+    if (!is_safe_updater_version(release.version) || release.build <= 0)
+        return make_error(ErrorCode::InvalidManifest, "更新器清单 version/build 形状非法",
+                          "self-update-stage");
 
     const std::filesystem::path source = release.source_dir / release.artifact.url;
     if (!std::filesystem::is_regular_file(source))
         return make_error(ErrorCode::NotFound, "更新器产物不存在：" + path_to_utf8(source),
                           "self-update-stage");
 
-    const std::filesystem::path directory = work_root_ / ("relayup-" + release.version);
+    // 落点与映像名只吃 build 数值：清单 version 是用户可控串，不参与路径拼接。
+    const std::filesystem::path directory =
+        work_root_ / ("relayup-" + std::to_string(release.build));
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec)
         return make_error(ErrorCode::PermissionDenied, "创建更新器目录失败：" + ec.message(),
                           "self-update-stage", false, ec.value());
 
-    const std::filesystem::path destination = directory / executable_name(release.version);
+    const std::filesystem::path destination = directory / executable_name(release.build);
     std::filesystem::copy_file(source, destination,
                                std::filesystem::copy_options::overwrite_existing, ec);
     if (ec)

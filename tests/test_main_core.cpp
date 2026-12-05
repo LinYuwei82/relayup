@@ -42,6 +42,7 @@ int main()
         test_platform_signature();
         test_apply_platform_signature_rollback();
         test_self_update_ed25519();
+        test_self_update_version_shape();
         test_bootstrap_fallback_apply();
         test_bootstrap_recovers_after_backup();
         test_bootstrap_terminates_hanging_worker();
