@@ -2,18 +2,20 @@
 
 relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 3 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.1。
+> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.2。
 > v1/v2 journal、helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v3 统一信封协议](docs/v3-protocol.md)。
 > 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
 > macOS 发布流程已完成 Developer ID 签名 + `notarytool` 公证 + `stapler` 装订（v0.3.5 起真实发布）。
 > Windows 11 真机已验证服务命名管道真实替换、文件占用重试与健康失败回滚、真实跨卷（自建 VHD），
-> 以及服务模式重启前的令牌特权启用（acquisition，`relaunch api=create-process-as-user`）。
+> 以及服务模式重启前的令牌特权启用（acquisition，`relaunch api=create-process-as-user`）和事务落地
+> 实体的访问权定型（换入根与映像带 `Users:(I)(RX)`、撤权负例 fail closed、跨卷纯继承来源整份重放）。
 > 未验证：真实桌面会话、Windows Authenticode 真实证书签名、杀毒软件锁文件、系统服务故障矩阵；
-> UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（特权启用后落 `CreateProcessWithTokenW` 报
-> `ERROR_ACCESS_DENIED(5)`，副本掩码缺 `TOKEN_ADJUST_SESSIONID`，修复与验收随 v0.4.2 / issue #6，
-> 见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)）。
+> UAC 一次性提权真实替换的两条根因（`WithToken` 副本掩码缺 `TOKEN_ADJUST_SESSIONID`、换入实体
+> 继承受限访问权导致桌面用户读不到映像）已随 v0.4.2 修复并在服务模式实证，但该分支至今没有真机
+> 成功样本，验收需真人点一次 UAC 同意，见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)
+> 与 [docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 > 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
 
@@ -1036,11 +1038,15 @@ Windows 真机已验证服务命名管道真实替换（成功提交与健康失
 重启前的令牌特权启用（事务日志 `relaunch privilege acquire: …` + `relaunch api=create-process-as-user`）、
 文件占用重试与恢复、真实跨卷（自建 VHD）和 helper profile 稳定性；服务侧缺权 fail-closed 已用临时账户
 撤销 `SeAssignPrimaryToken` 主动构造并配同配置反证结清（拒绝文案点名 `不在令牌`、`rolled_back`、exit 8）。
-真实 Authenticode 证书签名、杀毒软件锁文件和系统服务故障矩阵仍需在发布目标环境验证。UAC 一次性提权路径
-在 v0.4.1 二进制上**仍未通过**：特权启用（acquisition）之后落 `CreateProcessWithTokenW` 报
-`ERROR_ACCESS_DENIED(5)`，根因有两条——令牌副本的 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`
-（必要前提，issue #6 已修），以及换入实体保留了暂存区的受限访问权导致桌面用户读不到映像
-（真机判据 2 的门，且同样影响服务模式的落地结果）。修复与真机验收随 v0.4.2，重启 API 选择规则见
+事务落地实体的访问权定型同批真机闭环：换入根与映像带 `BUILTIN\Users:(I)(RX)`、审计行
+`transaction acl staged: … users=0x001200a9` 且无 `failed=1`，撤掉安装根读控制权的负例 fail closed
+（`failed=1 code=PermissionDenied`、终态停在 `materializing`、旧版原地仍可启动），真实跨卷的纯继承
+来源整份重放 `entries=5/5 inherit=5`。真实 Authenticode 证书签名、杀毒软件锁文件和系统服务故障矩阵
+仍需在发布目标环境验证。UAC 一次性提权路径的两条根因——令牌副本的 `DuplicateTokenEx` 掩码缺
+`TOKEN_ADJUST_SESSIONID`（必要前提）与换入实体保留暂存区的受限访问权导致桌面用户读不到映像
+（真机判据 2 的门，且同样影响服务模式的落地结果）——已随 v0.4.2（issue #6）修复并在服务模式实证，
+但 `relaunch api=create-process-with-token` 至今没有真机成功样本，判据 1 与判据 2/判据 B 仍需真人
+点一次 UAC 同意才能结；重启 API 选择规则见
 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)，落地文件访问权设计见
 [docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 
@@ -1212,9 +1218,10 @@ sudo platform/linux/install-helper.sh \
 - **GUI 会话不由特权服务自动注入**：Linux `DISPLAY`/`WAYLAND_DISPLAY` 等仍需宿主处理；其他平台同理。
 - **目标环境矩阵仍需执行**：Ubuntu 22.04、Debian 13 与 Windows 11 已完成本机构建和 `ctest`，
   三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、重启前特权启用与缺权 fail-closed、
-  文件占用与真实跨卷已在 Windows 真机通过。剩余待验证：真实 Authenticode 证书签名、杀毒软件锁文件、
-  桌面会话和系统服务故障矩阵；UAC 一次性提权真实替换在 v0.4.1 二进制上仍未通过（`WithToken` 副本
-  掩码缺 `TOKEN_ADJUST_SESSIONID`，修复随 v0.4.2 / issue #6，修复后需重验）。
+  文件占用与真实跨卷、事务落地实体的访问权定型已在 Windows 真机通过。剩余待验证：真实 Authenticode
+  证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵；UAC 一次性提权真实替换的两条根因（`WithToken`
+  副本掩码与落地文件访问权）已随 v0.4.2（issue #6）修复并在服务模式实证，但该分支仍无真机成功样本，
+  需真人点一次 UAC 同意重验。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的
   Rust 实现（不是本仓库 C ABI 的绑定），其 MSRV 与发布节奏由该仓库负责。
 - **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning

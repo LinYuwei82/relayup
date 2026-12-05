@@ -382,3 +382,12 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     的 `case=commit FAIL: final state rolled_back != committed`），归档时按文件时间戳滤掉了 19 个旧文件，
     只留 08:33 一轮——判绿以 `run.log` 里带时间戳的 verdict 行为准，不看目录里是否残留 `FAILED.txt`。
     这条不属于本方案的缺陷，是取证卫生，已单列进 §6 末条供后续剧本收敛（清理或按运行分目录）。
+- **v0.4.2 发布链（2026-12-05）**：版本号 0.4.1→0.4.2 由 `scripts/bump-version.sh` 产出共 4 处
+  （`CMakeLists.txt:3`、README 版本声明、手册首页标题、「手册验证基线」）；新增
+  `docs/release-notes/v0.4.2.md`，宣称范围严格照本节收口结果——落地访问权修复（含去重那处第二缺陷）
+  与 #6 的副本掩码修复记入「修复」，服务模式成功案/负例与跨卷三案记入已知问题的**已验**部分，
+  **不写「一次性 UAC 已修」**，改为显式声明 `api=create-process-with-token` 零成功样本、本发布不背书。
+  状态口径随实现回写：README 三处、user-manual 首页状态表两行（UAC 行由「未通过（已知缺陷）」改
+  「未验证（修复已落，缺真机一轮）」）、06-helper 首页注、09-platform-and-limits 两处。
+  **tag 仍未创建**：判据 B 与判据 1 需人到显示器前点一次 UAC 同意，该轮绿了才 `git tag -a v0.4.2`
+  并走 `release.yml` 的构建段＋手动发布段。

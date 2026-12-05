@@ -19,11 +19,16 @@
 > 与 `relaunch api=create-process-as-user`；缺权时的 fail-closed 链已用临时账户撤销
 > `SeAssignPrimaryToken` 主动构造（拒绝文案点名 `不在令牌`、事务 `rolled_back`、客户端 exit 8），并配
 > 「同配置唯一变量＝该权在不在」的反证排除会话非交互这一并列成因。
-> **非提权客户端经 UAC 一次性提权的真实替换在 v0.4.1 二进制上仍未通过**：特权启用之后该路径落
+> 事务落地实体的访问权定型同批真机闭环：换入根与 `app.exe` 带 `BUILTIN\Users:(I)(RX)`、审计行
+> `transaction acl staged: … users=0x001200a9` 且无 `failed=1`；撤掉安装根读控制权的负例 fail closed
+> （拒绝带内层原因、终态停在 `materializing`、旧版原地仍可启动）；真实跨卷的纯继承来源整份重放
+> （`entries=5/5 inherit=5`）。详见 [../win-transaction-file-acl.md](../win-transaction-file-acl.md)。
+> **非提权客户端经 UAC 一次性提权的真实替换仍未取到成功样本**：v0.4.1 上该路径落
 > `CreateProcessWithTokenW` 报 `ERROR_ACCESS_DENIED(5)`——一次性提升令牌的 `SeAssignPrimaryToken` 属
-> 「不在令牌」（LSA 授权无法注入 UAC 过滤令牌），acquisition 无从启用，故恒落 WithToken 分支，而该分支的
-> 令牌副本 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`；换入成功后事务 `rolled_back`、客户端 exit 8。
-> 属产品缺陷，修复与真机验收随 v0.4.2（issue #6），重启 API 选择规则与真机判据见
+> 「不在令牌」（LSA 授权无法注入 UAC 过滤令牌），acquisition 无从启用，故恒落 WithToken 分支。
+> 根因两条，都随 v0.4.2（issue #6）修复：令牌副本 `DuplicateTokenEx` 掩码缺 `TOKEN_ADJUST_SESSIONID`
+> （必要前提，缺它连副本都建不出来），以及上面那条换入实体继承受限访问权（真机判据 2 的门，
+> 掩码补齐后该 API 仍报 5）。该分支的真机验收需真人点一次 UAC 同意；重启 API 选择规则与真机判据见
 > [../win-relaunch-token-privileges.md](../win-relaunch-token-privileges.md)。
 > macOS 已在本机验证 LaunchDaemon 安装/运行/卸载，以及经 Mach service 完成真实更新
 > （成功提交、健康失败回滚、提前退出回滚，客户端与重启进程均以 `501:20` 运行）；
