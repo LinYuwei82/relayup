@@ -1,4 +1,5 @@
 #include "relayup/archive.h"
+#include "relayup/path_utf8.h"
 
 #include "fs_links.h"
 
@@ -231,7 +232,7 @@ Result<void> create_parent_directories(const std::filesystem::path &dest,
         const auto status = std::filesystem::symlink_status(current, ec);
         if (!ec && std::filesystem::exists(status)) {
             if (std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status))
-                return archive_error("解包父目录不是安全目录：" + current.string());
+                return archive_error("解包父目录不是安全目录：" + path_to_utf8(current));
             continue;
         }
         ec.clear();
@@ -266,8 +267,9 @@ Result<void> apply_entry_permissions(const std::filesystem::path &path, archive_
     // 只恢复 rwx 权限位，并确保所有者仍可读写，避免解包结果不可用。
     const mode_t mode = static_cast<mode_t>((perm & 0777) | S_IRUSR | S_IWUSR);
     if (::chmod(path.c_str(), mode) != 0)
-        return make_error(ErrorCode::PermissionDenied, "恢复归档文件权限失败：" + path.string(),
-                          "extract", false, errno);
+        return make_error(ErrorCode::PermissionDenied,
+                              "恢复归档文件权限失败：" + path_to_utf8(path), "extract",
+                              false, errno);
     return {};
 #endif
 }
@@ -279,11 +281,11 @@ Result<void> write_file_data(archive *reader, const std::filesystem::path &path,
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(path, ec);
     if (!ec && std::filesystem::exists(status))
-        return archive_error("解包文件已存在：" + path.string());
+        return archive_error("解包文件已存在：" + path_to_utf8(path));
 
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output)
-        return make_error(ErrorCode::PermissionDenied, "无法创建解包文件：" + path.string(),
+        return make_error(ErrorCode::PermissionDenied, "无法创建解包文件：" + path_to_utf8(path),
                           "extract");
     std::array<char, 64 * 1024> buffer{};
     while (true) {
@@ -309,13 +311,14 @@ Result<void> write_file_data(archive *reader, const std::filesystem::path &path,
         output.write(buffer.data(), static_cast<std::streamsize>(count));
         if (!output) {
             output.close();
-            return make_error(ErrorCode::DiskFull, "写入解包文件失败：" + path.string(),
+            return make_error(ErrorCode::DiskFull, "写入解包文件失败：" + path_to_utf8(path),
                               "extract");
         }
     }
     output.close();
     if (!output)
-        return make_error(ErrorCode::DiskFull, "关闭解包文件失败：" + path.string(), "extract");
+        return make_error(ErrorCode::DiskFull, "关闭解包文件失败：" + path_to_utf8(path),
+                          "extract");
     return {};
 }
 
@@ -327,7 +330,8 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
 {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(archive_path, ec))
-        return make_error(ErrorCode::NotFound, "归档不存在：" + archive_path.string(), "extract");
+        return make_error(ErrorCode::NotFound, "归档不存在：" + path_to_utf8(archive_path),
+                            "extract");
     const auto compressed_size =
         static_cast<std::uint64_t>(std::filesystem::file_size(archive_path, ec));
     if (ec)
@@ -343,8 +347,14 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
     archive_read_support_filter_gzip(reader.get());
     archive_read_support_format_zip(reader.get());
     archive_read_support_format_tar(reader.get());
+    // 窄入口在 Windows 上按系统 ACP 解释字节；POSIX 的窄串本就是 UTF-8，无宽入口对应符号。
+#if defined(_WIN32)
+    if (archive_read_open_filename_w(reader.get(), archive_path.wstring().c_str(), 64 * 1024) !=
+        ARCHIVE_OK)
+#else
     if (archive_read_open_filename(reader.get(), archive_path.string().c_str(), 64 * 1024) !=
         ARCHIVE_OK)
+#endif
         return archive_error("无法打开归档", reader.get());
 
     auto prepared = prepare_destination(dest);
@@ -404,7 +414,7 @@ Result<ExtractResult> extract_archive(const std::filesystem::path &archive_path,
                 return fail(valid.error());
             const auto status = std::filesystem::symlink_status(output_path, ec);
             if (!ec && std::filesystem::exists(status))
-                return fail(archive_error("解包链接已存在：" + output_path.string()));
+                return fail(archive_error("解包链接已存在：" + path_to_utf8(output_path)));
             ec.clear();
             std::filesystem::create_symlink(raw_link, output_path, ec);
             if (ec)

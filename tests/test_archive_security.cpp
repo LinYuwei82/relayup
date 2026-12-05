@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include "relayup/path_utf8.h"
+
 namespace relayup_tests {
 namespace {
 
@@ -232,6 +234,35 @@ void check_manifest_expanded_size(const std::filesystem::path &root)
     }
 }
 
+void check_non_ascii_archive_path(const std::filesystem::path &root)
+{
+    // 被修的边是 extract_archive 内部把 archive_path 转成窄串，所以用例必须真走窄串构造：
+    // 目录名用 UTF-8 窄字节经 path_from_utf8 落成 path，POSIX 上两侧同形、en-US 码页下才见分晓。
+    const std::string cjk_dir = "\xe5\xae\x89\xe8\xa3\x85\xe7\x9b\xae\xe5\xbd\x95"; // 安装目录
+    const auto dir = root / relayup::path_from_utf8(cjk_dir);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    CHECK(!ec);
+    if (ec)
+        return;
+
+    const auto archive = dir / "normal.zip";
+    CHECK(make_zip_entries(archive, {{"dir/a.txt", "alpha", "", '0'}, {"root.bin", "beta", "", '0'}}));
+    const auto dest = root / "non-ascii-out";
+    auto extracted = relayup::extract_archive(archive, dest);
+    if (!extracted.ok())
+        std::cerr << "非 ACP 归档路径解包失败：" << extracted.error().message << "\n";
+    CHECK(extracted.ok());
+    CHECK(extracted.ok() && read_text(dest / "dir" / "a.txt") == "alpha");
+    CHECK(extracted.ok() && read_text(dest / "root.bin") == "beta");
+
+    // 展示面同源：错误消息里的路径要是 UTF-8 原文，窄串按码页解释时非 ASCII 目录会被换成 '?'。
+    auto missing = relayup::extract_archive(dir / "absent.zip", root / "non-ascii-missing");
+    CHECK(!missing.ok());
+    CHECK(!missing.ok() && missing.error().message.find(cjk_dir) != std::string::npos);
+    CHECK(!std::filesystem::exists(root / "non-ascii-missing"));
+}
+
 } // namespace
 
 void test_archive_security()
@@ -244,6 +275,7 @@ void test_archive_security()
     check_truncated(root);
     check_limits(root);
     check_manifest_expanded_size(root);
+    check_non_ascii_archive_path(root);
     remove_tree(root);
 }
 
