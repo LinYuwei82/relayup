@@ -320,6 +320,20 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     判据 B 的取证已落进剧本：`tests/e2e/run_windows_uac_once.ps1` 的 Finish 段现断言审计行存在且
     无 `failed=1`、`users≠absent`、`relaunch api=create-process-with-token`、privilege acquire 行，
     以及换入根与 `install\MyApp.exe` 带 `BUILTIN\Users`；该轮跑完由剧本自己判结，不再手工读日志。
+  - **2026-12-05 三次复核：判据 B 与判据 1 同轮转绿，本稿三门（A/B/C）连同跨卷真跑全部结清**。
+    一次性 UAC 真人轮剧本自判 `UAC_ONCE_OK`：审计两行 `transaction acl staged: source=install-root
+    users=0x001200a9 entries=3/3 inherit=0`（无 `failed=1`、无 `users=absent`）、
+    `relaunch privilege acquire: assign_primary=未授予 … adjusted=1`、`relaunch api=create-process-with-token`；
+    换入安装根实读 `BUILTIN\Users:(OI)(CI)(RX)` 显式加继承项、`install\MyApp.exe` 带 `BUILTIN\Users:(I)(RX)`；
+    终态 journal `committed`、客户端 exit 0、`new.txt` 换入且 `old.txt` 进事务目录。载体是真机重编的 0.4.2
+    二进制（版本证明走 `relayup_c_abi_smoke` 的编译期期望串断言 ＋ 全量 ctest 9/9，不是字符串 grep）。
+    形状差异记账：`entries=` 是 `replay/origin`（`src/transaction_acl_internal.h:148`）。本轮安装根由剧本
+    `Set-DirectoryPolicy` 以 `/inheritance:r` 铺成三条显式（Administrators/SYSTEM/Users）⇒ `3/3`、`inherit=0`；
+    判据 A 那轮来源是部署期形状的七条（4 显式＋3 继承）重放成四条 ⇒ `4/7`、`inherit=3`。两侧数字不同属
+    来源 DACL 形状不同，不是第四处缺陷。
+    投法教训：同意框满 120 秒被系统自动取消，与人工点「否」在产品码同为
+    `Cancelled`→exit 7、journal 留 `prepared`、helper 从未启动——**必须真人已在屏幕前再投 Prepare**，
+    前两次红即栽在此。取证现场只留本机私有归档目录（日志含机器本地账户 SID 与完整路径，不入库）。
   **首跑前置门已满足**（run 47390734735 的 Build 步骤含该 TU 编译行，见上条）：该 TU 受 `_WIN32` 隔离，
   mac 本机从未编译过，本地绿不构成任何 Windows 侧证据；真机轮之前仍须以此为准，不得因"CI 绿"跳过 §5 的
   服务模式判据。
@@ -394,3 +408,8 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   「未验证（修复已落，缺真机一轮）」）、06-helper 首页注、09-platform-and-limits 两处。
   **tag 仍未创建**：判据 B 与判据 1 需人到显示器前点一次 UAC 同意，该轮绿了才 `git tag -a v0.4.2`
   并走 `release.yml` 的构建段＋手动发布段。
+  - **2026-12-05 11:42 判据 B/1 转绿后的口径回写（本节上面两句随之过期，原文保留作当时的宣称边界）**：
+    真机轮 `UAC_ONCE_OK` 取到 `api=create-process-with-token` 成功样本，发布说明、README、user-manual
+    首页状态表 UAC 行、06-helper 注与 09-platform-and-limits 系统级安装格五处同批改口为「已真机跑通一轮」，
+    并保留三条边界——样本量一次、未进默认 CI、`run_windows_uac_helper.ps1` 三阶段仍未跑。
+    `v0.4.2` 标注 tag 已在本地建好指向 `26b4c01`，**仍未推**（推即触发 `release.yml` 构建段），等明令。

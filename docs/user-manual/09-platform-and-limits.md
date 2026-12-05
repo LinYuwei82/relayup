@@ -8,7 +8,7 @@
 | 本机构建 + `ctest` | 已验证（macOS 15.8.3） | 已验证（Windows 11 / MSVC 2022） | 已验证（Ubuntu 22.04 / Debian 13） |
 | CI 构建 + `ctest` + 真实进程 E2E | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） | 已验证（`ci.yml` 矩阵） |
 | 运行时更新（替换 / 健康握手 / 回滚） | 已验证（CI E2E；helper 真机提交与回滚） | 已验证（CI E2E；服务命名管道真机替换） | 已验证（CI E2E；Debian 13 helper 真实提交） |
-| 系统级安装 | XPC + LaunchDaemon（已验证） | SCM 服务 + 命名管道（真机替换、重启特权启用与事务落地访问权定型已验证）；UAC 一次性提权未验证（两条根因已随 v0.4.2 / issue #6 修复，缺真人点一次同意的真机轮） | 不在承诺范围（唯一支持形态是用户级安装） |
+| 系统级安装 | XPC + LaunchDaemon（已验证） | SCM 服务 + 命名管道（真机替换、重启特权启用与事务落地访问权定型已验证）；UAC 一次性提权已真机跑通一轮（2026-12-05，`relaunch api=create-process-with-token` ＋ journal `committed`；两条根因随 v0.4.2 / issue #6 修复。样本量一次、未进默认 CI，验收需人在同意框 120 秒窗口内点确认） | 不在承诺范围（唯一支持形态是用户级安装） |
 | 平台签名 | codesign / 公证 CDHash（已验证） | Authenticode / WinVerifyTrust（真实证书签名未验证） | 无统一系统签名 |
 
 平台签名行为：

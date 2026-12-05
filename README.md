@@ -1045,8 +1045,9 @@ Windows 真机已验证服务命名管道真实替换（成功提交与健康失
 仍需在发布目标环境验证。UAC 一次性提权路径的两条根因——令牌副本的 `DuplicateTokenEx` 掩码缺
 `TOKEN_ADJUST_SESSIONID`（必要前提）与换入实体保留暂存区的受限访问权导致桌面用户读不到映像
 （真机判据 2 的门，且同样影响服务模式的落地结果）——已随 v0.4.2（issue #6）修复并在服务模式实证，
-但 `relaunch api=create-process-with-token` 至今没有真机成功样本，判据 1 与判据 2/判据 B 仍需真人
-点一次 UAC 同意才能结；重启 API 选择规则见
+2026-12-05 真人轮 `tests/e2e/run_windows_uac_once.ps1` 亦出 `UAC_ONCE_OK`（`relaunch api=create-process-with-token`
+＋ `adjusted=1` ＋ journal `committed`），判据 1 与判据 B 同轮结清；该分支样本量一次、未进默认 CI，
+且真机验收要求人处在显示器前点掉一次 UAC 同意（同意框满 120 秒被系统自动取消）。重启 API 选择规则见
 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)，落地文件访问权设计见
 [docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 
