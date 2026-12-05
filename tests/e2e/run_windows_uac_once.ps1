@@ -359,12 +359,27 @@ if ($Phase -eq 'Finish') {
   }
 
   $install = Join-Path $Root 'app\install'
+  # Branch evidence, read from the helper's own log lines instead of inferred from the
+  # journal state (docs/win-relaunch-token-privileges.md §5.2, docs/win-transaction-file-acl.md
+  # §5 判据 B). The staging area is deliberately granted no Users ACE above, so a green run
+  # here means the landed entity got its access rights re-shaped, not inherited.
+  $helperLog = Join-Path $Root 'helper-work\relayup.log'
+  $aclLines = @()
+  $relaunchLines = @()
+  if (Test-Path -LiteralPath $helperLog) {
+    $aclLines = @(Select-String -LiteralPath $helperLog -Pattern 'transaction acl staged:' |
+      ForEach-Object { $_.Line })
+    $relaunchLines = @(Select-String -LiteralPath $helperLog -Pattern 'relaunch ' |
+      ForEach-Object { $_.Line })
+  }
   $result = [ordered]@{
     Phase            = 'Finish'
     ClientExited     = Test-Path -LiteralPath $clientExit
     ClientExitCode   = if (Test-Path -LiteralPath $clientExit) { (Get-Content -LiteralPath $clientExit -Raw).Trim() } else { $null }
     Journal          = $journal
     JournalState     = $journalState
+    AclStagingLines  = $aclLines
+    RelaunchLines    = $relaunchLines
     InstallRecords   = Get-TreeRecords $install
     HelperWork       = Get-TreeRecords (Join-Path $Root 'helper-work')
     ClientWork       = Get-TreeRecords (Join-Path $Root 'client-work')
@@ -378,6 +393,33 @@ if ($Phase -eq 'Finish') {
   if ($journalState -ne 'committed') { $problems += "journal state $journalState != committed" }
   if (-not (Test-Path -LiteralPath (Join-Path $install 'new.txt'))) { $problems += 'install/new.txt missing' }
   if (Test-Path -LiteralPath (Join-Path $install 'old.txt')) { $problems += 'install/old.txt still present' }
+
+  if ($aclLines.Count -eq 0) {
+    $problems += 'no "transaction acl staged:" line in helper-work\relayup.log'
+  } elseif ((($aclLines -join ' ') -match 'failed=1')) {
+    $problems += 'transaction acl staging reported failed=1'
+  } elseif ((($aclLines -join ' ') -match 'users=absent')) {
+    $problems += 'staged acl has no Users mask (users=absent)'
+  }
+  $apiText = ($relaunchLines -join ' ')
+  if ($apiText -notmatch 'relaunch api=') {
+    $problems += 'no "relaunch api=" line in helper-work\relayup.log'
+  } elseif ($apiText -notmatch 'relaunch api=create-process-with-token') {
+    # AsUser would mean the desktop token carried SeAssignPrimaryToken after all, so this
+    # run does not cover the WithToken branch and 判据 B stays open.
+    $problems += 'relaunch api is not create-process-with-token (WithToken branch uncovered)'
+  }
+  if ($apiText -notmatch 'relaunch privilege acquire:') {
+    $problems += 'no "relaunch privilege acquire:" audit line'
+  }
+  foreach ($probe in @(@{ Name = 'install-root'; Path = $install },
+                       @{ Name = 'relaunch-exe'; Path = (Join-Path $install 'MyApp.exe') })) {
+    if (-not (Test-Path -LiteralPath $probe.Path)) { $problems += "$($probe.Name) missing for acl probe"; continue }
+    $aclText = (& icacls.exe $probe.Path 2>&1 | Out-String)
+    if ($aclText -notmatch 'BUILTIN\\Users' -and $aclText -notmatch 'S-1-5-32-545') {
+      $problems += "$($probe.Name) acl has no Users grant"
+    }
+  }
 
   Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
