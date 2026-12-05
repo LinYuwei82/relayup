@@ -6,6 +6,7 @@
 
 #include "relayup/result.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -71,7 +72,18 @@ acl_entry_explicit_flags(std::uint8_t flags, bool target_is_directory) noexcept
     return static_cast<std::uint8_t>(flags & ~kAceFlagInherited);
 }
 
-// 挑选重放集合：保持来源顺序（deny 次序敏感），剥继承位，跳过不可重放项，截断到上限。
+// 写入后的等价判据：剥继承位之后四元组全同的两条项，系统只会留下一条。
+inline bool acl_entry_same(const AclEntry &left, const AclEntry &right) noexcept
+{
+    return left.type == right.type && left.flags == right.flags &&
+           left.access_mask == right.access_mask && left.sid == right.sid;
+}
+
+// 挑选重放集合：保持来源顺序（deny 次序敏感），剥继承位，跳过不可重放项，合并重复项，截断到上限。
+// 重复项必须去重：第二次更新时来源安装根的 DACL 已含"显式项 + 父目录传播的同形项"（真机 2026-12-05
+// 判据 A 实测 4 显式 + 3 继承，且那 3 条与暂存父目录的传播项同形），整份抄写会得到带重复的 7 条，
+// 而 SetNamedSecurityInfoW 只落 4 条显式，write_file_dacl 的显式条目数复核于是永不成立——
+// 同一安装根的第二次更新会被自己的复核 fail closed，落地权本身却是对的。
 inline std::vector<AclEntry> select_replay_entries(std::span<const AclEntry> source,
                                                   bool target_is_directory)
 {
@@ -84,6 +96,9 @@ inline std::vector<AclEntry> select_replay_entries(std::span<const AclEntry> sou
             continue;
         AclEntry staged = entry;
         staged.flags = acl_entry_explicit_flags(entry.flags, target_is_directory);
+        if (std::any_of(replay.begin(), replay.end(),
+                        [&staged](const AclEntry &kept) { return acl_entry_same(kept, staged); }))
+            continue;
         replay.push_back(staged);
     }
     return replay;

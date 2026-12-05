@@ -174,13 +174,17 @@ Result<void> stage_landed_acl(const detail::InstallTransaction &transaction,
                                                 target_is_directory);
     if (!staged) {
         const auto &fault = staged.error();
+        // source/users/entries 在失败态无从得知（错误来自读、选、写任一环节），故标 unknown
+        // 而不是"没有来源"；真正的原因放在 reason= 里原样带上，客户端与 relayup.log 同读一份。
         report_transaction_acl(transaction.policy,
-                               "transaction acl staged: source=none users=absent entries=0/0"
+                               "transaction acl staged: source=unknown users=absent entries=0/0"
                                " inherit=0 failed=1 code=" +
                                    std::string(to_string(fault.code)) +
-                                   " sys=" + std::to_string(fault.sys_error));
+                                   " sys=" + std::to_string(fault.sys_error) +
+                                   " reason=" + fault.message);
         return make_error(ErrorCode::PermissionDenied,
-                          "无法为事务落地文件定型访问权：" + path_to_utf8(transaction.new_path),
+                          "无法为事务落地文件定型访问权：" + path_to_utf8(transaction.new_path) +
+                              "（原因：" + fault.message + "）",
                           "materialize", false, fault.sys_error);
     }
     report_transaction_acl(transaction.policy,
