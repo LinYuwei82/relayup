@@ -105,6 +105,72 @@ function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$Service
   if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path" }
 }
 
+function Get-NativeAclRefusals {
+  # icacls writes "<path>: <localised reason>" for every entry it could not apply
+  # and stays silent about the ones it did, so the refused paths are the record.
+  # Matching the drive prefix rather than the reason text keeps this working on
+  # non-English builds, where the reason itself is localised. The separator is the
+  # first ": " because no Windows file name may contain a colon, while the reason can.
+  param([string[]]$Lines)
+  $paths = @()
+  foreach ($line in @($Lines)) {
+    $text = ([string]$line).Trim()
+    if ($text -notmatch '^[A-Za-z]:\\') { continue }
+    $cut = $text.IndexOf(": ")
+    if ($cut -lt 3) { continue }
+    $paths += $text.Substring(0, $cut)
+  }
+  return @($paths | Select-Object -Unique)
+}
+
+function Reset-RootAcl {
+  # Returns the paths takeown/icacls refused. /C means "continue on error", so the
+  # exit code is 0 even when files in the tree were skipped: reading the streams is
+  # the only way to learn that a stale DACL survived the reset.
+  param([string]$Path)
+  # /a gives ownership to Administrators instead of the invoking user: the helper
+  # rejects install/work roots owned by a plain user SID.
+  $previousPreference = $ErrorActionPreference
+  # Native stderr becomes an ErrorRecord, which under "Stop" would abort the round
+  # on a refusal that is being reported as data instead.
+  $ErrorActionPreference = "Continue"
+  try {
+    $takeownOut = & takeown.exe /a /f $Path /r /d Y 2>&1
+    $takeownCode = $LASTEXITCODE
+    $resetOut = & icacls.exe $Path /reset /T /C 2>&1
+    $resetCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previousPreference
+  }
+  $refused = @(Get-NativeAclRefusals -Lines $takeownOut)
+  $refused += @(Get-NativeAclRefusals -Lines $resetOut)
+  $refused = @($refused | Select-Object -Unique)
+  $errorMessages = @()
+  foreach ($streamItem in @(@($takeownOut) + @($resetOut))) {
+    if ($streamItem -isnot [System.Management.Automation.ErrorRecord]) { continue }
+    # PS 5.1 turns a trailing empty stderr line into a record with no message, whose text
+    # is just the exception type name. Only the message is evidence, and for native tools
+    # the message is the raw line.
+    $text = ([string]$streamItem.Exception.Message).Trim()
+    if ($text -eq '') { continue }
+    $errorMessages += $text
+  }
+  $errorMessages = @($errorMessages | Select-Object -Unique)
+  Write-Host ("acl reset: $Path takeown=$takeownCode icacls=$resetCode refused=" + $refused.Count +
+    " stderr_lines=" + $errorMessages.Count)
+  foreach ($refusedPath in $refused) {
+    Write-Host "acl reset refused: $refusedPath"
+  }
+  foreach ($errorText in $errorMessages) {
+    # Path-prefixed lines are refusals and already reported above. Anything else (takeown
+    # phrases its errors without a leading path) would otherwise vanish again.
+    if ($errorText -notmatch '^[A-Za-z]:\\') {
+      Write-Host ("acl reset stderr: " + $errorText)
+    }
+  }
+  return $refused
+}
+
 function Set-ProfileAcl([string]$Path, [string]$ServiceSid) {
   # The service account must own the profile directory; Administrators/System keep
   # full control so the installer can repair or remove it later.
@@ -342,16 +408,32 @@ if ($null -ne (Get-Process relayup_helper -ErrorAction SilentlyContinue)) {
 
 # Old work files may have been created with a narrower DACL; reset ownership/ACLs
 # before applying the explicit policy so icacls cannot fail on a stale lock/log.
+$refusedPaths = @()
 foreach ($path in @($resolvedInstallRoot, $resolvedWorkRoot, $Destination)) {
-  # /a gives ownership to Administrators instead of the invoking user: the
-  # helper rejects install/work roots owned by a plain user SID.
-  & takeown.exe /a /f $path /r /d Y | Out-Null
-  & icacls.exe $path /reset /T /C | Out-Null
+  $refusedPaths += @(Reset-RootAcl -Path $path)
 }
 
 Set-DirectoryAcl $resolvedInstallRoot $serviceAccountSid $true $true
 Set-DirectoryAcl $resolvedWorkRoot $serviceAccountSid $false $true
 Set-DirectoryAcl $Destination $serviceAccountSid $true $false
+
+# The log carriers are the one thing a reset can leave without a single usable ACE:
+# stripping the work root's grants takes their inherited ACEs with it, and
+# Set-DirectoryAcl deliberately does not reach files. Granting on the file removes
+# that dependency on propagation, which is the window where every runtime log line
+# opened for append, failed, and was dropped without a trace.
+foreach ($carrier in @("relayup-helper.log", "relayup.log")) {
+  $carrierPath = Join-Path $resolvedWorkRoot $carrier
+  if (Test-Path -LiteralPath $carrierPath) {
+    Set-ProtectedFileAcl $carrierPath $serviceAccountSid $true
+  }
+}
+
+if (@($refusedPaths).Count -gt 0) {
+  # Kept as a single greppable line: the per-path reports above scroll with takeown's
+  # recursive output, and a round that refused anything is not a clean round.
+  Write-Host ("acl reset refused " + @($refusedPaths).Count + " path(s); carriers granted explicitly")
+}
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"
 $bootTarget = Join-Path $Destination "relayup_boot.exe"

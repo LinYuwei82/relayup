@@ -8,6 +8,7 @@
 #include "relayup/verifier.h"
 #include "transaction.h"
 
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -143,8 +144,17 @@ void append_platform_log(const ApplyPolicy &policy, const std::string &line)
     std::error_code ec;
     std::filesystem::create_directories(policy.work_root, ec);
     std::ofstream output(policy.work_root / "relayup.log", std::ios::app);
-    if (output)
-        output << line << '\n';
+    if (!output) {
+        // Same shape as the helper's carrier: once this file stops opening, every
+        // later apply line disappears with no trace beyond stderr.
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) {
+            std::clog << "relayup.log is not writable in " << policy.work_root.string()
+                      << "; apply log lines are not being persisted\n";
+        }
+        return;
+    }
+    output << line << '\n';
 }
 
 Result<void> verify_platform(detail::InstallTransaction &transaction)

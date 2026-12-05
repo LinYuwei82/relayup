@@ -7,6 +7,7 @@
 
 #include <tlhelp32.h>
 
+#include <atomic>
 #include <cctype>
 #include <ctime>
 #include <fstream>
@@ -90,12 +91,23 @@ void log_line(const std::filesystem::path &work_root, const std::string &message
     std::error_code ec;
     std::filesystem::create_directories(work_root, ec);
     std::ofstream output(work_root / "relayup-helper.log", std::ios::app);
-    if (output) {
-        const auto now = std::time(nullptr);
-        std::tm local{};
-        localtime_s(&local, &now);
-        output << std::put_time(&local, "%Y-%m-%d %H:%M:%S") << " " << message << '\n';
+    if (!output) {
+        // The line above only reaches stderr, and a service run has nowhere to put
+        // it: without this marker a carrier that stopped opening reads as "the helper
+        // never logged anything". Reported once so a permanently unwritable carrier
+        // cannot flood whatever stream the caller redirected.
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) {
+            std::cerr << "[relayup-helper] cannot append to "
+                      << (work_root / "relayup-helper.log").string()
+                      << "; runtime log lines are not being persisted\n";
+        }
+        return;
     }
+    const auto now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    output << std::put_time(&local, "%Y-%m-%d %H:%M:%S") << " " << message << '\n';
 }
 
 std::string read_text(const std::filesystem::path &path)
