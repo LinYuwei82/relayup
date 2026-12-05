@@ -121,6 +121,7 @@ elseif(WIN32)
     src/process_win.cpp
     src/spawn_token_win.cpp
     src/transaction_acl_win.cpp
+    src/argv_utf8.cpp
     src/health_win.cpp
     src/http_transport_win.cpp
     src/helper_client_win.cpp

@@ -4,6 +4,8 @@
 
 #include "helper_win_internal.h"
 
+#include "relayup/path_utf8.h"
+
 #include <atomic>
 #include <iostream>
 #include <thread>
@@ -80,7 +82,7 @@ void WINAPI service_main(DWORD argc, LPWSTR *argv)
     }
     if (config.value().pipe_allowed_sid.empty())
         log_line(config.value().work_root, "warning: pipe_allowed_sid 为空，仅管理员可连接");
-    log_line(config.value().work_root, "service starting: " + config_path.string());
+    log_line(config.value().work_root, "service starting: " + relayup::path_to_utf8(config_path));
 
     std::atomic<bool> done{false};
     std::thread worker([&] {

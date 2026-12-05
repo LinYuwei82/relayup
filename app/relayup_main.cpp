@@ -1,3 +1,4 @@
+#include "relayup/argv_utf8.h"
 #include "relayup/applier.h"
 #include "relayup/helper_protocol.h"
 #include "relayup/journal.h"
@@ -68,16 +69,21 @@ Args parse_args(int argc, char **argv, bool &ok)
             out = argv[++i];
             return true;
         };
+        auto next_path = [&](std::filesystem::path &out) {
+            if (i + 1 >= argc) { ok = false; return false; }
+            out = path_from_utf8(argv[++i]);
+            return true;
+        };
         std::string value;
-        if (flag == "--apply") { if (!next(value)) return args; args.journal = value; }
-        else if (flag == "--work") { if (!next(value)) return args; args.work = value; }
-        else if (flag == "--lock") { if (!next(value)) return args; args.lock = value; }
-        else if (flag == "--ack") { if (!next(value)) return args; args.ack = value; }
-        else if (flag == "--abort") { if (!next(value)) return args; args.abort = value; }
-        else if (flag == "--updater-manifest") { if (!next(value)) return args; args.updater_manifest = value; }
+        if (flag == "--apply") { if (!next_path(args.journal)) return args; }
+        else if (flag == "--work") { if (!next_path(args.work)) return args; }
+        else if (flag == "--lock") { if (!next_path(args.lock)) return args; }
+        else if (flag == "--ack") { if (!next_path(args.ack)) return args; }
+        else if (flag == "--abort") { if (!next_path(args.abort)) return args; }
+        else if (flag == "--updater-manifest") { if (!next_path(args.updater_manifest)) return args; }
         else if (flag == "--public-key") { if (!next(value)) return args; args.public_keys.push_back(value); }
-        else if (flag == "--install-root") { if (!next(value)) return args; args.install_root = value; }
-        else if (flag == "--payload") { if (!next(value)) return args; args.payload = value; }
+        else if (flag == "--install-root") { if (!next_path(args.install_root)) return args; }
+        else if (flag == "--payload") { if (!next_path(args.payload)) return args; }
         else if (flag == "--product") { if (!next(args.product)) return args; }
         else if (flag == "--relaunch-exe") { if (!next(args.relaunch_exe)) return args; }
         else if (flag == "--relaunch-arg") { if (!next(value)) return args; args.relaunch_args.push_back(value); }
@@ -203,7 +209,7 @@ int apply_and_log(const Args &args, Journal journal)
 
 } // namespace
 
-int main(int argc, char **argv)
+static int real_main(int argc, char **argv)
 {
     bool ok = false;
     const Args args = parse_args(argc, argv, ok);
@@ -234,3 +240,20 @@ int main(int argc, char **argv)
     }
     return apply_and_log(args, journal.take());
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+{
+    auto args = relayup::utf8_args(argc, argv);
+    if (!args.ok) {
+        std::cerr << "参数不是有效的 UTF-16 序列\n";
+        return 2;
+    }
+    return real_main(args.argc(), args.argv());
+}
+#else
+int main(int argc, char **argv)
+{
+    return real_main(argc, argv);
+}
+#endif

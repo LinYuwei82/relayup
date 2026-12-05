@@ -1,6 +1,7 @@
-#include "relayup/path_utf8.h"
+#include "relayup/argv_utf8.h"
 #include "relayup/envelope.h"
 #include "relayup/signer.h"
+#include "relayup/path_utf8.h"
 #include "relayup/verifier.h"
 
 #include <filesystem>
@@ -113,7 +114,7 @@ int keygen_command(int argc, char **argv)
     for (int i = 2; i < argc; ++i) {
         const std::string flag = argv[i];
         if (flag == "--out" && i + 1 < argc)
-            prefix = argv[++i];
+            prefix = relayup::path_from_utf8(argv[++i]);
         else if (flag == "--id" && i + 1 < argc)
             key_id = argv[++i];
         else
@@ -136,8 +137,8 @@ int keygen_command(int argc, char **argv)
     // 直接可作为 --public-key 的规格；轮换时配合旧密钥一起下发。
     std::cout << "public_key_spec=" << (key_id.empty() ? fingerprint : key_id) << "="
               << key.value().public_key_base64() << "\n";
-    std::cout << "public_file=" << public_path.string() << "\n";
-    std::cout << "secret_file=" << secret_path.string() << "\n";
+    std::cout << "public_file=" << relayup::path_to_utf8(public_path) << "\n";
+    std::cout << "secret_file=" << relayup::path_to_utf8(secret_path) << "\n";
     return 0;
 }
 
@@ -157,7 +158,7 @@ bool parse_sign_args(int argc, char **argv, SignArgs &args)
         auto next = [&](std::filesystem::path &out) {
             if (i + 1 >= argc)
                 return false;
-            out = argv[++i];
+            out = relayup::path_from_utf8(argv[++i]);
             return true;
         };
         if (flag == "--key") {
@@ -290,7 +291,7 @@ int keyid_command(const SignArgs &args)
 
 } // namespace
 
-int main(int argc, char **argv)
+static int real_main(int argc, char **argv)
 {
     if (argc < 2)
         return usage();
@@ -311,3 +312,20 @@ int main(int argc, char **argv)
         return usage();
     return command == "sign" ? sign_command(args) : verify_command(args);
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+{
+    auto args = relayup::utf8_args(argc, argv);
+    if (!args.ok) {
+        std::cerr << "参数不是有效的 UTF-16 序列\n";
+        return 2;
+    }
+    return real_main(args.argc(), args.argv());
+}
+#else
+int main(int argc, char **argv)
+{
+    return real_main(argc, argv);
+}
+#endif

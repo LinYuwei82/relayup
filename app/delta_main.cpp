@@ -1,4 +1,6 @@
+#include "relayup/argv_utf8.h"
 #include "relayup/binary_delta.h"
+#include "relayup/path_utf8.h"
 #include "relayup/sha256.h"
 
 #include <charconv>
@@ -25,7 +27,7 @@ std::uint64_t size_of(const std::filesystem::path &path)
 
 } // namespace
 
-int main(int argc, char **argv)
+static int real_main(int argc, char **argv)
 {
     std::filesystem::path old_file;
     std::filesystem::path new_file;
@@ -36,7 +38,7 @@ int main(int argc, char **argv)
         auto next = [&](std::filesystem::path &out) {
             if (i + 1 >= argc)
                 return false;
-            out = argv[++i];
+            out = relayup::path_from_utf8(argv[++i]);
             return true;
         };
         if (flag == "--old") {
@@ -95,3 +97,20 @@ int main(int argc, char **argv)
               << ",\"index_slots\":" << stats.index_slots << "}\n";
     return 0;
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+{
+    auto args = relayup::utf8_args(argc, argv);
+    if (!args.ok) {
+        std::cerr << "参数不是有效的 UTF-16 序列\n";
+        return 2;
+    }
+    return real_main(args.argc(), args.argv());
+}
+#else
+int main(int argc, char **argv)
+{
+    return real_main(argc, argv);
+}
+#endif

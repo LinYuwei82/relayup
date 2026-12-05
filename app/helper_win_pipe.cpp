@@ -5,6 +5,7 @@
 #include "helper_win_internal.h"
 
 #include "relayup/applier.h"
+#include "relayup/path_utf8.h"
 
 #include <sddl.h>
 
@@ -257,7 +258,7 @@ int run_pipe_server(const HelperConfig &config, HANDLE stop_event)
 
     const std::wstring path = pipe_path(config);
     log_line(config.work_root, "listening on " + narrow_utf8(path) +
-                                   " for " + config.install_root.string());
+                                   " for " + relayup::path_to_utf8(config.install_root));
     for (;;) {
         if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0)
             break;

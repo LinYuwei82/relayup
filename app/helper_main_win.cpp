@@ -5,7 +5,9 @@
 
 #include "helper_win_internal.h"
 
+#include "relayup/argv_utf8.h"
 #include "relayup/applier.h"
+#include "relayup/path_utf8.h"
 #include "relayup/process.h"
 
 #include <chrono>
@@ -43,15 +45,19 @@ bool parse_args(int argc, char **argv, Args &args)
             out = argv[++i];
             return true;
         };
+        auto next_path = [&](std::filesystem::path &out) {
+            if (i + 1 >= argc)
+                return false;
+            out = path_from_utf8(argv[++i]);
+            return true;
+        };
         std::string value;
         if (flag == "--config") {
-            if (!next(value))
+            if (!next_path(args.config))
                 return false;
-            args.config = value;
         } else if (flag == "--request") {
-            if (!next(value))
+            if (!next_path(args.request))
                 return false;
-            args.request = value;
         } else if (flag == "--wait-pid") {
             if (!next(value))
                 return false;
@@ -122,7 +128,7 @@ HANDLE desktop_user_token()
 
 } // namespace
 
-int main(int argc, char **argv)
+static int real_main(int argc, char **argv)
 {
     try {
         Args args;
@@ -227,3 +233,20 @@ int main(int argc, char **argv)
         return 1;
     }
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+{
+    auto args = relayup::utf8_args(argc, argv);
+    if (!args.ok) {
+        std::cerr << "参数不是有效的 UTF-16 序列\n";
+        return 2;
+    }
+    return real_main(args.argc(), args.argv());
+}
+#else
+int main(int argc, char **argv)
+{
+    return real_main(argc, argv);
+}
+#endif

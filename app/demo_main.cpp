@@ -1,8 +1,10 @@
+#include "relayup/argv_utf8.h"
 #include "relayup/health.h"
 #include "relayup/provider.h"
 #include "relayup/http.h"
 #include "relayup/update_manager.h"
 #include "relayup/verifier.h"
+#include "relayup/path_utf8.h"
 
 #include <filesystem>
 #include <iostream>
@@ -46,27 +48,28 @@ bool parse(int argc, char **argv, Args &args)
             out = argv[++i];
             return true;
         };
+        auto next_path = [&](std::filesystem::path &out) {
+            if (i + 1 >= argc)
+                return false;
+            out = relayup::path_from_utf8(argv[++i]);
+            return true;
+        };
         std::string value;
         if (flag == "--source") {
-            if (!next(value))
+            if (!next_path(args.source))
                 return false;
-            args.source = value;
         } else if (flag == "--install") {
-            if (!next(value))
+            if (!next_path(args.install))
                 return false;
-            args.install = value;
         } else if (flag == "--work") {
-            if (!next(value))
+            if (!next_path(args.work))
                 return false;
-            args.work = value;
         } else if (flag == "--updater") {
-            if (!next(value))
+            if (!next_path(args.updater))
                 return false;
-            args.updater = value;
         } else if (flag == "--updater-manifest") {
-            if (!next(value))
+            if (!next_path(args.updater_manifest))
                 return false;
-            args.updater_manifest = value;
         } else if (flag == "--current-version") {
             if (!next(args.current_version))
                 return false;
@@ -161,7 +164,7 @@ int stage_and_apply(relayup::UpdateManager &manager, const relayup::CheckResult 
 
 std::unique_ptr<relayup::UpdateProvider> make_provider(const Args &args)
 {
-    const std::string source = args.source.string();
+    const std::string source = relayup::path_to_utf8(args.source);
     if (source.rfind("https://", 0) == 0 || source.rfind("http://", 0) == 0) {
         relayup::HttpProviderOptions http;
         http.manifest_url = source;
@@ -173,7 +176,7 @@ std::unique_ptr<relayup::UpdateProvider> make_provider(const Args &args)
 
 } // namespace
 
-int main(int argc, char **argv)
+static int real_main(int argc, char **argv)
 {
     Args args;    if (!parse(argc, argv, args)) {
         usage();
@@ -207,3 +210,20 @@ int main(int argc, char **argv)
 
     return stage_and_apply(manager, checked.value(), args.apply);
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+{
+    auto args = relayup::utf8_args(argc, argv);
+    if (!args.ok) {
+        std::cerr << "参数不是有效的 UTF-16 序列\n";
+        return 2;
+    }
+    return real_main(args.argc(), args.argv());
+}
+#else
+int main(int argc, char **argv)
+{
+    return real_main(argc, argv);
+}
+#endif

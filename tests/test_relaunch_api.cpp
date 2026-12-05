@@ -2,6 +2,8 @@
 // 纯判定矩阵与拒绝原因串在任意平台执行；令牌探测与副本 DACL 改写断言仅 Windows 编译。
 #include "test_support.h"
 
+#include "relayup/path_utf8.h"
+
 #include "spawn_token_internal.h"
 
 #include <array>
@@ -703,6 +705,51 @@ void check_with_token_carrier()
         CloseHandle(recheck);
     }
 }
+
+// 跨进程 argv 边界：被修的边是"入口拿到什么编码"，同进程调 parse_args 证不到它，
+// 必须真起 relayup_app 子进程。选 relayup_app 是因为它把 --work 直接落成日志文件，
+// 断言点＝CJK 目录里出现 relayup.log，等价于"子进程按 UTF-8 解出了这个参数"。
+void check_argv_utf8_across_process()
+{
+    const auto root = make_temp("argv-utf8");
+    const std::string cjk = "\xe4\xb8\xad\xe6\x96\x87\xe7\x9b\xae\xe5\xbd\x95"; // 中文目录
+    const auto work = relayup::path_from_utf8(cjk);
+    const std::filesystem::path updater = test_executable_dir() / L"relayup_app.exe";
+    CHECK(std::filesystem::exists(updater));
+    if (!std::filesystem::exists(updater)) {
+        remove_tree(root);
+        return;
+    }
+    const std::vector<std::string> args = {
+        "--apply", relayup::path_to_utf8(root / L"absent.journal.json"),
+        "--product", "argv-utf8",
+        "--install-root", relayup::path_to_utf8(root / L"install"),
+        "--payload", relayup::path_to_utf8(root / L"absent.zip"),
+        "--relaunch-exe", "MyApp.exe",
+        "--work", relayup::path_to_utf8(root / work)};
+    auto spawned = relayup::spawn_detached_ex(updater, args);
+    CHECK(spawned.ok());
+    if (!spawned.ok()) {
+        std::cerr << "启动 relayup_app 失败：" << spawned.error().message << "\n";
+        remove_tree(root);
+        return;
+    }
+    (void)relayup::wait_for_exit(spawned.value().pid, std::chrono::seconds{30});
+    // journal 读不到 → 更新器把原因写进 --work 指向的目录；目录名只能由 UTF-8 解出才命中。
+    const auto log = read_text(root / work / L"relayup.log");
+    if (log.find("read journal failed") == std::string::npos)
+        std::cerr << "argv 边界日志缺失或未落 CJK 目录，实际内容：" << log << "\n";
+    CHECK(log.find("read journal failed") != std::string::npos);
+    // 反向锚：窄串若按码页解释，子进程会去建另一个名字的工作目录（'?' 在 Win32 里还非法），
+    // 因此 root 下只允许存在那一个 CJK 目录。
+    int created = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(root)) {
+        if (entry.is_directory())
+            ++created;
+    }
+    CHECK(created == 1);
+    remove_tree(root);
+}
 #endif
 
 } // namespace
@@ -719,6 +766,7 @@ void test_relaunch_api_selection()
     check_with_token_spawn();
     check_privilege_acquisition();
     check_with_token_carrier();
+    check_argv_utf8_across_process();
 #endif
 }
 
