@@ -805,8 +805,14 @@ void test_apply_preserve_gate()
     }
     {
         // 绝对路径与空项同属形状非法；带换行的合法形状名不在这里判，交给搬运落点。
+        // 绝对形必须在每个平台都被拒：Windows 的原生 is_absolute 把无盘符的 /var 判成
+        // "相对当前盘"，POSIX 的原生判定看不出 C:\ 与 \\server\ 是绝对路径——两侧各漏一半。
         auto fixture = make_apply_fixture("preserve-gate-absolute");
         fixture.policy.preserved_paths = {"/var/lib/app.db"};
+        CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
+        fixture.policy.preserved_paths = {"C:\\Windows\\app.db"};
+        CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
+        fixture.policy.preserved_paths = {"\\\\server\\share\\app.db"};
         CHECK(!relayup::validate_apply_policy(fixture.policy).ok());
         fixture.policy.preserved_paths = {""};
         auto empty = relayup::validate_apply_policy(fixture.policy);

@@ -71,6 +71,9 @@ std::string derive_update_id(std::string_view product, std::string_view manifest
 // 保留清单的规范形：剔除空串、按字节字典序排序并去重。落盘前一律过这里，
 // 这样"同一申请两次序列化逐字节相同"和"journal 集是 policy 集的子集"都只比一次。
 std::vector<std::string> normalize_preserved(std::vector<std::string> paths);
+// 保留清单条目的形状判据（安装根内安全相对路径的规范形）。journal 侧、ApplyPolicy 侧与
+// HelperConfig 侧共用这一份，避免三处各自漂移出一套宽严不一的规则。
+bool is_safe_preserved_relative(std::string_view relative);
 Result<void> validate_journal_identity(const Journal &journal);
 
 Result<Journal> parse_journal(std::string_view json_text);

@@ -87,8 +87,11 @@ bool same_volume(const std::filesystem::path &a, const std::filesystem::path &b)
 
 Result<void> check_safe_relative(const std::filesystem::path &relative)
 {
+    // has_root_directory 是 Windows 侧的洞：MSVC 把无盘符的 \example 判成"相对当前盘"而不是
+    // 绝对（is_absolute 为假），只看 is_absolute 会让根相对形蒙混过启动文件校验。POSIX 上
+    // has_root_directory 蕴含 is_absolute，加这条不改变既有结论。
     if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
-        relative.lexically_normal() != relative)
+        relative.has_root_directory() || relative.lexically_normal() != relative)
         return make_error(ErrorCode::InvalidState, "启动文件必须是安全相对路径", "apply");
     for (const auto &part : relative) {
         if (part == ".." || part == ".")
@@ -206,11 +209,12 @@ Result<void> validate_apply_policy(const ApplyPolicy &policy)
                                          std::filesystem::path(policy.relaunch_exe));
     if (!links)
         return links.error();
-    // 保留清单复用 relaunch_exe 的相对路径校验与链接拒绝。错误只报下标不回显原文：
-    // 条目是宿主可控串，含换行的值会污染 relayup.log（与更新器清单 version 同规则）。
+    // 保留清单走 journal 侧同一份平台中立形状判定（不用 relaunch_exe 的原生 path 校验：
+    // 绝对形在两个平台上的原生结论不同，见 is_safe_preserved_relative）。错误只报下标不回显
+    // 原文：条目是宿主可控串，含换行的值会污染 relayup.log（与更新器清单 version 同规则）。
     for (std::size_t i = 0; i < policy.preserved_paths.size(); ++i) {
         const auto relative = path_from_utf8(policy.preserved_paths[i]);
-        if (!check_safe_relative(relative))
+        if (!is_safe_preserved_relative(policy.preserved_paths[i]))
             return make_error(ErrorCode::InvalidState,
                               "保留清单第 " + std::to_string(i) +
                                   " 项必须是安装根内的安全相对路径",

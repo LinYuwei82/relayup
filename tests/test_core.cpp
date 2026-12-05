@@ -184,6 +184,14 @@ void test_journal()
     relayup::json::Value absolute = relayup::json::Value::make_array();
     absolute.children.push_back(relayup::json::Value::make_string("/etc/passwd"));
     CHECK(!relayup::parse_journal(tamper_paths_only(absolute)).ok());
+    // 盘符与 UNC 形在 POSIX 的原生 path 判定里是"相对路径"，Windows 的 /etc 同理不是绝对路径：
+    // 形状判定不依赖原生视角，同一串在任何平台上得到同一结论，journal 字节才可能跨侧一致。
+    relayup::json::Value drive = relayup::json::Value::make_array();
+    drive.children.push_back(relayup::json::Value::make_string("C:\\Windows\\app.db"));
+    CHECK(!relayup::parse_journal(tamper_paths_only(drive)).ok());
+    relayup::json::Value unc = relayup::json::Value::make_array();
+    unc.children.push_back(relayup::json::Value::make_string("\\\\server\\share\\app.db"));
+    CHECK(!relayup::parse_journal(tamper_paths_only(unc)).ok());
     relayup::json::Value non_normal = relayup::json::Value::make_array();
     non_normal.children.push_back(relayup::json::Value::make_string("data/../app.db"));
     CHECK(!relayup::parse_journal(tamper_paths_only(non_normal)).ok());

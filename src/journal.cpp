@@ -45,23 +45,6 @@ bool is_sha256(std::string_view value)
     return true;
 }
 
-// 保留项的形状与 ApplyPolicy 侧同源：安装根内的安全相对路径。journal 侧再查一遍是
-// 纵深防御——它只自述事务，不构成授权，但畸形条目不该一路走到搬运现场。
-bool is_safe_preserved_relative(std::string_view relative)
-{
-    if (relative.empty())
-        return false;
-    const auto path = path_from_utf8(relative);
-    if (path.is_absolute() || path.has_root_name() || path.has_root_directory() ||
-        path.lexically_normal() != path)
-        return false;
-    for (const auto &part : path) {
-        if (part == ".." || part == ".")
-            return false;
-    }
-    return true;
-}
-
 // 已排序去重的两个集合做 ⊆ 判定（调用方保证两侧都过 normalize_preserved）。
 bool is_subset(const std::vector<std::string> &candidate, const std::vector<std::string> &ceiling)
 {
@@ -175,6 +158,40 @@ std::vector<std::string> normalize_preserved(std::vector<std::string> paths)
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
+}
+
+// 保留项的形状与 ApplyPolicy 侧同源：安装根内的安全相对路径。journal 侧再查一遍是
+// 纵深防御——它只自述事务，不构成授权，但畸形条目不该一路走到搬运现场。助手配置的
+// 上限同样过这里：装错的保留清单在 helper --check 就该红，而不是等用户点更新。
+//
+// 判定必须在任何平台上对同一串给出同一结论，所以绝对形先在字节层拒掉，不依赖原生 path
+// 视角：Windows 的 is_absolute 把无盘符的 /example 判成"相对当前盘"而非绝对（STL 里
+// root-relative 与 absolute 是两回事），POSIX 的原生判定又看不出 C:\ 与 \\server\ 是绝对
+// 路径。两侧各漏一半，漏下来的差异会让同一申请在两侧得到不同的 journal 字节与不同的成败。
+// 单字母加冒号（x:）在 POSIX 是合法文件名，这里按盘符一并拒：保留清单是运维登记的少数条目，
+// 换来的是跨平台同结论。
+bool is_safe_preserved_relative(std::string_view relative)
+{
+    if (relative.empty())
+        return false;
+    // 前导 / 或 \：POSIX 绝对、Windows 根相对与 UNC（\\server、\\?\）。
+    if (relative.front() == '/' || relative.front() == '\\')
+        return false;
+    // 盘符前缀：C:\ 绝对、C: 当前盘根、C:foo 相对当前盘——都不在"安装根内"的语义里。
+    const bool drive_prefixed = relative.size() >= 2 && relative[1] == ':' &&
+                                ((relative[0] >= 'A' && relative[0] <= 'Z') ||
+                                 (relative[0] >= 'a' && relative[0] <= 'z'));
+    if (drive_prefixed)
+        return false;
+    const auto path = path_from_utf8(relative);
+    if (path.is_absolute() || path.has_root_name() || path.has_root_directory() ||
+        path.lexically_normal() != path)
+        return false;
+    for (const auto &part : path) {
+        if (part == ".." || part == ".")
+            return false;
+    }
+    return true;
 }
 
 Result<void> validate_journal_identity(const Journal &journal)
