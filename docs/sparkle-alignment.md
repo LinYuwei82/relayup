@@ -16,7 +16,7 @@ relayup 不复刻 Sparkle 的 macOS 实现，而是沿用其信任模型和安�
 
 清单必须先验签再使用。主程序更新的 `artifact.signature` 签的是清单中的 `artifact.sha256` 字符串；更新器自更新的产物签名语义由 updater 清单路径处理。两者都不能替代实际字节哈希。
 
-schema 3 journal 携带签名清单是为了让安装层复核同一更新身份，不是给本地路径签名。`install_root`、启动程序、参数和权限只来自可信策略；`update_id` 把 product、清单原始字节和签名绑定到事务与健康 IPC。
+schema 4 journal 携带签名清单是为了让安装层复核同一更新身份，不是给本地路径签名。`install_root`、启动程序、参数和权限只来自可信策略；`update_id` 把 product、清单原始字节和签名绑定到事务与健康 IPC。
 
 ## 2. 安装层自校验
 
@@ -66,4 +66,4 @@ schema 3 journal 携带签名清单是为了让安装层复核同一更新身份
 
 ## 6. 结论
 
-已对齐的是原则：内置公钥、字节级签名、安装层重算、可信安装策略、失败可恢复以及主程序与更新器隔离。v3 把清单签名统一为自包含信封，并延续 v2 纳入同一事务协议的健康、跨卷物化、helper 权限和资源上限。详细状态和升级步骤见 [state-machine.md](state-machine.md) 与 [v3-protocol.md](v3-protocol.md)。
+已对齐的是原则：内置公钥、字节级签名、安装层重算、可信安装策略、失败可恢复以及主程序与更新器隔离。v3 把清单签名统一为自包含信封，并延续 v2 纳入同一事务协议的健康、跨卷物化、helper 权限和资源上限。详细状态和升级步骤见 [state-machine.md](state-machine.md) 与 [v4-protocol.md](v4-protocol.md)（v3 台阶见 [v3-protocol.md](v3-protocol.md)）。

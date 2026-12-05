@@ -10,6 +10,10 @@
 范围与不变更项：journal schema 3、helper protocol 3、health protocol 2、C ABI 5、RLDP2 全部不变；
 不动重启 API 选择逻辑（§2 of 姊妹文档）；**不改 Windows 权限策略、不改 `install-helper.ps1` 的部署期 ACL 契约**。
 
+> 追记（2026-12-05）：上面这份「不变更项」只对 v0.4.2 那一笔成立。0.5.0 的 #5 把 journal schema 升到
+> 4、helper protocol 升到 4（新增 `preserved_paths` / `preserved_carried`），health 2、C ABI 5、RLDP2
+> 与统一信封仍不变；E 方案的定型顺序不变量对新字段同样成立（见 §2 I4）。
+
 ## 1. 根因链（逐环节锚到代码）
 
 1. **事务目录优先落在 `work_root`**：`src/transaction.cpp:145-155` 的 `transaction_root_for` 在
@@ -55,6 +59,10 @@
 - **I2（不得为了 I1 牺牲）**：`work_root` 保持服务私有，不放宽给普通用户。
 - **I3（fail closed）**：落地授权做不到就明确拒绝并回滚，附可读归因；不得留给重启 API 抛
   `gle=5` 让人反推（§5.2 判据 4 的取证教训：解释性审计行只在动作成功后写＝失败态无取证）。
+- **I4（0.5.0 追加）**：事务在 `new_path` 内创建的**任何**实体都必须在定型之后创建，从而继承那份
+  显式 ACE。#5 的保留清单搬运（`carry_preserved`：写 `new_path/<rel>` 与 `.relayup-preserved` 暂名）
+  与 `stage_landed_acl` 处于同一次 swap、且排在定型之后，正落在 I4 之内：保留项不需要、也不得
+  绕过重放单独定型。字段语义见 [v4-protocol.md](v4-protocol.md) §6。
 
 ## 3. 候选方案
 

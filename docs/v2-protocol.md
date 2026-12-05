@@ -1,8 +1,10 @@
 # relayup v2 协议与破坏性升级说明
 
-> **本文已被取代（0.4.0 起）。** 现行协议见 [v3-protocol.md](v3-protocol.md)。
+> **本文已被取代（0.4.0 起）。** 现行协议见 [v4-protocol.md](v4-protocol.md)（0.5.0 起，
+> 台阶记录见 [v3-protocol.md](v3-protocol.md)）。
 > v2 清单（内嵌 `signature` / `signature_url`）、journal schema 2 与 helper protocol 2
 > 在 v3 中一律 fail closed，不再被读取。保留本文仅作历史设计记录。
+> §8 的路径编码约定是跨台阶仍然有效的仓库级口径，0.5.0 起按「无 ACP 例外」更新。
 
 v2 将安装授权、事务恢复、健康握手、归档资源限制和二进制补丁作为一个不可分割的协议升级。对应版本为：**journal schema 2、helper protocol 2、health protocol 2、C ABI 5、RLDP2（v2 适用至 0.3.9）**。
 
@@ -150,8 +152,13 @@ Windows 上 `path::string()` 返回的是 CP936 等系统 ANSI 字节，不能�
   子进程 argv、helper 配置与请求 JSON、journal 的 `payload_file`、C ABI、下载/缓存路径。
 - 启动子进程（`spawn_detached_ex`）的 exe 与 cwd 直接使用宽字符 `path.wstring()`，
   不能再经过 `to_wide(path.string())`；`CreateProcess` 失败时错误信息带 `GetLastError` 数值。
-- C ABI 的字符串参数一律按 UTF-8 解释；Windows 宿主用 `main(char**)` 拿到的是 CP936，
-  需自行转成 UTF-8（仓库内的 `relayup_c_abi_smoke` 用 `wmain` 做了转换）。
+- C ABI 的字符串参数一律按 UTF-8 解释。
+- **不存在"窄字符即 ACP 字节"的输入面**（0.5.0 起统一口径，见
+  [v4-protocol.md](v4-protocol.md) 与本仓 `docs/v0.5.0-feed-and-layout-hardening.md` §4）：
+  Windows 应用入口一律 `wmain(int, wchar_t**)` 取宽参数，经 `relayup/argv_utf8.h` 转 UTF-8 后
+  进入 CLI 解析（`CommandLineToArgvW`，`shell32` 由 `relayup_core` 链接）；含孤立代理对的
+  参数直接拒绝，不再有"宿主自行把 CP936 转 UTF-8"这一步。归档入口在 Windows 上走
+  `archive_read_open_filename_w`，POSIX 的窄串本就是 UTF-8 字节。
 - 其余诊断信息仍可能用 `path::string()` 拼日志，在非 ASCII 路径下只影响可读性（不影响功能）；
   新增或修改跨边界代码时按上述约定处理。
 

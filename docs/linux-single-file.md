@@ -1,6 +1,6 @@
 # Linux 单文件覆盖更新（v3）
 
-本文说明 Linux 上更新单个可执行文件的方式。目录/资源包仍使用整目录事务替换，通用协议见 [v3-protocol.md](v3-protocol.md) 与 [state-machine.md](state-machine.md)。
+本文说明 Linux 上更新单个可执行文件的方式。目录/资源包仍使用整目录事务替换，通用协议见 [v4-protocol.md](v4-protocol.md) 与 [state-machine.md](state-machine.md)（统一信封台阶见 [v3-protocol.md](v3-protocol.md)）。
 
 ## 1. 适用场景与差异
 
@@ -178,7 +178,7 @@ sudo platform/linux/install-helper.sh \
   --client-uid "$(id -u "$USER")" --client-gid "$(id -g "$USER")"
 ```
 
-脚本安装 helper、受保护的 `/etc/relayup/helper.json` 和 `relayup-helper.service`。helper protocol 3 请求只提交更新实体和 payload 引用；安装根、启动路径、公钥、资源上限和降权身份只来自 root 所有的配置。helper 先复制 payload 到特权事务目录，再对复制结果校验并安装。
+脚本安装 helper、受保护的 `/etc/relayup/helper.json` 和 `relayup-helper.service`。helper protocol 4 请求只提交更新实体和 payload 引用；安装根、启动路径、公钥、资源上限、降权身份和保留清单上限只来自 root 所有的配置。helper 先复制 payload 到特权事务目录，再对复制结果校验并安装。
 
 直接调用更新器时，v3 CLI 至少需要：
 

@@ -35,6 +35,9 @@ C ABI 保持 5 不变：`relayup_options` 只暴露 `manifest_url` / `manifest_u
 v3 统一信封（见 [v3-protocol.md](v3-protocol.md)）还是旧形态都不穿透 ABI。宿主侧无需改动
 ABI 调用代码，但发布 feed 必须整套换成信封形态的 `manifest.json`。
 
+0.5.0 的 v4 协议（journal schema 4 / helper protocol 4）同样不动 ABI 位，只在
+`relayup_options` 尾部追加保留清单字段，见 §2.3。
+
 ## 2.1 平台签名降级开关（0.3.1）
 
 `relayup_options.allow_untrusted_platform_signature`（`int32_t`，追加在结构体末尾）控制平台签名校验模式：
@@ -79,6 +82,27 @@ ABI 调用代码，但发布 feed 必须整套换成信封形态的 `manifest.js
 - 代理要求认证返回 `RELAYUP_ERROR_PROXY_AUTH_REQUIRED`，`retryable=0`；框架不做交互式认证。
 - 代理不可达为 `RELAYUP_ERROR_NETWORK`（`retryable=1`），按 provider 的重试参数处理。
 - 非法代理或非法 pin 配置为 `RELAYUP_ERROR_UNSUPPORTED`，不会静默直连/跳过 pin。
+
+## 2.3 保留清单（0.5.0 追加）
+
+`relayup_options` 末尾追加两个字段，语义与 C++ `ApplyPolicy.preserved_paths` 一致
+（协议面见 [v4-protocol.md](v4-protocol.md) §2–§4）：
+
+| 字段 | 类型 | 默认 | 含义 |
+|---|---|---|---|
+| `preserved_paths` | `const char *const *` | `NULL` | 安装根内需跨换入保留的相对路径（UTF-8）。数组与字符串只在本调用期间借用，库内部复制 |
+| `preserved_len` | `size_t` | `0` | 数组长度；`NULL`/`0` 即现有行为 |
+
+- **ABI 位仍是 5**：只做尾部追加，旧调用方 `struct_size` 截止到
+  `allow_untrusted_platform_signature` 仍然兼容，缺失字段按空清单处理。
+- 条目形状与链接拒绝发生在策略校验：绝对/盘符/UNC、`..`、`.`、非规范形（含尾部分隔符）
+  返回 `RELAYUP_ERROR_INVALID_STATE`；条目父链含符号链接/reparse point 同样拒绝。
+- 单文件产物（清单 `artifact` 是普通文件、`install_mode=file`）带保留清单即在 stage 阶段判红：
+  逐文件覆盖没有"换入后仍是旧内容"的落点，不能静默忽略。
+- 库在落盘前把清单归一（剔除空串、字节字典序排序、去重），因此同一申请两次写出的 journal 字节
+  相同；宿主无需自行排序。
+- 服务模式（helper）里可申请集的上限来自受保护配置 `HelperConfig.preserved_paths`，不由 ABI
+  调用方或 journal 决定；越权条目在打开事务时判红。
 
 ## 3. 错误码
 

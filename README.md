@@ -1,9 +1,10 @@
 # relayup（C++23 更新框架：C++ API + 稳定 C ABI）
 
-relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 3 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
+relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的软件更新框架。主程序负责“检查 → 下载/解包 → 校验 → 写 schema 4 journal → 拉起 boot/更新器 → 退出”；独立更新器负责安装卷物化、同卷换入、ready/failure 健康握手、提交或可恢复回滚。
 
-> 当前协议为 journal schema 3、helper protocol 3、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.2。
-> v1/v2 journal、helper、RLDP1 补丁和健康文件均不兼容，升级顺序见 [v3 统一信封协议](docs/v3-protocol.md)。
+> 当前协议为 journal schema 4、helper protocol 4、health protocol 2、C ABI 5 和 RLDP2；当前版本 0.4.2（v0.5.0 协议位）。
+> v1/v2/v3 journal 与 helper、RLDP1 补丁和健康文件均不兼容；现行协议见 [v4 保留清单协议](docs/v4-protocol.md)，
+> 统一信封台阶见 [v3-protocol.md](docs/v3-protocol.md)。
 > 已在 macOS、Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022 / CMake 4.4）
 > 完成本机构建和 `ctest`；CI（`.github/workflows/ci.yml`）在三平台执行构建、`ctest` 与真实进程 E2E，
 > 仓库已配置 OSS 凭据，同仓 PR / push 会另跑真实 HTTPS feed E2E，并覆盖 Linux systemd helper smoke。
@@ -17,7 +18,8 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > 成功样本，验收需真人点一次 UAC 同意，见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)
 > 与 [docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 > 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
-> 最低系统/架构过滤、macOS codesign/公证 CDHash、Windows Authenticode 和三平台特权 helper。
+> 最低系统/架构过滤、整树换入时保留安装根内登记的宿主数据（`preserved_paths`）、macOS codesign/公证 CDHash、
+> Windows Authenticode 和三平台特权 helper。
 
 ---
 
@@ -255,7 +257,7 @@ if (checked && checked.value().available) {
 - Windows 提权安装器：`relayup_helper.exe` 嵌入 `requireAdministrator` manifest，只从受保护配置构造
   `ApplyPolicy`，校验客户端后以桌面用户令牌重启应用；安装脚本同时配置 `relayup_boot --recover-pending`。
 - Linux 特权服务（实现参考，不在承诺范围）：`relayup_helper` + `relayup-helper.service` 以 systemd
-  常驻，通过 Unix socket 和 `SO_PEERCRED` 校验客户端。helper protocol 3 请求只携带更新实体与 payload
+  常驻，通过 Unix socket 和 `SO_PEERCRED` 校验客户端。helper protocol 4 请求只携带更新实体与 payload
   引用，不接受任意执行路径。Linux 唯一支持形态是用户级安装，系统级安装不受支持，见手册 9.2。
 - 三个平台的 helper 都先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；详见第 9 节。
 - 平台过滤：清单 `minimum_os`（别名 `minimum_system_version`）与 `architectures`
@@ -265,14 +267,18 @@ if (checked && checked.value().available) {
 - 平台签名：`require_platform_signature` 属于可信策略，更新器在新实体就位后、重启之前校验；失败自动回滚。
   0.3.1 起可用 `allow_untrusted_platform_signature` 显式降级：未签名/不受信只记录到 journal 与日志，
   清单 Ed25519 仍是硬门槛；默认保持严格。详见 [`docs/abi-contract.md`](docs/abi-contract.md#21-平台签名降级开关031)。
-- journal 签名绑定：主程序把 `check()` 验过的清单**原始字节（信封 payload）+ 签名**写入 schema 3
+- journal 签名绑定：主程序把 `check()` 验过的清单**原始字节（信封 payload）+ 签名**写入 schema 4
   journal（清单以 `manifest_payload_b64` 规范 base64 落盘）；
   更新器用可信 `--public-key`（可重复）重新验签，并核对 update_id、版本、build、产物哈希和 key id。
-  v3 缺公钥、旧 schema 或验签失败都会直接拒绝执行。
+  v3 起缺公钥、schema 非 4 或验签失败都会直接拒绝执行。
+- 保留清单：`ApplyPolicy.preserved_paths`（C ABI 尾部字段、CLI `--preserve <relative>`、服务模式来自
+  `HelperConfig` 上限）声明安装根内需跨换入保住旧内容的相对路径；只适用整树换入，单文件产物带清单即
+  在 stage 判红。字段语义、两段式搬运与恢复矩阵见 [docs/v4-protocol.md](docs/v4-protocol.md)。
 - 密钥轮换：清单信封可声明 `key_id`（`seal --key-id`），验签时只接受同 id 的可信密钥；缺省不声明时依次尝试所有未吊销密钥。
   发布端用 `relayup_sign keyid` 生成指纹、`keygen --id` 输出 `id=base64` 规格。完整流程见
   [docs/key-rotation.md](docs/key-rotation.md)。
-- 完整状态机与恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)；v1/v2 数据拒绝和成套升级步骤见
+- 完整状态机与恢复矩阵见 [docs/state-machine.md](docs/state-machine.md)；现行协议与成套升级步骤见
+  [docs/v4-protocol.md](docs/v4-protocol.md)，v1/v2 数据拒绝与统一信封台阶见
   [docs/v3-protocol.md](docs/v3-protocol.md)。
 
 ### 5.1 应用内接入（后台线程 + 事件队列）
@@ -583,7 +589,7 @@ v3 已实现：
 - 清单统一信封 Ed25519 验签（签名严格覆盖信封 payload 原始字节）、updater 自更新验签、产物签名与目录树/文件哈希复核。
 - `update_id` 绑定 product、清单原始字节和签名；journal 不再是本地路径授权。
 - `ApplyPolicy` 要求绝对安装根、非文件系统根、安装根父目录可写和安全相对 `relaunch_exe`，并检查链接/reparse point。
-- helper protocol 3 只从受保护 HelperConfig 获取路径、公钥、降权身份和资源策略；payload 先复制到特权事务目录再校验。
+- helper protocol 4 只从受保护 HelperConfig 获取路径、公钥、降权身份、资源策略与保留清单上限；payload 先复制到特权事务目录再校验。
 - payload 在安装卷物化并重算哈希，之后换入/备份/回滚全部同卷 rename；事务实体和 revision 用于崩溃恢复。
 - 归档在进程内使用固定 vendored 依赖，拒绝路径逃逸、绝对/越界链接、硬链接、特殊文件和冲突，并限制条目、单文件、总字节和压缩比；
   签名清单的 `expanded_size` 必须精确匹配实际输出。
@@ -623,7 +629,7 @@ Ubuntu 22.04 默认 GCC 11 不支持 `std::expected`，需安装 `g++-12` 并配
 Debian 13 默认 GCC 14 可直接使用，无需额外指定编译器。
 `/etc/os-release` 的 `VERSION_ID` 用于 `minimum_os` 过滤。已在本机 Ubuntu 22.04（GCC 12.3）、Debian 13（GCC 14.2）与 Windows 11（MSVC 2022）完成构建和 `ctest`；CI 仍用于覆盖其余组合。
 
-单测覆盖 SHA/JSON、schema 3 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
+单测覆盖 SHA/JSON、schema 4 身份与 journal、版本/防降级、渠道/灰度、目录和单文件事务、故障注入恢复、
 健康 ready/failure/重连、rollback_pending、Ed25519 与密钥轮换、updater 自更新、HTTP 续传/重试、
 受控归档的路径/类型/冲突/截断/资源上限、RLDP2 畸形输入和有界内存、平台签名、helper 配置与权限边界、
 C ABI 5 与纯 C 冒烟测试。
@@ -1204,9 +1210,16 @@ sudo platform/linux/install-helper.sh \
 
 ## 11. 已知限制 / 运维边界
 
-- **v3 是破坏性协议升级**：不兼容 v1/v2 journal/helper、RLDP1 和旧健康文件，也不再接受 v2 形态
-  清单（内嵌 `signature` / `signature_url`）；必须成套升级，详见
-  [v3-protocol.md](docs/v3-protocol.md)。这是明确的版本边界，不会静默回退。
+- **v4 是破坏性协议升级**：journal schema 与 helper protocol 均升到 4，v1/v2/v3 的 journal 与
+  helper 请求一律拒绝（`InvalidJournal` / `Unsupported`），不做兼容层；升级前在途的 schema 3 事务
+  必须先进终态或重新 stage，且更新器与 helper 不得混部不同协议位。详见
+  [v4-protocol.md](docs/v4-protocol.md) §1。
+- **v3 是统一信封台阶**（0.4.0）：不再接受 v2 形态清单（内嵌 `signature` / `signature_url`），
+  也不兼容 RLDP1 与旧健康文件；台阶记录见
+  [v3-protocol.md](docs/v3-protocol.md)。这些都是明确的版本边界，不会静默回退。
+- **保留清单只覆盖整树换入**：`preserved_paths` 的条目必须是安装根内安全相对路径规范形，单文件
+  产物带清单即在 stage 判红；服务模式的可申请集来自 `HelperConfig`，当前安装脚本没有对应参数，
+  需按受保护配置显式维护，见 [v4-protocol.md](docs/v4-protocol.md) §5。
 - **同权限攻击者不在普通模式保证范围内**：本地路径由可信 ApplyPolicy 提供，但普通用户模式不能抵御同权限
   本地攻击者篡改进程、配置或 staging；需要该威胁模型时必须使用特权 helper。
 - **单实例锁由内核释放**：POSIX 使用 `flock`，Windows 使用独占句柄；陈旧锁清理由恢复逻辑处理。

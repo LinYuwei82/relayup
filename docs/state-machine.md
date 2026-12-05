@@ -1,6 +1,6 @@
-# relayup v3 状态机
+# relayup v4 状态机
 
-本文描述主程序 `UpdateManager`、安装事务和更新器自更新三套状态。同步 API 通过 `UpdateState` 与互斥锁强制调用顺序；持久化安装状态则由 schema 3 journal 记录。协议升级与字段定义见 [v3-protocol.md](v3-protocol.md)。
+本文描述主程序 `UpdateManager`、安装事务和更新器自更新三套状态。同步 API 通过 `UpdateState` 与互斥锁强制调用顺序；持久化安装状态则由 schema 4 journal 记录。现行协议规格与 journal 字段表见 [v4-protocol.md](v4-protocol.md)，历次台阶记录见 [v3-protocol.md](v3-protocol.md) 与 [v2-protocol.md](v2-protocol.md)。
 
 ## 1. 主程序 UpdateManager
 
@@ -24,7 +24,7 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 | `Available` | 发现候选更新 | `download_and_stage(info)` / `check()` / `skip()` / `shutdown()` |
 | `Staging` | 复制/下载全量或增量产物 | `Verifying` / `Failed` / `Cancelled` |
 | `Verifying` | 校验大小、哈希和可选产物签名 | `Staged` / `Failed` |
-| `Staged` | payload 和 schema 3 交接 journal 已落盘 | `apply_and_relaunch(staged)` / `shutdown()` |
+| `Staged` | payload 和 schema 4 交接 journal 已落盘 | `apply_and_relaunch(staged)` / `shutdown()` |
 | `HandingOff` | 正在启动 updater 或 bootstrap | `Exited` / `Failed` |
 | `Exited` | 交接进程已启动 | 主程序必须退出 |
 | `Failed` | 操作失败，错误含 `stage` | 重新 `check()` / `skip()` / `shutdown()` |
@@ -40,7 +40,7 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 - `download_and_stage()` 只接受本次 `Available` 对应的信息。staging 位于 `work_root/stage-<version>`，每次从空目录开始。
 - 全量目录重算 `sha256_tree`，普通文件重算 `sha256_file`。归档必须先通过签名清单的 `expanded_size` 和实际解包资源限制。
 - 增量按当前 build 精确选择 `artifact.deltas` 基线；没有匹配基线时回退全量 `artifact.url`。文件替换、删除和 RLDP2 应用完成后必须匹配目标目录树哈希。
-- 清单绑定启用时，journal 保存已验签的信封 payload 原始字节（wire 上为 `manifest_payload_b64` 规范 base64）、签名和实际 key id。v3 安装必须提供可信公钥，没有“无签名旧 journal”分支。
+- 清单绑定启用时，journal 保存已验签的信封 payload 原始字节（wire 上为 `manifest_payload_b64` 规范 base64）、签名和实际 key id。现行安装（v3 起）必须提供可信公钥，没有“无签名旧 journal”分支。申请了保留清单时，`Staged` 的交接 journal 同时带 `preserved_paths`（归一后的申请集）。
 - `apply_and_relaunch()` 要求 `Staged`、journal 和 updater/bootstrap 文件存在，并构造可信策略参数。成功只表示进程已拉起，不表示已经 committed；调用方必须立即退出。
 - `shutdown()` 幂等。后台接入顺序为停止接收任务、request stop、join、释放。
 
@@ -64,7 +64,9 @@ Idle/UpToDate/Available/Failed/Cancelled ─skip()→ UpToDate
 
 journal 只描述已签名更新和恢复状态，不授权本地执行路径。直接模式由 `UpdateOptions` / 更新器参数形成 `ApplyPolicy`；bootstrap 原样转发；helper 从受保护的 `HelperConfig` 构造。`relaunch_exe` 必须是安装根内安全相对路径，安装根父目录必须可写，根目录、符号链接/reparse point 和越界路径会被拒绝。安装根内部的 payload 允许 POSIX 安全相对符号链接，但绝对/越界目标会被拒绝。
 
-helper protocol 3 请求只携带 `Journal + payload_path`。helper 先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；用户可写 staging 不会直接 rename 到系统安装目录。
+helper protocol 4 请求只携带 `Journal + payload_path`。helper 先把 payload 复制到特权事务目录，再对复制结果验签/哈希并安装；用户可写 staging 不会直接 rename 到系统安装目录。
+
+保留清单的授权面在受保护配置里：`HelperConfig.preserved_paths` 经 `helper_policy` 归一后成为 `ApplyPolicy` 的上限，journal 的 `preserved_paths` 只是事务自述，越权条目在打开事务时判红（含接手事务目录内已落盘 journal 的那一次复核）。
 
 ## 3. 安装事务状态
 
@@ -80,15 +82,15 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 | state | 持久化含义 | 再次进入时的行为 |
 |---|---|---|
 | `prepared` | 交接已建立，尚未物化 | 校验身份和清单绑定，开始物化 |
-| `materializing` | 正在复制 payload 到安装卷 `new` | 删除不完整 `new`，重新复制并复核哈希 |
+| `materializing` | 正在复制 payload 到安装卷 `new` | 删除不完整 `new`，重新复制并复核哈希；保留项尚未搬运（`preserved_carried` 应为空，搬运只发生在 `applying`） |
 | `ready` | 安装卷副本完整 | 执行同卷换入 |
-| `applying` | 正在备份/换入 | 根据 `new`、`old`、`rejected` 和安装实体恢复，不只信路径字符串 |
+| `applying` | 正在备份/换入（含保留项两段式搬运） | 根据 `new`、`old`、`rejected` 和安装实体恢复，不只信路径字符串；保留项按 `preserved_carried` 逐项判段补齐，载体全缺则从 `old/` 重搬 |
 | `applied` | 新实体已就位，尚未确认健康 | 校验平台签名并进入健康握手 |
 | `health_wait` | 已记录或即将记录子进程身份 | 子进程存活则等待重连；未通过便退出则回滚；不重复启动存活进程 |
 | `health_passed` | ready 已验证并在 ack 前持久化 | 直接提交，处理 ack 丢失或 supervisor 崩溃窗口 |
 | `rollback_pending` | 需要恢复旧版，可能被仍存活的业务进程阻塞 | 可重试恢复；进程未协作退出时保持 pending，不强杀业务应用 |
-| `committed` | 新版本健康且提交完成 | 幂等；按策略清理旧实体 |
-| `rolled_back` | 旧版已恢复 | 终态；同一更新的新交接 journal 会重新开始事务，不受旧终态屏蔽 |
+| `committed` | 新版本健康且提交完成 | 幂等；按策略清理旧实体；`old/` 内的保留项原件在 committed 落盘之后才摘除，重入只做这一步清理 |
+| `rolled_back` | 旧版已恢复 | 终态；同一更新的新交接 journal 会重新开始事务，不受旧终态屏蔽。保留项无需逆向搬运：摘除只发生在 committed 之后，回滚时 `old/` 原件完整 |
 
 `prepared/materializing` 的 payload 可以来自不同文件系统。物化完成后，`ready` 之后的替换和回滚全部是安装卷内 rename。目录和单文件共享同一状态序列。
 
@@ -99,6 +101,7 @@ applied/health_wait 失败 → rollback_pending → rolled_back
 - 回滚不先删除安装根：先把当前新实体改名为 `rejected`，再把 `old` rename 回原位。第二步失败时旧版仍在事务目录。
 - `rollback_pending` 是可恢复状态，不是人工终态。`relayup_boot --recover` 恢复指定事务，`--recover-pending` 扫描本产品所有未终态事务。
 - bootstrap 只允许终止卡住的 relayup worker，绝不自动终止业务应用。
+- 保留清单（`preserved_paths`）只在 `applying` 的"旧根已挪成 `old/`、`new` 尚未成为安装根"窗口内搬运：第一段 copy 到 `<rel>.relayup-preserved` 暂名即记入 `preserved_carried` 并落盘，第二段 rename 就位；包内同名条目让位给旧内容。`old_path/<rel>` 原件的删除**硬排在 `committed` 之后**，所以回滚仍是纯树改名，不需要反向搬运。搬运与 Windows 落地权定型同序（定型在前、保留项创建在后），保留项因此继承那份显式 ACE，不绕过重放。缺失项只记 `preserved missing: <rel>`，不判红也不记进度。字段定义与逐项状态矩阵见 [v4-protocol.md](v4-protocol.md) §3–§4。
 - Windows 换入的实体在 `rename` 之前必须先落定访问权：同卷 `MoveFileExW` 保留对象自身的安全描述符、不按新父目录重算继承，而暂存区按部署策略刻意不授予桌面用户，因此物化出的新载体要在换入前把旧安装根 DACL 的 allow/deny 项**整份**按显式身份重放（含来源的继承项，只剥继承标记——写入是整份替换，未重放的项等于被删；真机探针证明纯继承安装根是主流形状，见 docs/win-transaction-file-acl.md §6）（tree 模式靠创建顺序让子项继承，不逐文件改写），读不到来源形状即 fail closed 回滚，绝不把"标准用户起不来"留给重启 API 的 `ERROR_ACCESS_DENIED`。设计与判据见 [win-transaction-file-acl.md](win-transaction-file-acl.md)。
 - Windows 换入/回滚后的重启 API 由助手自身令牌的特权（§3.6 acquisition 之后的启用态）与所在会话决定：持 `SeAssignPrimaryToken` 用 `CreateProcessAsUserW`，否则仅在交互会话改用 `CreateProcessWithTokenW`；两者皆不可用即拒绝重启并按 `rollback_pending → rolled_back` 处理，不做静默降级（选择规则见 [win-relaunch-token-privileges.md](win-relaunch-token-privileges.md)）。部署期授权只让特权"存在于令牌"，`SeAssignPrimaryToken`/`SeIncreaseQuota` 由本进程在重启前后临时启用并还原，还原失败同样 fail closed 到 `rolled_back`。
 
@@ -139,7 +142,7 @@ SelfCheck → StagingUpdater → WaitAck → ExitOld
 
 1. 同一事务同时只能有一个 apply/supervisor 锁持有者。
 2. `apply_and_relaunch()` 成功后主程序必须退出。
-3. v3 安装必须验证更新身份、签名清单和实际 payload；journal 中的路径字符串不是权限来源。
+3. 现行安装（v3 起）必须验证更新身份、签名清单和实际 payload；journal 中的路径字符串不是权限来源，journal 的保留清单同样只是自述——可搬运条目以可信策略的登记集为上限。
 4. 进入 `ready` 前必须完成安装卷物化和哈希复核。
 5. 未通过平台签名策略的新程序不得启动。
 6. ready 未持久化前，任何失败都必须能回滚；恢复只依据事务实体和已验证状态。

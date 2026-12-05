@@ -261,6 +261,11 @@ sudo platform/linux/install-helper.sh \
 脚本安装 `/usr/local/libexec/relayup/relayup_helper`，写入 `/etc/relayup/helper.json`，安装并启动
 `relayup-helper.service`。默认 socket 为 `/run/relayup/helper.sock`，权限 `0660`。
 
+保留清单（`preserved_paths`，见 [../v4-protocol.md](../v4-protocol.md)）在服务模式下由这份受保护配置决定
+上限：手工在 `/etc/relayup/helper.json`（Windows 为安装目录下的 `relayup-helper.json`）里加一个字符串数组
+键，条目是安装根内安全相对路径，写完重启 helper 生效；安装脚本本身没有对应参数，不会自动写这个键。
+请求方 journal 里的同名数组只是事务自述，超出配置上限即判红。
+
 更新器侧指定 `--helper-service /run/relayup/helper.sock`。GUI 会话的
 `DISPLAY`/`WAYLAND_DISPLAY` 需要宿主自行处理。
 

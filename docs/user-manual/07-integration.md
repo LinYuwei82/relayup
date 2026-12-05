@@ -122,3 +122,31 @@ relayup_boot --recover-pending \
 - [ ] 客户端公钥与发布端一致，且不来自清单
 - [ ] 在目标平台测试回滚、断网、磁盘满、文件占用
 - [ ] 桌面应用把更新逻辑放在后台线程，UI 线程只消费事件
+
+## 7.7 保留安装根内的宿主数据
+
+整树换入会把安装根整体换成包内容，安装根内的本地配置、数据库、插件因此丢失。0.5.0 起可以用保留清单
+把这些路径登记下来，换入后仍是旧内容。常规接入走 `UpdateOptions::preserved_paths`（C ABI 见
+`relayup_options` 尾部字段）；手工调用更新器时：
+
+```bash
+relayup_app --apply "$work/journal-<update_id>.json" \
+  --product myapp --install-root /Applications/MyApp.app \
+  --payload "$work/stage-1.1.0" --relaunch-exe Contents/MacOS/MyApp \
+  --preserve data/app.db --preserve settings/config.ini
+```
+
+- `relayup_app` 与 `relayup_boot` 都接受可重复的 `--preserve <relative>`；C++ 侧是
+  `ApplyPolicy::preserved_paths`，C ABI 是 `relayup_options` 尾部的 `preserved_paths` /
+  `preserved_len`（ABI 位仍是 5）。
+- 条目必须是安装根内的**安全相对路径规范形**：绝对路径、盘符/UNC、`..`、`.`、尾部分隔符，以及父链
+  上的符号链接/reparse point 都会被拒。
+- 只适用整树换入。单文件产物（`install_mode=file`）没有"换入后仍是旧内容"的落点，带保留清单即在
+  stage 阶段判红，不会静默忽略。
+- 包内与保留项同名时，旧内容让位给包内条目再被旧内容覆盖，最终以旧内容为准。
+- 服务模式（helper）的可申请集上限来自受保护的 `HelperConfig.preserved_paths`，不由请求或 journal
+  决定；越权条目在打开事务时判红。当前安装脚本没有对应参数，需在装完后按受保护配置手工维护并重启
+  helper。
+- 原件的删除排在事务 `committed` 之后，所以回滚仍是纯树改名，不需要反向搬运。
+
+字段语义、两段式搬运与崩溃恢复矩阵见 [docs/v4-protocol.md](../v4-protocol.md) §3–§4。

@@ -9,6 +9,10 @@
 范围与不变更项：journal schema 3、helper protocol 3、health protocol 2、C ABI 5、RLDP2 全部不变；
 协议兼容性零影响，属纯缺陷修复版本 **v0.4.1**（裁决见 §7）。
 
+> 追记（2026-12-05）：这份「不变更项」只对 v0.4.1/v0.4.2 成立。0.5.0 的 #5 把 journal schema 升到 4、
+> helper protocol 升到 4（新增 `preserved_paths` / `preserved_carried`），本文的重启 API 选择与
+> acquisition 逻辑不受影响；规格见 [v4-protocol.md](v4-protocol.md)。
+
 ## 1. 根因回顾
 
 `app/helper_main_win.cpp` 的一次性路径经 `ShellExecuteEx("runas")` 起的是**标准 Administrators 过滤

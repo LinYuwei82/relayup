@@ -1,5 +1,9 @@
 # relayup v3 统一信封协议与破坏性升级说明
 
+> **本文已被取代（0.5.0 起）。** 现行协议见 [v4-protocol.md](v4-protocol.md)。
+> v4 把 journal schema 升到 4、helper protocol 升到 4；本文所述的 schema/协议位与
+> 「`schema != 3` 一律拒绝」等断言仅作 v3 台阶（0.4.0）的历史记录保留，正文未按 v4 改写。
+
 v3 把清单的签名承载方式统一为**自包含信封**，并把 journal 与 helper 协议随之升版。对应版本为：
 **journal schema 3、helper protocol 2→3、health protocol 2（不变）、C ABI 5（不变）、RLDP2（不变）；当前版本 0.4.0**。
 

@@ -143,7 +143,8 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
 
 ## 9.6 版本与兼容性
 
-- 手册验证基线 0.4.0（当前仓库版本）；C ABI 版本 5；journal schema 3；helper protocol 3；
-  health protocol 2；RLDP2。各能力的具体依据见手册首页的验收状态表。
-- v3 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
+- 手册验证基线 0.4.2（当前仓库版本）；C ABI 版本 5；journal schema 4；helper protocol 4；
+  health protocol 2；RLDP2。后两位是 0.5.0 的协议位，尚未随 0.4.2 发布：0.4.2 二进制仍写
+  schema 3 / 发 helper v3 请求，与树内新组件互拒。各能力的具体依据见手册首页的验收状态表。
+- v3/v4 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。
