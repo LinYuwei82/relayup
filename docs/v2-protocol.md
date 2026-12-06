@@ -143,6 +143,10 @@ RLDP2 包含 magic、old/new size、结果 SHA-256 和 copy/insert/EOF 操作流
 vendored 源码、构建脚本、LICENSE 和第三方通知；二进制内的 `SOURCE.txt` 给出源码包名称、commit
 与 SHA-256。详见根 `README.md` 和 `THIRD_PARTY_NOTICES.md`。
 
+> **2026-12-06 追记：** 项目许可证已改为 **MIT**（`LICENSE`），本节标题与上段的 AGPL 表述作为本文
+> 撰写时的原文保留、不回溯改写。源码包发布机制未变；现行口径见 `docs/release-notes/README.md`
+> 的「许可证沿革」与根 `THIRD_PARTY_NOTICES.md`。
+
 ## 8. 路径编码约定（Windows 非 ASCII 安装根）
 
 仓库内部以 `std::filesystem::path` 作为路径的权威表示，`std::string` 一律承载 **UTF-8**。

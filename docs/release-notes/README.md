@@ -18,7 +18,7 @@ GitHub 与 Gitee 必须使用同一份正文，不要依赖平台自动生成，
    找到该 tag 的构建 run，下载其 `relayup-source`、`relayup-windows`、`relayup-linux` artifacts
    （不重复编译）；macOS 产物与 macOS SDK 缺失时只记录 notice 并继续，不阻塞其余资产。
    其余资产校验后创建 GitHub Release，并把同一批资产同步到 Gitee。**源码包、Windows/Linux
-   预编译产物与对应 SDK 属于发版必需附件，必须同批上传**；AGPL 对应源码或 Windows/Linux SDK
+   预编译产物与对应 SDK 属于发版必需附件，必须同批上传**；源码包或 Windows/Linux SDK
    缺失时发布失败。macOS 产物与 SDK 由本机补传，不参与该批次校验。
    手动发布要求配置 `GITEE_TOKEN`。
 
@@ -71,6 +71,18 @@ Windows 构建机不使用系统 `tar` 解包源码，改为 zip + PowerShell `E
 - 避免不同 bsdtar/GNU tar 版本在参数、长路径和编码上的行为差异；
 - 解包不完整时立即失败，而不是等到 CMake configure 中途才报错；
 - 长时间远程构建使用 SSH keepalive，网络抖动不会静默带走构建进程。
+
+## 许可证沿革
+
+- **2026-12-06：项目许可证由 AGPL-3.0-only 改为 MIT。** `LICENSE` 为纯 MIT 正文（署名
+  `Copyright (c) 2026 Lin Yuwei`），无附加条款、无双许可。变更自该笔提交起对新构建生效；
+  下一版发布（当前里程碑计划 v0.5.2）的产物、SDK 与源码包内 `SOURCE.txt` 标注 `License: MIT`。
+- v0.2.4–v0.3.1 各篇「产物」行里的「AGPL-3.0 对应源码」是当时的发布事实，**不回溯改写**：
+  已按 AGPL-3.0-only 取得这些版本的使用者，其权利与义务仍按 AGPL-3.0-only 计算。
+- MIT 不要求随二进制分发完整对应源码；本文件规定的源码包同批上传仍是**发布门件与工程实践**，
+  未随许可变更取消。
+- 第三方组件条款不变（TweetNaCl 公共领域、libarchive BSD 2-Clause、zlib License），
+  见根 `THIRD_PARTY_NOTICES.md`。
 
 ## 写法
 

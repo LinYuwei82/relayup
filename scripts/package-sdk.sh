@@ -107,7 +107,7 @@ COMMIT="${COMMIT_ARG:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 cat > "$STAGE/SOURCE.txt" <<EOF
 relayup $RELEASE_VERSION SDK
 Commit: $COMMIT
-License: AGPL-3.0-only
+License: MIT
 Primary C ABI: include/relayup/ffi.h
 Complete corresponding source: relayup-${RELEASE_VERSION}-source.tar.gz
 The source archive is published in the same release batch as this SDK.

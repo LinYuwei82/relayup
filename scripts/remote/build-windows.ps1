@@ -37,7 +37,7 @@ Copy-Item platform\windows\install-helper.ps1, platform\windows\uninstall-helper
 @"
 relayup $Version
 Commit: $Commit
-License: AGPL-3.0-only
+License: MIT
 Complete corresponding source: relayup-$Version-source.tar.gz
 The source archive is published with this release and records the same commit.
 "@ | Set-Content -Encoding ascii (Join-Path $stage "SOURCE.txt")

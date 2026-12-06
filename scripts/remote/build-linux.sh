@@ -39,7 +39,7 @@ cp platform/linux/install-helper.sh platform/linux/uninstall-helper.sh \
 cat > "$STAGE/SOURCE.txt" <<EOF
 relayup $VERSION
 Commit: $COMMIT
-License: AGPL-3.0-only
+License: MIT
 Complete corresponding source: relayup-${VERSION}-source.tar.gz
 The source archive is published with this release and records the same commit.
 EOF

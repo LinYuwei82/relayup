@@ -162,7 +162,7 @@ jobs:
           cat > "$stage/SOURCE.txt" <<EOF
           relayup ${VERSION}
           Commit: ${GITHUB_SHA}
-          License: AGPL-3.0-only
+          License: MIT
           Complete corresponding source: ${source_archive}
           Source SHA-256: ${source_hash}
           Checksums: SHA256SUMS-source.txt
@@ -348,7 +348,7 @@ jobs:
           @"
           relayup $env:VERSION
           Commit: $env:GITHUB_SHA
-          License: AGPL-3.0-only
+          License: MIT
           Complete corresponding source: $sourceArchive
           Source SHA-256: $sourceHash
           Checksums: SHA256SUMS-source.txt
@@ -433,7 +433,7 @@ jobs:
           cat > "$stage/SOURCE.txt" <<EOF
           relayup ${VERSION}
           Commit: ${GITHUB_SHA}
-          License: AGPL-3.0-only
+          License: MIT
           Complete corresponding source: ${source_archive}
           Source SHA-256: ${source_hash}
           Checksums: SHA256SUMS-source.txt

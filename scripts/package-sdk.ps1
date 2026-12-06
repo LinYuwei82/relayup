@@ -66,7 +66,7 @@ try {
   @"
 relayup $Version SDK
 Commit: $Commit
-License: AGPL-3.0-only
+License: MIT
 Primary C ABI: include/relayup/ffi.h
 Complete corresponding source: relayup-$Version-source.tar.gz
 The source archive is published in the same release batch as this SDK.
