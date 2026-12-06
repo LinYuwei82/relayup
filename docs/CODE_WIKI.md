@@ -1326,8 +1326,10 @@ public:
 - 原生 WKWebView/WebView2 宿主嵌入和消息桥 E2E 在手册中标记为未完全验证；浏览器 `?demo=1` 只能证明页面本身。
 - 更新器自更新的旧 worker → 新 worker ack 交接已有 CI 三平台真实进程 E2E（`tests/e2e/run_self_update_handoff.sh`：正向让位、交接窗口崩溃注入后由 boot 按 journal 恢复、两条超时降级、暂存映像被占用、反向锚）；仍缺真机一轮。其中"暂存的新 updater 映像正在运行"是平台分化形状：Windows 拒写＝sharing violation（该侧额外钉住映像字节未变、无 ack/abort），Linux 拒写＝`ETXTBSY`，macOS 允许覆写因此回落成静默映像的 ack 超时降级；POSIX 分支只断"不把暂存映像写成截断半份"加事务终态。三侧共同不变量是自更新降级但本次事务照常 `committed`。**已 ack 之后的进程死亡面为有意不覆盖**（2026-12-06 裁，issue #19）：`SelfUpdater::handoff` 在 `src/self_update.cpp:255-257` 一看见 ack 就 `return true` 让位，可观测窗口 ≤ 一个 50 ms 轮询周期，小于剧本每 tick spawn 观测进程自身的成本，击杀竞速在共享 runner 上必输（首笔 `c2aa92b` 的 mac/windows 红即红在这条自设竞速）；该面由"正向让位用例＋journal 唯一真源的 `--recover-pending` 重驱"间接承接，加时序测试缝需动产品码，已裁不做。
 - 多 CDN 故障转移和真实网络断点续传主要由假传输单测覆盖，真实公网演练不足。
-- Windows Authenticode 真实证书签名、杀毒软件锁文件矩阵、系统服务故障矩阵尚未完整验证；UAC 一次性提权虽已有真机成功记录，但样本和场景仍有限。
-- macOS 发布脚本当前主要构建本机 arm64，不提供 Intel/universal；Windows Inno 安装包和 Linux deb/AppImage 未接入。
+- Windows Authenticode 真实证书签名尚未完整验证，且**已发布资产实测未签名**：前轮对已发布 PE 的证书目录实测 7/7 为 `RVA=0x0 size=0`（签名 blob 不存在），发布链的 Windows 签名步全部由 secrets 门控（`HAS_PFX`／`HAS_EV_TOKEN`／`HAS_AZURE_SIGNING`），未配置即不执行。证书吊销状态校验按产品裁定**不纳入范围**（`WTD_REVOKE_NONE`，见 [abi-contract.md](abi-contract.md) §2.1），不列为待验证项。杀毒软件锁文件矩阵与系统服务故障矩阵已拆至 issue #20 跟踪，同样尚未完整验证；UAC 一次性提权虽已有真机成功记录，但样本和场景仍有限。
+- Windows 不提供 Inno 安装包，仅分发 zip；Inno 列为**待恢复候选**，前置＝issue #12 的真实代码签名证书到位（否则安装包自身的签名口径无法解决）。
+- 不提供 Linux deb / AppImage 与系统级安装：理由＝Linux 的服务账户与降权信任模型未定，且当前不在承诺范围（与下条"不承诺 Linux 系统级安装"一致）。出 deb 会连带 `relayup_helper` 的 systemd 单元与 `relayup` 用户/组的打包语义，属设计决策而非脚本工作。
+- macOS 发布脚本构建本机 arm64；Intel／分架构产物是**已裁定的待实现项**（按分架构做，非 universal），落地并经 Intel 真机验证前保持"不提供"。
 - 不提供完整桌面会话集成，不承诺 Linux 系统级安装。
 - `applier.h` 中“执行 v2 事务”的注释属于历史文字，实际 `Journal` 当前只接受 schema 4；阅读时以 `journal.h` 和解析代码为准。
 

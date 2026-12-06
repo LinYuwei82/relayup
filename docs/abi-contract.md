@@ -51,6 +51,10 @@ ABI 调用代码，但发布 feed 必须整套换成信封形态的 `manifest.js
 - 降级只覆盖“签名本身不可用/不受信”：Windows `0x800B0100`（未签名）、`0x800B0109`（根证书不受信）、
   `0x800B0101`（过期）、`0x800B010C`（吊销）及其他 WinVerifyTrust 失败；macOS `codesign`/公证失败；
   Linux 的“不支持平台签名”。
+- **Windows 侧不做证书吊销状态校验**（2026-12-06 产品裁定，issue #12 判据 1 的 A 分支）：平台签名校验以
+  `WTD_REVOKE_NONE` 运行（`src/platform_signature.cpp:178`），所以上面的 `0x800B010C`（吊销）只在降级枚举里
+  占位，产品路径不会产出该状态。理由＝更新器须在离线或 CRL 拉取失败的环境继续工作；真实风险由清单 Ed25519
+  与产物 SHA-256 承担。该项**不列为待验证**，也不得写成"已验吊销"。
 - **清单 Ed25519 校验始终是硬门槛**；`require_signing_identity` 要求的证书/Identifier/Team 不一致
   仍然直接失败，不因该开关降级。
 - journal 新增四个字段供批次审计：
