@@ -13,7 +13,7 @@ renames, the ready/failure handshake, and either committing or rolling back reco
 > Everything else — `docs/CODE_WIKI.md`, the `docs/win-*.md` forensic records, the remaining
 > user-manual chapters, and historical `docs/release-notes/` — is currently Chinese only.
 
-> **当前版本 0.5.1** · journal schema 4 · helper protocol 4 · health protocol 2 · C ABI 5 · RLDP2
+> **当前版本 0.5.2** · journal schema 4 · helper protocol 4 · health protocol 2 · C ABI 5 · RLDP2
 > v1/v2/v3 journals and helper requests, RLDP1 patches and legacy health files are all rejected
 > with no compatibility layer: [`docs/v4-protocol.md`](docs/v4-protocol.md),
 > [`docs/v3-protocol.md`](docs/v3-protocol.md).

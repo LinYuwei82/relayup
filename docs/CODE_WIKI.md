@@ -4,7 +4,7 @@
 >
 > - 仓库：`relayup`
 > - 分析基线：`main` 分支提交 `578204c`，即 `v0.5.1` tag 所指提交
-> - CMake 工程版本：`0.5.1`
+> - CMake 工程版本：`0.5.2`
 > - 协议世代：journal schema **4**、helper protocol **4**、health protocol **2**、C ABI **5**、RLDP2、统一信封 v1
 > - 文档日期：2026-12-05
 >
