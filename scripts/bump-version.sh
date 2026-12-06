@@ -14,6 +14,7 @@ usage() {
 同步文件:
   CMakeLists.txt
   README.md
+  README.zh-CN.md
   docs/user-manual/README.md
 
 不同步: docs/v2-protocol.md 的「v2 适用至 0.3.9」是已被取代协议的历史锚，不随 bump 改写；
@@ -69,6 +70,7 @@ fi
 FILES=(
   CMakeLists.txt
   README.md
+  README.zh-CN.md
   docs/user-manual/README.md
 )
 
@@ -78,8 +80,9 @@ apply_bump() {
   case "$kind" in
     CMakeLists.txt)
       perl -pi -e "s/^(\s*VERSION\s+)\Q$CURRENT\E(\s*\$)/\${1}$NEW_VERSION\${2}/" "$file" ;;
-    README.md)
+    README.md|README.zh-CN.md)
       # 只替换版本声明位置；示例命令与历史锚点（如「vX.Y.Z 真实发布」）不随 bump 改写。
+      # 中英两份 README 共用同一条锚：声明前缀都是「当前版本 」。
       perl -pi -e "s/(当前版本 )\Q$CURRENT\E/\${1}$NEW_VERSION/g" "$file" ;;
     docs/user-manual/README.md)
       # 只替换版本声明位置。中文前缀按字面量整段匹配（不进字符类，避免多字节被逐字节拆开），
