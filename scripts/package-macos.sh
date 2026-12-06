@@ -178,14 +178,21 @@ if [ "$UNSIGNED" = 0 ]; then
   : > "$CDHASH_RECORD"
   # 对 universal（fat）二进制，`codesign -dvvv` 只报本机运行架构那一片的 CDHash；
   # 另一片是独立签名、必须单独记账，否则末尾的 ticket 核对会静默漏验非本机那一片。
-  # 因此按 `lipo -archs` 逐片 thin 后再取各自 CDHash；单架构二进制自然只记 1 条。
+  # 因此按 `lipo -archs` 逐片取各自 CDHash。取片要分形：`lipo -thin` 对非 fat 输入是
+  # fatal error，而本机发布形状正是单架构 thin，一律 thin 会让整条打包链在记账步中止。
   for bin in "${BINARIES[@]}"; do
     slice_dir="$(mktemp -d "${TMPDIR:-/tmp}/relayup-cdhash.XXXXXX")"
     archs="$(lipo -archs "$STAGE/$bin")" || die "无法读取 $bin 的架构列表"
     [ -n "$archs" ] || die "$bin 的架构列表为空，拒绝按零切片记账"
-    for arch in $archs; do
-      lipo "$STAGE/$bin" -thin "$arch" -output "$slice_dir/$bin.$arch" \
-        || die "无法拆出 $bin 的 $arch 切片"
+    read -r -a arch_list <<< "$archs"
+    for arch in "${arch_list[@]}"; do
+      if [ "${#arch_list[@]}" -gt 1 ]; then
+        lipo "$STAGE/$bin" -thin "$arch" -output "$slice_dir/$bin.$arch" \
+          || die "无法拆出 $bin 的 $arch 切片"
+      else
+        cp "$STAGE/$bin" "$slice_dir/$bin.$arch" \
+          || die "无法取出 $bin 的单架构切片: $bin"
+      fi
       hash="$(codesign -dvvv "$slice_dir/$bin.$arch" 2>&1 | sed -n 's/^CDHash=//p' | head -1)"
       [ -n "$hash" ] || die "无法读取 $bin（$arch）的 CDHash"
       printf '%s\n' "$hash" >> "$CDHASH_RECORD"
