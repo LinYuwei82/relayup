@@ -112,10 +112,15 @@ function Get-RelayupHelperProfileRetentionPlan {
 function Write-RelayupHelperProfileLog {
     param(
         [string]$LogPath,
-        [Parameter(Mandatory = $true)][string]$Message
+        [Parameter(Mandatory = $true)][string]$Message,
+        # Callers that already print their own shaped line pass this so the same finding
+        # does not reach the console twice in two different formats.
+        [switch]$NoConsole
     )
     $line = '{0} {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message
-    Write-Host "[relayup-helper] $Message"
+    if (-not $NoConsole) {
+        Write-Host "[relayup-helper] $Message"
+    }
     if ([string]::IsNullOrWhiteSpace($LogPath)) {
         return
     }

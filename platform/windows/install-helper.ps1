@@ -28,6 +28,27 @@
       -KeepLegacyProfiles (default 3). Loaded, locked, or reparse-point
       directories are skipped; cleanup failures are written to
       %ProgramData%\relayup\install.log and never block the install.
+
+  ACL forensics (issue #16):
+    - every path takeown/icacls refuses during the root reset is reported with the
+      native reason and appended to %ProgramData%\relayup\install.log; refusals are
+      data, never an abort, because the carriers are granted explicitly afterwards;
+    - explicit write ACEs whose SID no longer resolves are reclaimed from the install
+      root's parent, which the reset loop does not cover and which otherwise keeps the
+      helper in "config grants writes to an unprivileged SID" across rounds. Read/
+      execute leftovers are reported, not removed, and a parent we may not edit is
+      reported rather than fought over. Three guards bound that reclamation, because the
+      2026-12-06 injection round showed what an unbounded version does: it cleared every
+      explicit ACE (SYSTEM, Administrators, Users, the in-service SID) off a protected
+      parent and aborted the install with an empty DACL.
+      * only SIDs shaped like machine/domain accounts (S-1-5-21-authority-rid) are
+        candidates, so a well-known principal can never be a purge target;
+      * "write-capable" is decided from the FileSystemRights Write composite plus the Win32
+        generic write bits, never from a hand-copied granular table: FILE_READ_EA (0x8) is set
+        by ReadAndExecute and is not a write, and the .NET generic-right names do not exist on
+        Windows PowerShell 5.1 (they cast to 0, which silently empties the mask);
+      * if purging would leave a protected DACL with no explicit Allow entry at all, the
+        write is refused and reported as would-empty-dacl.
 #>
 [CmdletBinding()]
 param(
@@ -174,15 +195,241 @@ function Reset-RootAcl {
     " stderr_lines=" + $errorMessages.Count)
   foreach ($refusedEntry in $refused) {
     Write-Host ("acl reset refused: " + $refusedEntry.Path + " reason: " + $refusedEntry.Reason)
+    # Console is not the record: takeown's recursive listing scrolls these lines off, and a
+    # client that keeps only the tail loses exactly the finding this function exists to
+    # report. The same line goes to the install log so the round stays reconstructable, and
+    # a refusal stays data rather than an abort, because the explicit carrier grants below
+    # make the install usable even when part of the tree could not be reset.
+    Write-RelayupHelperProfileLog -LogPath $installLog -NoConsole `
+      -Message ("acl reset refused root: $Path path: " + $refusedEntry.Path + " reason: " + $refusedEntry.Reason)
   }
   foreach ($errorText in $errorMessages) {
     # Path-prefixed lines are refusals and already reported above. Anything else (takeown
     # phrases its errors without a leading path) would otherwise vanish again.
     if ($errorText -notmatch '^[A-Za-z]:\\') {
       Write-Host ("acl reset stderr: " + $errorText)
+      Write-RelayupHelperProfileLog -LogPath $installLog -NoConsole `
+        -Message ("acl reset stderr root: $Path line: " + $errorText)
     }
   }
   return $refused
+}
+
+function Get-SidAccountStatus {
+  # Both answers travel in one object on purpose. A single sentinel string ("empty means
+  # resolvable" or "empty means gone") is what made the 2026-12-06 reclamation treat
+  # SYSTEM, Administrators, Users and the in-service SID as orphans: the producer and the
+  # consumer of that sentinel read it in opposite directions.
+  param([string]$SidText)
+  $out = [pscustomobject]@{ Sid = $SidText; Name = ''; Reason = '' }
+  if ([string]::IsNullOrWhiteSpace($SidText)) {
+    $out.Reason = 'blank-sid'
+    return $out
+  }
+  try {
+    $out.Name = ([Security.Principal.SecurityIdentifier]$SidText).Translate(
+      [Security.Principal.NTAccount]).Value
+    return $out
+  } catch {
+    $out.Name = ''
+    $text = ([string]$_.Exception.Message) -replace '\r?\n', ' '
+    if ($text -eq '') { $text = 'no mapping done' }
+    $out.Reason = $text
+    return $out
+  }
+}
+
+function Test-AccountSidForm {
+  # Machine and domain account SIDs only. Well-known principals (S-1-5-18/19/20), built-in
+  # groups (S-1-5-32-*), labels (S-1-16-*) and capability SIDs are never deleted accounts, so
+  # they must not even reach the resolver: their accounts cannot be gone by construction.
+  param([string]$SidText)
+  return ([string]$SidText) -match '^S-1-5-21-\d+(?:-\d+){3}$'
+}
+
+function Test-OrphanWriteRight {
+  # An ACE can rewrite the log content through any of these: the Write composite (write, append,
+  # write-attributes, write-extended-attributes), WRITE_DAC, and the two Win32 generic write
+  # bits. Delete and WRITE_OWNER stay out on purpose: removing or re-owning a carrier is a loud
+  # failure, not the silent loss this leg bounds.
+  #
+  # Composed only from names that cast to a non-zero value on the helper's own PowerShell, which
+  # the gate re-checks at run time. GenericWrite, GenericAll, GenericRead and ChangeControl do
+  # not exist on Windows PowerShell 5.1, where the cast yields 0 silently and would shrink this
+  # mask with no error, so the generic bits stay raw and commented.
+  param([Int64]$Mask)
+  $write = [Int64][Security.AccessControl.FileSystemRights]::Write
+  $write = $write -bor 0x40000     # WRITE_DAC: no usable .NET name on 5.1 (it casts to 0)
+  $write = $write -bor 0x10000000  # GENERIC_ALL
+  $write = $write -bor 0x40000000  # GENERIC_WRITE
+  return ((([Int64]$Mask) -band $write) -ne 0)
+}
+
+
+function Select-OrphanSids {
+  # Which of these SIDs no longer name an account. The resolver arrives as a parameter so the
+  # judgement is testable without a real DACL, and so callers keep control over what "gone"
+  # means: Translate() throws for a deleted local account and for a domain principal that is
+  # merely unreachable right now, which is why the caller only acts on unresolvable write ACEs.
+  param([string[]]$Sids, [scriptblock]$Resolve)
+  $orphans = @()
+  foreach ($sid in @($Sids)) {
+    $text = ([string]$sid).Trim()
+    if ($text -eq '') { continue }
+    $name = $null
+    try { $name = & $Resolve $text } catch { $name = $null }
+    if ([string]::IsNullOrWhiteSpace([string]$name)) {
+      $duplicate = $false
+      foreach ($seen in $orphans) { if ($seen -eq $text) { $duplicate = $true; break } }
+      if (-not $duplicate) { $orphans += $text }
+    }
+  }
+  return @($orphans)
+}
+
+function Remove-OrphanSidAclEntries {
+  # Reclaims the one ACL shape the three managed roots never accumulate: an explicit write ACE
+  # whose principal is gone, parked in the install root's *parent* by an earlier round. The reset
+  # loop deliberately leaves that parent alone, yet the helper's boundary check reads its effects,
+  # so a deleted account's Modify ACE there kept every service start in "config grants writes to an
+  # unprivileged SID" on the 2026-12-06 host. icacls cannot name such a SID back (it answers 1332
+  # ERROR_NONE_MAPPED and changes nothing), so removal goes through PurgeAccessRules.
+  # Scope stays narrow on purpose: explicit (never inherited), Allow, write-capable, unresolvable.
+  # No inheritance stripping, no ownership change, nothing fatal: a DACL we may not edit is a
+  # finding for the operator, not a reason to abort an install that otherwise works.
+  param([string]$Path, [string]$LogPath)
+  $reported = @()
+  if ([string]::IsNullOrWhiteSpace($Path)) { return $reported }
+  if (-not (Test-Path -LiteralPath $Path)) {
+    Write-Host ("orphan acl: skip missing " + $Path)
+    return $reported
+  }
+  $target = $Path
+  try { $target = (Resolve-Path -LiteralPath $Path).Path } catch { $target = $Path }
+  if ($target.TrimEnd('\') -match '^[A-Za-z]:$') {
+    # A volume root DACL is nobody's application data to tidy.
+    Write-Host ("orphan acl: skip volume-root " + $target)
+    return $reported
+  }
+  # Read/execute leftovers of a dead account are reported, never removed: this function fixes
+  # the grants that trip the helper's boundary check, it is not a general DACL janitor.
+  $resolver = {
+    param([string]$SidText)
+    return (Get-SidAccountStatus -SidText $SidText).Name
+  }
+  try {
+    $acl = [IO.Directory]::GetAccessControl($target, [Security.AccessControl.AccessControlSections]::Access)
+    # includeInherited=false: an inherited entry lives in an ancestor's DACL, and purging it here
+    # would silently rewrite policy we do not own.
+    $explicit = @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+  } catch {
+    $reason = ([string]$_.Exception.Message) -replace '\r?\n', ' '
+    Write-Host ("orphan acl refused: $target reason: $reason")
+    Write-RelayupHelperProfileLog -LogPath $LogPath -NoConsole `
+      -Message ("orphan acl refused: $target reason: $reason")
+    return $reported
+  }
+  $orphanSids = @(Select-OrphanSids -Sids @($explicit | ForEach-Object { [string]$_.IdentityReference.Value }) `
+    -Resolve $resolver)
+  $writeSids = @()
+  $otherCount = 0
+  $formCount = 0
+  foreach ($ace in $explicit) {
+    $sidText = [string]$ace.IdentityReference.Value
+    if ($orphanSids -notcontains $sidText) { continue }
+    $isWrite = $false
+    if ($ace.AccessControlType.ToString() -eq 'Allow' -and (Test-OrphanWriteRight ([Int64]$ace.FileSystemRights))) {
+      $isWrite = $true
+    }
+    if ($isWrite -and -not (Test-AccountSidForm $sidText)) {
+      # An unresolvable SID that is not an account form belongs to somebody else's policy
+      # (a label, a capability, a service principal); it is a finding, not our leftover.
+      $isWrite = $false
+      $formCount = $formCount + 1
+    }
+    if (-not $isWrite) { $otherCount = $otherCount + 1; continue }
+    $duplicate = $false
+    foreach ($seen in $writeSids) { if ($seen.Sid -eq $sidText) { $duplicate = $true; break } }
+    if ($duplicate) { continue }
+    $writeSids += [pscustomobject]@{ Sid = $sidText; Rights = ([string]$ace.FileSystemRights) }
+  }
+  Write-Host ("orphan acl: $target explicit=" + $explicit.Count + " orphan_sids=" + $orphanSids.Count +
+    " orphan_write=" + $writeSids.Count + " report_only=" + $otherCount + " form_skipped=" + $formCount)
+  if ($writeSids.Count -eq 0) {
+    if ($orphanSids.Count -gt 0) {
+      Write-Host ("orphan acl report-only: $target sid_count=" + $orphanSids.Count)
+    }
+    return $reported
+  }
+  # Floor: a purge must never leave a protected DACL empty. With inheritance blocked, an empty
+  # explicit set makes the directory reachable only by its owner, and the 2026-12-06 round lost
+  # both the install root's parent and the round that way. If the only Allow entries we would
+  # keep are the ones we are about to remove, we report and leave the DACL alone.
+  $purgeSids = @($writeSids | ForEach-Object { [string]$_.Sid })
+  $keptAllow = @($explicit | Where-Object {
+    $_.AccessControlType.ToString() -eq 'Allow' -and
+    $purgeSids -notcontains [string]$_.IdentityReference.Value
+  })
+  if ($acl.AreAccessRulesProtected -and $keptAllow.Count -eq 0) {
+    Write-Host ("orphan acl refused: $target reason: would-empty-dacl explicit=" + $explicit.Count +
+      " purge_candidates=" + $writeSids.Count)
+    Write-RelayupHelperProfileLog -LogPath $LogPath -NoConsole `
+      -Message ("orphan acl refused: $target reason: would-empty-dacl purge_skipped=" + $writeSids.Count)
+    return $reported
+  }
+  $changed = $false
+  foreach ($entry in $writeSids) {
+    $reason = (Get-SidAccountStatus -SidText $entry.Sid).Reason
+    Write-Host ("orphan acl purged: $target sid=" + $entry.Sid + " rights=" + $entry.Rights +
+      " reason: " + $reason)
+    Write-RelayupHelperProfileLog -LogPath $LogPath -NoConsole `
+      -Message ("orphan acl purged: $target sid=" + $entry.Sid + " rights=" + $entry.Rights + " reason: " + $reason)
+    try {
+      $null = $acl.PurgeAccessRules([Security.Principal.SecurityIdentifier]$entry.Sid)
+      $changed = $true
+      $reported += $entry
+    } catch {
+      $failReason = ([string]$_.Exception.Message) -replace '\r?\n', ' '
+      Write-Host ("orphan acl refused: $target sid=" + $entry.Sid + " reason: " + $failReason)
+      Write-RelayupHelperProfileLog -LogPath $LogPath -NoConsole `
+        -Message ("orphan acl refused: $target sid=" + $entry.Sid + " reason: " + $failReason)
+    }
+  }
+  if (-not $changed) { return $reported }
+  try {
+    [IO.Directory]::SetAccessControl($target, $acl)
+  } catch {
+    $reason = ([string]$_.Exception.Message) -replace '\r?\n', ' '
+    Write-Host ("orphan acl refused: $target reason: $reason")
+    Write-RelayupHelperProfileLog -LogPath $LogPath -NoConsole `
+      -Message ("orphan acl refused: $target reason: $reason")
+    return $reported
+  }
+  # Read the DACL back: a purge that was accepted but did not land is the same silent failure
+  # this whole leg exists to end, so the residual count is part of the record.
+  try {
+    $verify = [IO.Directory]::GetAccessControl($target, [Security.AccessControl.AccessControlSections]::Access)
+    $residual = @(Select-OrphanSids -Sids @(@($verify.GetAccessRules($true, $false,
+      [Security.Principal.SecurityIdentifier])) | ForEach-Object { [string]$_.IdentityReference.Value }) `
+      -Resolve $resolver)
+    $residualWrite = 0
+    $residualOther = 0
+    foreach ($ace in @($verify.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+      if ($residual -notcontains [string]$ace.IdentityReference.Value) { continue }
+      if ($ace.AccessControlType.ToString() -ne 'Allow') { continue }
+      if (-not (Test-OrphanWriteRight ([Int64]$ace.FileSystemRights))) { continue }
+      if (Test-AccountSidForm ([string]$ace.IdentityReference.Value)) {
+        $residualWrite = $residualWrite + 1
+      } else {
+        $residualOther = $residualOther + 1
+      }
+    }
+    Write-Host ("orphan acl verify: $target residual_write=" + $residualWrite +
+      " residual_nonaccount=" + $residualOther)
+  } catch {
+    Write-Host ("orphan acl verify refused: $target reason: read-back failed")
+  }
+  return $reported
 }
 
 function Set-ProfileAcl([string]$Path, [string]$ServiceSid) {
@@ -427,6 +674,12 @@ foreach ($path in @($resolvedInstallRoot, $resolvedWorkRoot, $Destination)) {
   $refusedEntries += @(Reset-RootAcl -Path $path)
 }
 
+# The install root's parent is outside those three roots, so an explicit write ACE for a SID
+# whose account was deleted survives every reset there while still feeding the helper's
+# boundary check. Reclaim only those, report everything else, and never fail the round over it.
+$installParentPath = Split-Path -Parent $resolvedInstallRoot
+$orphanEntries = @(Remove-OrphanSidAclEntries -Path $installParentPath -LogPath $installLog)
+
 Set-DirectoryAcl $resolvedInstallRoot $serviceAccountSid $true $true
 Set-DirectoryAcl $resolvedWorkRoot $serviceAccountSid $false $true
 Set-DirectoryAcl $Destination $serviceAccountSid $true $false
@@ -447,6 +700,12 @@ if (@($refusedEntries).Count -gt 0) {
   # Kept as a single greppable line: the per-path reports above scroll with takeown's
   # recursive output, and a round that refused anything is not a clean round.
   Write-Host ("acl reset refused " + @($refusedEntries).Count + " path(s); carriers granted explicitly")
+}
+if (@($orphanEntries).Count -gt 0) {
+  Write-Host ("orphan acl reclaimed " + @($orphanEntries).Count +
+    " unresolvable write ACE(s) from install root parent: " + $installParentPath)
+  Write-RelayupHelperProfileLog -LogPath $installLog -NoConsole `
+    -Message ("orphan acl reclaimed root: $installParentPath count: " + @($orphanEntries).Count)
 }
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"
