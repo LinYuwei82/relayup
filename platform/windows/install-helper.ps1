@@ -107,26 +107,36 @@ function Set-ProtectedFileAcl([string]$Path, [string]$ServiceSid, [bool]$Service
 
 function Get-NativeAclRefusals {
   # icacls writes "<path>: <localised reason>" for every entry it could not apply
-  # and stays silent about the ones it did, so the refused paths are the record.
+  # and stays silent about the ones it did, so the refused lines are the record.
   # Matching the drive prefix rather than the reason text keeps this working on
   # non-English builds, where the reason itself is localised. The separator is the
   # first ": " because no Windows file name may contain a colon, while the reason can.
+  # The reason travels with the path: a refusal whose cause is unknown cannot be told
+  # apart from a stale lock, a private DACL, or a sharing violation after the round ends.
   param([string[]]$Lines)
-  $paths = @()
+  $refused = @()
   foreach ($line in @($Lines)) {
     $text = ([string]$line).Trim()
     if ($text -notmatch '^[A-Za-z]:\\') { continue }
     $cut = $text.IndexOf(": ")
     if ($cut -lt 3) { continue }
-    $paths += $text.Substring(0, $cut)
+    # Newlines are flattened: takeown/icacls text is not ours to shape, and a raw line
+    # would forge entries in whatever the operator pipes this console into.
+    $reason = ($text.Substring($cut + 2).Trim()) -replace '\r?\n', ' '
+    $path = $text.Substring(0, $cut)
+    $duplicate = $false
+    foreach ($seen in $refused) { if ($seen.Path -eq $path) { $duplicate = $true; break } }
+    if ($duplicate) { continue }
+    $refused += [pscustomobject]@{ Path = $path; Reason = $reason }
   }
-  return @($paths | Select-Object -Unique)
+  return @($refused)
 }
 
 function Reset-RootAcl {
-  # Returns the paths takeown/icacls refused. /C means "continue on error", so the
-  # exit code is 0 even when files in the tree were skipped: reading the streams is
-  # the only way to learn that a stale DACL survived the reset.
+  # Returns one entry per path takeown/icacls refused, with the native reason text.
+  # /C means "continue on error", so the exit code is 0 even when files in the tree
+  # were skipped: reading the streams is the only way to learn that a stale DACL
+  # survived the reset.
   param([string]$Path)
   # /a gives ownership to Administrators instead of the invoking user: the helper
   # rejects install/work roots owned by a plain user SID.
@@ -143,8 +153,12 @@ function Reset-RootAcl {
     $ErrorActionPreference = $previousPreference
   }
   $refused = @(Get-NativeAclRefusals -Lines $takeownOut)
-  $refused += @(Get-NativeAclRefusals -Lines $resetOut)
-  $refused = @($refused | Select-Object -Unique)
+  foreach ($extra in @(Get-NativeAclRefusals -Lines $resetOut)) {
+    $duplicate = $false
+    foreach ($seen in $refused) { if ($seen.Path -eq $extra.Path) { $duplicate = $true; break } }
+    if (-not $duplicate) { $refused += $extra }
+  }
+  $refused = @($refused)
   $errorMessages = @()
   foreach ($streamItem in @(@($takeownOut) + @($resetOut))) {
     if ($streamItem -isnot [System.Management.Automation.ErrorRecord]) { continue }
@@ -158,8 +172,8 @@ function Reset-RootAcl {
   $errorMessages = @($errorMessages | Select-Object -Unique)
   Write-Host ("acl reset: $Path takeown=$takeownCode icacls=$resetCode refused=" + $refused.Count +
     " stderr_lines=" + $errorMessages.Count)
-  foreach ($refusedPath in $refused) {
-    Write-Host "acl reset refused: $refusedPath"
+  foreach ($refusedEntry in $refused) {
+    Write-Host ("acl reset refused: " + $refusedEntry.Path + " reason: " + $refusedEntry.Reason)
   }
   foreach ($errorText in $errorMessages) {
     # Path-prefixed lines are refusals and already reported above. Anything else (takeown
@@ -408,9 +422,9 @@ if ($null -ne (Get-Process relayup_helper -ErrorAction SilentlyContinue)) {
 
 # Old work files may have been created with a narrower DACL; reset ownership/ACLs
 # before applying the explicit policy so icacls cannot fail on a stale lock/log.
-$refusedPaths = @()
+$refusedEntries = @()
 foreach ($path in @($resolvedInstallRoot, $resolvedWorkRoot, $Destination)) {
-  $refusedPaths += @(Reset-RootAcl -Path $path)
+  $refusedEntries += @(Reset-RootAcl -Path $path)
 }
 
 Set-DirectoryAcl $resolvedInstallRoot $serviceAccountSid $true $true
@@ -429,10 +443,10 @@ foreach ($carrier in @("relayup-helper.log", "relayup.log")) {
   }
 }
 
-if (@($refusedPaths).Count -gt 0) {
+if (@($refusedEntries).Count -gt 0) {
   # Kept as a single greppable line: the per-path reports above scroll with takeown's
   # recursive output, and a round that refused anything is not a clean round.
-  Write-Host ("acl reset refused " + @($refusedPaths).Count + " path(s); carriers granted explicitly")
+  Write-Host ("acl reset refused " + @($refusedEntries).Count + " path(s); carriers granted explicitly")
 }
 
 $helperTarget = Join-Path $Destination "relayup_helper.exe"

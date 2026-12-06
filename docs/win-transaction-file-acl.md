@@ -457,4 +457,45 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
   三个自管根由 `/inheritance:r` 整份剥显式项，跨轮不累积；真会累积的是画像目录，归 #7 的
   `Remove-RelayupHelperProfiles -Keep 3`。取证与门件证据：`~/relayup-evidence/win-p16-20261206/`
   （62 件＋`MANIFEST-20261206.txt`）与 `~/relayup-evidence/win-p16-fix-20261206/`（门件输出）。
+  - **2026-12-06 S1 真机轮（H255）＋ refusal 改带原始原因（本块上面的行号、哈希与「尚未跑真机安装轮」
+    三处随此过期，原文保留作当时的边界）**：
+    改动一处——`Get-NativeAclRefusals` 从「只吐路径」改为返回 `{Path, Reason}`：同一行按第一个 `": "`
+    切分，右侧整段留作原因；换行压平成空格（takeown/icacls 的文本不归我们塑形，原始换行会在操作者管道
+    下游伪造条目）；同路径保留首次出现的原因。打印腿随之变成
+    `acl reset refused: <路径> reason: <原始文本>`，调用方变量 `refusedPath`→`refusedEntries`（只取
+    `.Count`，汇总行文案不变以保持可 grep 契约）。
+    引用位移：`Get-NativeAclRefusals`（`:108-124`→`:108-133`）、`Reset-RootAcl`（`:126-172`→
+    `:135-186`）、重置循环（`:411-414`→`:425-428`）、三条 `Set-DirectoryAcl`（`:416-418`→`:430-432`）、
+    载体显式授权腿（`:425-430`→`:439-444`）；本块上面写的「work 根那条 `Set-DirectoryAcl` 现位于 `:417`」
+    再位移到 **`:431`**。脚本 `bd35d7f1…`→`a00bd3f7…`（608 行）、门件 `2792a6ac…`→`8151ffd8…`。
+    门件加两条锚（`refusal-line-drops-reason`／`path-only-refusal-shape-still-present`）与两个用例
+    （原因含冒号、原因含换行、重复路径保首因），H255 PS 5.1 **变异实测**：baseline `VERDICT PASS`；
+    M1 打印腿删 reason → `FAIL refusal-line-drops-reason`；M2 提取结果 `Reason=''` → 5 条
+    `extraction-case-*` 全红；M3 退回旧 path-only 形状 → 两条锚同红；还原后 PASS，注册用例
+    `ctest -R relayup_windows_install_helper_reset_parse` 1/1。
+    真机一轮（本轮把「尚未跑真机安装轮」结掉，版本口径按 `CMakeLists.txt` 的
+    `project(relayup VERSION 0.5.1)` ＋ `relayup_c_abi_smoke` Passed，`ctest -C Release` 10/10）：
+    **(a)** A 轮用未改的脚本跑，work 根**有机命中**本 issue 抓到的形状——`takeown=0 icacls=0
+    refused=2 stderr_lines=2` ＋ 两条逐路径拒绝 ＋ `carriers granted explicitly`，而 `icacls` 退出码
+    依旧为 0、安装照常完成；旧实现把两路流 `| Out-Null`，同一次失败无痕。
+    **(b)** 轮后两个载体与配置的 DACL 全为显式（`Inherited=False`：SYSTEM/Admins Full ＋
+    `H255\relayup-helper` Modify，配置为服务账户 ReadAndExecute），载体随后前进 1530→1831→2054 B、
+    mtime 前进——「先剥继承再等 `/T` 传播」的零 ACE 窗被文件级显式授权取代。
+    **(c)** 以 `FileShare.None` 独占真载体后跑新构建的前台 `--serve`（独立管道名，不动服务态），
+    stderr 打出一次性 marker `cannot append to …; runtime log lines are not being persisted`，载体
+    `size`/`sha16`/`mtime` 三项未动；释放锁后同参数反证轮 marker 为 False 且两行落盘。
+    **对上面那段「未加回收」的前提有一处冲击**：三个自管根确实不累积，但**安装根父目录**不在覆盖内，
+    且能跨轮留一份孤儿 SID 显式 ACE——H255 上 `C:\relayup-051-20261205\p16` 带
+    `S-1-5-21-…-1007 | Modify | Inherited=False`，该 SID `Translate(NTAccount)` 失败（当期
+    `service_account_sid` 是 …-1008），五棵根含递归扫描唯此一处。清它时 `icacls /remove "*S-1-5-…-1007"`
+    回 **1332 `ERROR_NONE_MAPPED`**、什么都没剥掉，须走 .NET `PurgeAccessRules(SecurityIdentifier)`。
+    清后以**同一条命令行**重跑（B 轮）：三根全 `refused=0`，且服务重启块不再打
+    `pending recovery: 助手配置允许非特权 SID 写入`——单变量证明该边界拒绝的成因就是这条父目录孤儿 ACE。
+    回收腿要不要写、以及 (a) 是否翻成判红，仍待裁。
+    取证：H255 `C:\Users\lin\relayup-evidence\win-s1-20261206\{build,probe_c,roundA,roundB}\`、本机
+    UTF-8 原件副本 `~/relayup-evidence/s1-win-h255-20261206/`、台账追评
+    `LinYuwei82/relayup#16` 的 `issuecomment-7449351214`。
+    两条边界不变：reason 腿目前只有注入样本之外的**空窗**（B 轮 `refused=0`，A 轮的拒绝发生在加原因之前，
+    成因仍未定），要拿活样本需补一轮注入锁；手册首页「保留清单」行与 §9.6 的 Windows 部署宣称**仍未升级**
+    （#15 未结清，本轮面只覆盖 helper 安装／载体授权，不含更新链）。
 
