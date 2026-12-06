@@ -498,4 +498,43 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     两条边界不变：reason 腿目前只有注入样本之外的**空窗**（B 轮 `refused=0`，A 轮的拒绝发生在加原因之前，
     成因仍未定），要拿活样本需补一轮注入锁；手册首页「保留清单」行与 §9.6 的 Windows 部署宣称**仍未升级**
     （#15 未结清，本轮面只覆盖 helper 安装／载体授权，不含更新链）。
+  - **2026-12-06 注入轮 C ＋ 回收腿回修 ＋ R1/R2 真机轮（上面「回收腿要不要写」待裁随此结清，原文保留）**：
+    裁定落地为「refused 不判红但必须留痕」，回收腿已写进 `install-helper.ps1`：
+    `Get-SidAccountStatus`（`:218`）、`Test-AccountSidForm`（`:242`）、`Test-OrphanWriteRight`（`:250`）、
+    `Select-OrphanSids`（`:269`）、`Remove-OrphanSidAclEntries`（`:290-433`），调用点取安装根父目录
+    （`:681`）并把条数汇总进 install.log（`:704-708`）；`Reset-RootAcl` 的拒绝行同时落 install.log
+    （`:204`）。脚本 `a00bd3f7…`→`b4d45267…`（608→867 行）、profile `f7b096d7…`→`37981cf0…`、
+    门件 `8151ffd8…`→`75ec5726…`（117→501 行，57 条命名锚）。
+    **注入轮 C 抓到的两处缺陷（都是回收腿自己的，不是 #16 的）**：① 解析哨兵极性反转——生产侧「空串＝可解析」
+    与消费侧「空串＝孤儿」读法相反，把 SYSTEM／Administrators／Users／当期服务 SID 全判成孤儿并 purge，
+    受保护父目录 DACL 被清空后安装 2 秒中止，`residual_write=0` 是「全清」的假绿；② 手抄位表把
+    `FILE_READ_EA (0x8)` 当 WriteExtendedAttributes，`BUILTIN\Users: ReadAndExecute (0x200A9)` 被算可写。
+    回修形状：状态对象同行携带 Name＋Reason（无从反转）、只碰账户形 SID、写权限取 `FileSystemRights::Write`
+    复合 ＋ `WRITE_DAC` ＋ 两个 Win32 泛权限位，Delete/WRITE_OWNER 有意排除；再加一条**空 DACL 地板**
+    （`:373`，早于 `:400` 的 `SetAccessControl`）——若 purge 会让受保护 DACL 一个显式 Allow 都不剩，
+    拒绝写盘并按 `orphan acl refused: … reason: would-empty-dacl` 留痕。
+    门件工程升级一处：不再注入假 resolver，而是从产品文本取出 resolver 块**点源后真跑**（已知账户判 0 孤儿、
+    幽灵账户判 1 且命中的正是它），位表 18 例逐位判定、账户形 11 例，另把「PS 5.1 上 `GenericWrite`／
+    `GenericAll`／`GenericRead`／`ChangeControl` 强转静默为 0」钉成运行期断言。H255 PS 5.1 变异电池
+    M12–M20 **九条各自命中点名锚**、还原后 PASS；电池同时抓到门件两处自身缺陷：`@()` 包裹让
+    `if (@(0) -eq 0)` 永假、地板的 `return` 锚被同形的 `if (-not $changed) { return $reported }` 顶替成
+    真空断言（改为只认守卫块内），两处都已修。
+    R1（`icacls C:\relayup-051-20261205\p16 /reset /T /C`）：受保护空 DACL 回到 5 条继承项、写探针由
+    `拒绝访问` 变 OK（`exit=0`，7 个对象 0 失败）。R2（同 `b4d45267` 脚本、round B 参数、服务态安装）
+    的判据：夹具父目录先按生产形态重建（`.NET SetAccessControl` 塞 SYSTEM/Administrators/Users 显式项 ＋
+    一个账户形不可解析 SID 持 Modify），轮后控制台
+    `explicit=4 orphan_sids=1 orphan_write=1 report_only=0 form_skipped=0` →
+    `orphan acl purged: … sid=S-1-5-21-…-1111`（**只有这一条**）→ `residual_write=0 residual_nonaccount=0`，
+    盘上 `NAMED-SURVIVES S-1-5-18/32-544/32-545 = True`、`UNRESOLVABLE-EXPLICIT=0`；install.log 的
+    拒绝留痕计数 1→3、并新增 `orphan acl reclaimed root: … count: 1`。闭环：服务 `Running/Automatic`、
+    `pipe ok`（`PIPECHECK-EXIT=0`）、work 根与两个载体/配置的显式授权恢复（SYSTEM/Admins ＋
+    `H255\relayup-helper`）、载体 mtime 前进、映像 sha16 `CE394852…`/`94E6C6A9…`。
+    **仍缺两件正样本**（需各补一轮，注入手法只能走 .NET）：`form_skipped>0`（非账户形的不可解析写项被形筛留下）与
+    `would-empty-dacl` 地板真的拦下一次写盘；另有 R2 顺带暴露的夹具边界——父目录若不当期服务 SID
+    写权，helper 运行期打 `pending recovery: 安装根父目录不可写`，与 B 轮那条
+    `助手配置允许非特权 SID 写入` 是同一段判定的两支，都属布局口径而非本批缺陷。
+    取证：H255 `C:\Users\lin\relayup-evidence\win-s1-20261206\{roundC,roundD}\` 与
+    `C:\relayup-gate-r2\{battery_r3,gate_r5,roundD,r1}.log`、本机
+    `~/relayup-evidence/s1-win-h255-20261206/{gate-r3,roundD,roundC}\`；手册首页「保留清单」行与 §9.6
+    的 Windows 部署宣称**仍未升级**（#15 未结清）。
 
