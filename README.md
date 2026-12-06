@@ -785,11 +785,15 @@ CI 中保留的 macOS 打包 job 仅作参考实现（`if: false`），不参与
 本机自测只能用 `scripts/package-macos.sh --unsigned`：产物名带 `-UNSIGNED`，不生成 dmg 与发布校验和，
 且禁止写入 `dist` 或上传为发行资产。
 
-待办（当前未实现，不要按已完成描述）：
+待办与明确不支持项（当前未实现，不要按已完成描述）：
 
-- 本地 Windows Authenticode 签名与 Inno 安装包未接入，发布物只有未签名 zip。
-- Linux 的 deb / AppImage 未接入，发布物只有 tar.gz。
-- macOS 只构建当前机器架构（arm64），Intel 或 universal 未支持。
+- 本地 Windows Authenticode 签名未接入，发布物只有未签名 zip（已发布资产实测未签名）。证书吊销状态校验按产品裁定
+  **不纳入范围**（`WTD_REVOKE_NONE`，见 [docs/abi-contract.md](docs/abi-contract.md) §2.1），不列为待验证项。
+- 不提供 Windows Inno 安装包，仅分发 zip；Inno 列为**待恢复候选**，前置＝真实代码签名证书到位（issue #12）。
+- 不提供 Linux deb / AppImage 与系统级安装，发布物只有 tar.gz：理由＝Linux 的服务账户与降权信任模型未定，
+  且当前不在承诺范围（issue #13 块 2）。
+- macOS 发布脚本只构建当前机器架构（arm64）；Intel／分架构产物是**已裁定的待实现项**（按分架构做，非 universal），
+  落地并经 Intel 真机验证前保持"不提供"。
 
 #### macOS：签名与公证
 
