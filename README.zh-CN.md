@@ -1271,7 +1271,8 @@ sudo platform/linux/install-helper.sh \
 
 ## 12. 许可证与对应源码
 
-本项目使用 [GNU Affero General Public License v3.0](LICENSE)，SPDX 标识为 **AGPL-3.0-only**。
+本项目使用 [MIT 许可证](LICENSE)，SPDX 标识为 **MIT**（2026-12-06 由 AGPL-3.0-only 变更；已按
+AGPL-3.0-only 取得旧版本的使用者，其权利与义务仍按该许可计算）。
 第三方固定版本、来源、本地修改和完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 与 [third_party/VENDORED.json](third_party/VENDORED.json)。
 
@@ -1279,5 +1280,5 @@ sudo platform/linux/install-helper.sh \
 包含全部构建输入、vendored 源码、平台脚本、LICENSE 和 notices。三平台二进制包中的
 `SOURCE.txt` 给出 commit、源码包文件名和 SHA-256；源码也可从
 [GitHub Releases](https://github.com/LinYuwei82/relayup/releases) 获取。
-网络分发或修改后分发时，必须继续提供对应的完整源码及许可，不能只提供二进制。发布前由项目所有者审核
-AGPL 与第三方合规清单；本流程不改变 AGPL 的 copyleft 义务。
+MIT 不要求随二进制分发完整对应源码；上述源码包发布属于项目工程实践与发布门件，不是许可义务。发布前由
+项目所有者审核第三方合规清单；许可沿革详见 [docs/release-notes/README.md](docs/release-notes/README.md)。

@@ -351,11 +351,12 @@ those artifacts instead of recompiling. macOS packages are built, signed, and no
 macOS job is a reference implementation held at `if: false`. Artifacts are
 `relayup-<tag>-{source,macos-<arch>,windows-x64,linux-x86_64}` plus per-platform SDKs and SHA256SUMS.
 
-relayup is licensed under [GNU Affero General Public License v3.0](LICENSE),
-SPDX **AGPL-3.0-only**. Vendored versions, sources, local modifications and full license texts are in
+relayup is licensed under the [MIT License](LICENSE), SPDX **MIT** (relicensed from AGPL-3.0-only on
+2026-12-06; recipients of versions already distributed under AGPL-3.0-only keep those terms). Vendored
+versions, sources, local modifications and full license texts are in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`third_party/VENDORED.json`](third_party/VENDORED.json).
 Every release publishes the matching source archive; binary packages carry a `SOURCE.txt` with commit,
-source-archive name, and SHA-256. If you distribute relayup (or a modified version) over a network, you
-must keep offering the corresponding complete source under the same license.
+source-archive name, and SHA-256. MIT does not require shipping source — the archive is a project
+release practice and a release gate, not a license obligation.
 
 Releases: <https://github.com/LinYuwei82/relayup/releases>
