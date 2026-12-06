@@ -181,7 +181,9 @@ if [ "$UNSIGNED" = 0 ]; then
   # 因此按 `lipo -archs` 逐片 thin 后再取各自 CDHash；单架构二进制自然只记 1 条。
   for bin in "${BINARIES[@]}"; do
     slice_dir="$(mktemp -d "${TMPDIR:-/tmp}/relayup-cdhash.XXXXXX")"
-    for arch in $(lipo -archs "$STAGE/$bin"); do
+    archs="$(lipo -archs "$STAGE/$bin")" || die "无法读取 $bin 的架构列表"
+    [ -n "$archs" ] || die "$bin 的架构列表为空，拒绝按零切片记账"
+    for arch in $archs; do
       lipo "$STAGE/$bin" -thin "$arch" -output "$slice_dir/$bin.$arch" \
         || die "无法拆出 $bin 的 $arch 切片"
       hash="$(codesign -dvvv "$slice_dir/$bin.$arch" 2>&1 | sed -n 's/^CDHash=//p' | head -1)"
@@ -190,6 +192,7 @@ if [ "$UNSIGNED" = 0 ]; then
     done
     rm -rf "$slice_dir"
   done
+  [ -s "$CDHASH_RECORD" ] || die "CDHash 清单为空，公证核对将退化成空断言"
 fi
 
 if [ "$UNSIGNED" = 1 ]; then
@@ -235,6 +238,9 @@ xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" >"$NOTARY_JS
 python3 - "$CDHASH_RECORD" "$NOTARY_JSON" <<'PY' || die "公证记录与本地 CDHash 不一致"
 import json, sys
 record = [line.strip().lower() for line in open(sys.argv[1]) if line.strip()]
+if not record:
+    print("本地 CDHash 清单为空，无法证明逐架构切片都过了公证", file=sys.stderr)
+    sys.exit(1)
 log = json.load(open(sys.argv[2]))
 known = {entry.get("cdhash", "").lower()
          for entry in log.get("ticketContents", []) if entry.get("cdhash")}
