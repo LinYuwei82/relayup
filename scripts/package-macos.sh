@@ -173,13 +173,22 @@ if [ "$UNSIGNED" = 0 ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$STAGE/$bin"
     codesign --verify --strict --verbose=2 "$STAGE/$bin"
   done
-  echo "==> 生成公证 CDHash 清单"
+  echo "==> 生成公证 CDHash 清单（逐架构切片）"
   CDHASH_RECORD="$STAGE/notarized-cdhashes.txt"
   : > "$CDHASH_RECORD"
+  # 对 universal（fat）二进制，`codesign -dvvv` 只报本机运行架构那一片的 CDHash；
+  # 另一片是独立签名、必须单独记账，否则末尾的 ticket 核对会静默漏验非本机那一片。
+  # 因此按 `lipo -archs` 逐片 thin 后再取各自 CDHash；单架构二进制自然只记 1 条。
   for bin in "${BINARIES[@]}"; do
-    hash="$(codesign -dvvv "$STAGE/$bin" 2>&1 | sed -n 's/^CDHash=//p' | head -1)"
-    [ -n "$hash" ] || die "无法读取 $bin 的 CDHash"
-    printf '%s\n' "$hash" >> "$CDHASH_RECORD"
+    slice_dir="$(mktemp -d "${TMPDIR:-/tmp}/relayup-cdhash.XXXXXX")"
+    for arch in $(lipo -archs "$STAGE/$bin"); do
+      lipo "$STAGE/$bin" -thin "$arch" -output "$slice_dir/$bin.$arch" \
+        || die "无法拆出 $bin 的 $arch 切片"
+      hash="$(codesign -dvvv "$slice_dir/$bin.$arch" 2>&1 | sed -n 's/^CDHash=//p' | head -1)"
+      [ -n "$hash" ] || die "无法读取 $bin（$arch）的 CDHash"
+      printf '%s\n' "$hash" >> "$CDHASH_RECORD"
+    done
+    rm -rf "$slice_dir"
   done
 fi
 
