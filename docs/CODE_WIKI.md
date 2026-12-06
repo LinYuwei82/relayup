@@ -1144,7 +1144,7 @@ CMake 将单元测试拆成四个可执行文件，便于并行和故障隔离�
 | `run_windows_service_pipe.ps1` | Windows 服务命名管道、令牌重启和 ACL |
 | `run_windows_uac_helper.ps1` / `run_windows_uac_once.ps1` | UAC 一次性提权路径 |
 | `test_windows_helper_profile.ps1` | helper profile 复用和清理 |
-| `test_windows_install_helper_reset_parse.ps1` | 安装脚本 ACL 重置的吞错门与载体显式授权门（读产品脚本的 AST，不复制被检逻辑） |
+| `test_windows_install_helper_reset_parse.ps1` | 安装脚本 ACL 重置的吞错门、载体显式授权门与安装根父目录孤儿 ACE 回收腿门（读产品脚本的 AST，写权限位表/账户形筛/空 DACL 地板都跑产品自己的代码，不复制被检逻辑） |
 
 运行本地 E2E 前通常设置：
 
@@ -1163,6 +1163,14 @@ Windows 脚本代系统执行外部命令时一律传 argv 数组（`& exe @args
 同轮实测的另一条更容易踩：`icacls` 对**真不存在**的目标 `exit=0` 且回"已成功处理 0 个文件"，
 `/C` 只保证"继续跑"不保证"跑成功"——**没红不等于路径对了**；逐路径失败只在流里，
 见 `install-helper.ps1` 的 `Reset-RootAcl`。
+同族还有一条：`icacls` 对**不可解析**的 SID 既 `/remove` 也 `/grant` 都回 **1332 `ERROR_NONE_MAPPED`**
+且零效果（`/grant "*S-1-5-21-…-1111:(OI)(CI)M"` 同样失败），所以合成或清除孤儿 ACE 只能走 .NET
+（`FileSystemAccessRule` ＋ `SetAccessControl`、`PurgeAccessRules(SecurityIdentifier)`）——取证脚本若用
+`icacls` 注入，会得到"注了却没注上"的假前提。另一条在权限位上：Windows PowerShell 5.1 的
+`[Security.AccessControl.FileSystemRights]` 里 **`GenericWrite`／`GenericAll`／`GenericRead`／
+`ChangeControl` 不存在**，`[Int64]` 强转**静默得 0**，用"全命名 enum"组合访问掩码会把掩码无声缩小；
+组合前必须逐个断言非零（门件里的 `named-enum-member-casts-to-zero`），而 Win32 的泛权限位
+（0x10000000/0x40000000）与 `WRITE_DAC`（0x40000）只能显式写出来。
 
 ### 11.4 CI 与发布
 
