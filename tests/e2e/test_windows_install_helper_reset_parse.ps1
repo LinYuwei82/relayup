@@ -46,24 +46,44 @@ $logA = 'C:\ProgramData\relayup\work\relayup-helper.log'
 $logB = 'C:\ProgramData\relayup\work\relayup.log'
 
 # Positive anchors: the refusals actually captured on a Windows machine on 2026-12-06.
+# Each case pins the reason text too: a path-only report cannot distinguish a stale lock
+# from a private DACL once the round is over, so dropping it is the same defect returning.
 $cases = @(
-  @{ Name = 'english-both-logs'; Out = @(($logA + ': Access is denied.'), (($logB + ': Access is denied.'))); Want = @($logA, $logB) },
-  @{ Name = 'chinese-reason'; Out = @(($logA + ': ' + $cnReason)); Want = @($logA) },
-  @{ Name = 'colon-in-reason'; Out = @(($logA + ': Access is denied.  (ACCESS_DENIED): detail')); Want = @($logA) },
+  @{ Name = 'english-both-logs'; Out = @(($logA + ': Access is denied.'), (($logB + ': Access is denied.')));
+     Want = @($logA, $logB); WantReason = @('Access is denied.', 'Access is denied.') },
+  @{ Name = 'chinese-reason'; Out = @(($logA + ': ' + $cnReason)); Want = @($logA); WantReason = @($cnReason) },
+  @{ Name = 'colon-in-reason'; Out = @(($logA + ': Access is denied.  (ACCESS_DENIED): detail'));
+     Want = @($logA); WantReason = @('Access is denied.  (ACCESS_DENIED): detail') },
+  @{ Name = 'newline-flattened'; Out = @(($logA + ': Access is denied.' + "`n" + 'held by pid 12'));
+     Want = @($logA); WantReason = @('Access is denied. held by pid 12') },
+  @{ Name = 'duplicate-path-keeps-first'; Out = @(($logA + ': first reason'), ($logA + ': second reason'));
+     Want = @($logA); WantReason = @('first reason') },
   @{ Name = 'noise-only'; Out = @('processed file: ' + $logA,
                                  'Successfully processed 1 files; Failed processing 2 files',
-                                 'SUCCESS: The file "C:\ProgramData\relayup\work" (or folder) is now owned by the administrators group.'); Want = @() },
-  @{ Name = 'unc-not-crushed'; Out = @('\\\\fileserver\\share\\relayup.log: Access is denied.'); Want = @() }
+                                 'SUCCESS: The file "C:\ProgramData\relayup\work" (or folder) is now owned by the administrators group.');
+     Want = @(); WantReason = @() },
+  @{ Name = 'unc-not-crushed'; Out = @('\\\\fileserver\\share\\relayup.log: Access is denied.');
+     Want = @(); WantReason = @() }
 )
 foreach ($case in $cases) {
   $got = @(Get-NativeAclRefusals -Lines $case.Out)
+  $gotPaths = @($got | ForEach-Object { [string]$_.Path })
+  $gotReasons = @($got | ForEach-Object { [string]$_.Reason })
   $want = @($case.Want)
-  $same = ($got.Count -eq $want.Count)
+  $wantReason = @($case.WantReason)
+  $same = (($gotPaths.Count -eq $want.Count) -and ($gotReasons.Count -eq $wantReason.Count))
   if ($same) {
-    for ($i = 0; $i -lt $want.Count; $i++) { if ($got[$i] -ne $want[$i]) { $same = $false } }
+    for ($i = 0; $i -lt $want.Count; $i++) { if ($gotPaths[$i] -ne $want[$i]) { $same = $false } }
   }
-  Write-Host ('CASE=' + $case.Name + ' got=' + $got.Count + ' want=' + $want.Count + ' ok=' + $same)
+  if ($same) {
+    for ($i = 0; $i -lt $wantReason.Count; $i++) { if ($gotReasons[$i] -ne $wantReason[$i]) { $same = $false } }
+  }
+  Write-Host ('CASE=' + $case.Name + ' got=' + $gotPaths.Count + ' want=' + $want.Count +
+    ' reasons=' + $gotReasons.Count + ' ok=' + $same)
   if (-not $same) { Note-Fail ('extraction-case-' + $case.Name) }
+  if (@($got | Where-Object { -not $_.PSObject.Properties['Reason'] }).Count -gt 0) {
+    Note-Fail ('extraction-drops-reason-' + $case.Name)
+  }
 }
 
 # Structural anchors on the reset pair: the swallowing pattern must stay out.
@@ -74,6 +94,15 @@ Write-Host ('RESET_LINES=' + $resetCalls.Count + ' SWALLOWED_LINES=' + $swallowe
 if ($swallowed.Count -ne 0) { Note-Fail 'reset-pair-piped-to-out-null' }
 if (@($lines | Where-Object { $_ -match 'Reset-RootAcl -Path \$path' }).Count -eq 0) {
   Note-Fail 'reset-loop-does-not-call-reset-rootacl'
+}
+
+# The refusal line must carry the native reason, not just the path: the reason is what
+# tells a stale lock apart from a private DACL once the round is over.
+$refusalPrint = @($lines | Where-Object { $_ -match 'acl reset refused: ' -and $_ -match 'Reason' })
+Write-Host ('REFUSAL_PRINT_WITH_REASON=' + $refusalPrint.Count)
+if ($refusalPrint.Count -eq 0) { Note-Fail 'refusal-line-drops-reason' }
+if (@($lines | Where-Object { $_ -match 'refusedPath' }).Count -ne 0) {
+  Note-Fail 'path-only-refusal-shape-still-present'
 }
 
 # The carriers must be granted explicitly instead of relying on inheritance propagation.
