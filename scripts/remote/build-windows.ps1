@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force $stage,
     (Join-Path $stage "windows"),
     $Out | Out-Null
 
-Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
+Copy-Item README.md, README.zh-CN.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
 $bins = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign",
         "relayup_delta", "relayup_integration", "relayup_helper"
 foreach ($bin in $bins) {

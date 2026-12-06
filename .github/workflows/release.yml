@@ -149,7 +149,7 @@ jobs:
           source_hash="$(shasum -a 256 "source-dist/$source_archive")"
           source_hash="${source_hash%% *}"
           mkdir -p dist "$stage"
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+          cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
           cp build-release/relayup_app build-release/relayup_boot \
              build-release/relayup_demo build-release/relayup_sign \
              build-release/relayup_delta build-release/relayup_integration \
@@ -335,7 +335,7 @@ jobs:
           $sourceArchive = "relayup-$env:VERSION-source.tar.gz"
           $sourceHash = (Get-FileHash (Join-Path "source-dist" $sourceArchive) -Algorithm SHA256).Hash.ToLower()
           New-Item -ItemType Directory -Force dist, $stage | Out-Null
-          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
+          Copy-Item README.md, README.zh-CN.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
           $files = "relayup_app", "relayup_boot", "relayup_demo", "relayup_sign", "relayup_delta", "relayup_integration", "relayup_helper" |
             ForEach-Object { "build-release\Release\$_.exe" }
           Copy-Item $files -Destination $stage
@@ -421,7 +421,7 @@ jobs:
           source_hash="$(sha256sum "source-dist/$source_archive")"
           source_hash="${source_hash%% *}"
           mkdir -p dist "$stage"
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+          cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
           cp build-release/relayup_app build-release/relayup_boot \
              build-release/relayup_demo build-release/relayup_sign \
              build-release/relayup_delta build-release/relayup_integration \

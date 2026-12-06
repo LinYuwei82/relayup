@@ -20,8 +20,9 @@ relayup 是一个**进程隔离、持久化事务、可恢复健康握手**的�
 > 实体的访问权定型（换入根与映像带 `Users:(I)(RX)`、撤权负例 fail closed、跨卷纯继承来源整份重放）。
 > 未验证：真实桌面会话、Windows Authenticode 真实证书签名、杀毒软件锁文件、系统服务故障矩阵；
 > UAC 一次性提权真实替换的两条根因（`WithToken` 副本掩码缺 `TOKEN_ADJUST_SESSIONID`、换入实体
-> 继承受限访问权导致桌面用户读不到映像）已随 v0.4.2 修复并在服务模式实证，但该分支至今没有真机
-> 成功样本，验收需真人点一次 UAC 同意，见 [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)
+> 继承受限访问权导致桌面用户读不到映像）已随 v0.4.2 修复并在服务模式实证，2026-12-05 真人轮另出一次
+> `UAC_ONCE_OK`（样本量一次、未进默认 CI，验收需真人点一次 UAC 同意），见
+> [docs/win-relaunch-token-privileges.md](docs/win-relaunch-token-privileges.md)
 > 与 [docs/win-transaction-file-acl.md](docs/win-transaction-file-acl.md)。
 > 功能包括 Ed25519 统一信封签名、多 CDN、渠道/灰度、文件级与有界内存二进制增量、自动检查、Release Notes、
 > 最低系统/架构过滤、整树换入时保留安装根内登记的宿主数据（`preserved_paths`）、macOS codesign/公证 CDHash、
@@ -1254,8 +1255,9 @@ sudo platform/linux/install-helper.sh \
   三平台 CI 也执行真实进程 E2E；Windows 服务命名管道真实替换、重启前特权启用与缺权 fail-closed、
   文件占用与真实跨卷、事务落地实体的访问权定型已在 Windows 真机通过。剩余待验证：真实 Authenticode
   证书签名、杀毒软件锁文件、桌面会话和系统服务故障矩阵；UAC 一次性提权真实替换的两条根因（`WithToken`
-  副本掩码与落地文件访问权）已随 v0.4.2（issue #6）修复并在服务模式实证，但该分支仍无真机成功样本，
-  需真人点一次 UAC 同意重验。
+  副本掩码与落地文件访问权）已随 v0.4.2（issue #6）修复并在服务模式实证，2026-12-05 真人轮
+  `tests/e2e/run_windows_uac_once.ps1` 另出一次 `UAC_ONCE_OK`（样本量一次、未进默认 CI，验收仍要求
+  真人点一次 UAC 同意）。
 - **Rust 接入已迁移到独立仓库 relayup-rs**：本仓库只维护 C++ 核心与稳定 C ABI；relayup-rs 是独立的
   Rust 实现（不是本仓库 C ABI 的绑定），其 MSRV 与发布节奏由该仓库负责。
 - **HTTP 边界**：代理配置（显式字段、`http_proxy`/`https_proxy`/`NO_PROXY` 与系统代理）和 SPKI pinning

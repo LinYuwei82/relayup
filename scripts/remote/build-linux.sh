@@ -28,7 +28,7 @@ trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/$NAME"
 mkdir -p "$STAGE/installer-ui" "$STAGE/linux" "$OUT"
 
-cp README.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
+cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
 for bin in relayup_app relayup_boot relayup_demo relayup_sign relayup_delta relayup_integration relayup_helper; do
   cp "build-release/$bin" "$STAGE/"
 done

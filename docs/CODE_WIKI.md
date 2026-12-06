@@ -1349,7 +1349,8 @@ public:
 
 **第一次理解主更新链路：**
 
-1. [README.md](../README.md) 的目标、角色和 API 示例。
+1. [README.zh-CN.md](../README.zh-CN.md)（中文权威稿）的目标、角色和 API 示例；[README.md](../README.md)
+   是它的英文精简前门，两者冲突时以中文为准。
 2. [update_manager.h](../include/relayup/update_manager.h)：Options、状态和四个主方法。
 3. [update_manager.cpp](../src/update_manager.cpp)：check、过滤和状态守卫。
 4. [update_manager_stage.cpp](../src/update_manager_stage.cpp)：全量/增量、payload 和 journal。
@@ -1384,7 +1385,8 @@ public:
 
 | 文档 | 适用内容 |
 |---|---|
-| [README.md](../README.md) | 项目总览、API 示例、构建、签名、发布和平台状态 |
+| [README.zh-CN.md](../README.zh-CN.md) | 项目总览、API 示例、构建、签名、发布和平台状态（**中文权威版本**） |
+| [README.md](../README.md) | 上述内容的英文精简前门；与中文冲突时以中文为准，未覆盖的深层文档见本表其余行 |
 | [用户手册](user-manual/README.md) | 面向接入开发者的分步教程与验证状态 |
 | [state-machine.md](state-machine.md) | 主管理器、事务、健康、自更新状态和恢复矩阵 |
 | [v4-protocol.md](v4-protocol.md) | schema 4、helper protocol 4、保留清单和破坏性升级 |

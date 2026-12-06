@@ -2,8 +2,10 @@
 
 > **Translated page.** The authoritative text is the Chinese
 > [`docs/user-manual/02-concepts.md`](../user-manual/02-concepts.md), mirrored at commit `4ddff82`
-> (blob `423b6313295736ffb3304826bfa80407223bd01f`); the only change to the Chinese page after that
-> anchor is its own pointer line back here. Only prose is translated; state names, field
+> (blob `423b6313295736ffb3304826bfa80407223bd01f`); after that anchor the Chinese page only gained
+> its own pointer line back here, plus one cross-reference made explicit at the end of §2.6 (it now
+> names `README.zh-CN.md` §7 instead of "the repo README") — neither changes any claim or protocol
+> surface. Only prose is translated; state names, field
 > names, and transcripts are kept verbatim because they are protocol surface. If the Chinese page has
 > moved past that anchor, treat this page as stale and read the Chinese one.
 

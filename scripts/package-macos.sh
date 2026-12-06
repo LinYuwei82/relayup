@@ -150,7 +150,7 @@ STAGE="$WORK/$STAGE_NAME"
 mkdir -p "$STAGE/installer-ui" "$STAGE/macos" "$OUT_DIR"
 
 echo "==> 暂存产物"
-cp README.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
+cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
 for bin in "${BINARIES[@]}"; do
   cp "build-release/$bin" "$STAGE/"
 done

@@ -109,7 +109,8 @@ relayup 是一个 C++23 软件更新框架：主程序负责检查更新、验�
 
 ## 相关文档
 
-- 仓库总览与 API：[README.md](../../README.md)
+- 仓库总览与 API（中文权威）：[README.zh-CN.md](../../README.zh-CN.md)；英文精简前门：
+  [README.md](../../README.md)
 - Linux 单文件更新：[docs/linux-single-file.md](../linux-single-file.md)
 - 密钥轮换：[docs/key-rotation.md](../key-rotation.md)
 - 现行协议（v4 保留清单、journal schema 4 / helper protocol 4）：[docs/v4-protocol.md](../v4-protocol.md)

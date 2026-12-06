@@ -16,7 +16,7 @@ usage() {
 检查项:
   1. 工作区是否干净、当前分支是否 main
   2. CMakeLists.txt 中 project() 的 VERSION 格式
-  3. CMakeLists / README / ci.yml 中的版本声明是否一致
+  3. CMakeLists / README（英文稿与中文真源两份）/ ci.yml 中的版本声明是否一致
   4. 发行说明 docs/release-notes/v<版本>.md 是否存在
   5. tag v<版本> 是否已存在，以及是否指向 HEAD
   6. origin（Gitee）与 github（GitHub）的 main、tag 是否与本地一致
@@ -119,6 +119,11 @@ if [ -n "$VERSION" ]; then
   }
 
   check_version_refs README.md \
+    '当前版本 [0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
+    '版本声明'
+  # 中文真源与英文前门各有一条「当前版本」声明，且由 scripts/bump-version.sh 同轮改写：
+  # 少查一份就会让中文真源静默落后一个版本，而它才是权威版本。
+  check_version_refs README.zh-CN.md \
     '当前版本 [0-9][0-9A-Za-z.-]*|本次 [0-9][0-9A-Za-z.-]* 采用' \
     '版本声明'
   # ci.yml 只要求出现的版本引用与 VERSION 一致，允许没有版本引用。

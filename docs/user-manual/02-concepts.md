@@ -129,4 +129,5 @@ applied/health_wait 失败 → rollback_pending → rolled_back
   Linux 只承诺用户级安装（系统级不在承诺范围）。
 - payload 在安装卷内物化并重新计算哈希，换入/回滚都使用同卷 rename。
 
-更完整的威胁模型见仓库 README 第 7 节。
+更完整的威胁模型见仓库中文权威稿 [README.zh-CN.md](../../README.zh-CN.md) 第 7 节（英文
+[README.md](../../README.md) 的第 6 节是其精简稿，覆盖较浅）。
