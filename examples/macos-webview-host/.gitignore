@@ -1,0 +1,4 @@
+# 本地运行产物：宿主二进制与 dSYM、变异锚台账与源码备份
+bin/
+mutation-logs/
+*.mutation-backup
