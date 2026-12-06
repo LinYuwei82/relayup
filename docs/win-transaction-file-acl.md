@@ -531,8 +531,11 @@ E 的缺口只在**首次安装**（安装根尚不存在，无旧策略可复�
     `H255\relayup-helper`）、载体 mtime 前进、映像 sha16 `CE394852…`/`94E6C6A9…`。
     **仍缺两件正样本**（需各补一轮，注入手法只能走 .NET）：`form_skipped>0`（非账户形的不可解析写项被形筛留下）与
     `would-empty-dacl` 地板真的拦下一次写盘；另有 R2 顺带暴露的夹具边界——父目录若不当期服务 SID
-    写权，helper 运行期打 `pending recovery: 安装根父目录不可写`，与 B 轮那条
-    `助手配置允许非特权 SID 写入` 是同一段判定的两支，都属布局口径而非本批缺陷。
+    写权，helper 运行期打 `pending recovery: 安装根父目录不可写`。它与 B 轮那条
+    `助手配置允许非特权 SID 写入` **不是同一判定的两支，而是同一段前置校验里前后相邻的两道门**：
+    `src/transaction.cpp:232` 的 `is_directory_writable(parent)`（写性探针）先红，
+    通过后才轮到 `:236` 的 `validate_helper_directory(parent, …)`，其不可信写 ACE 分支落在
+    `src/helper_config_file.cpp:158`。两道都属布局口径而非本批缺陷。
     取证：H255 `C:\Users\lin\relayup-evidence\win-s1-20261206\{roundC,roundD}\` 与
     `C:\relayup-gate-r2\{battery_r3,gate_r5,roundD,r1}.log`、本机
     `~/relayup-evidence/s1-win-h255-20261206/{gate-r3,roundD,roundC}\`；手册首页「保留清单」行与 §9.6
