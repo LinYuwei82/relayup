@@ -160,5 +160,11 @@ macOS 默认要求 `--client-identifier`；生产还需要 `--client-team-id`。
   **CI 三平台矩阵**，尚无真机一轮。"正在运行的 updater 映像被锁"时的换入行为本身是平台分化的：Windows 与 Linux
   拒写运行中映像（Windows＝sharing violation，Linux＝`ETXTBSY`），macOS 允许覆写；共同不变量是自更新降级但本次事务照常提交，
   Windows 侧额外钉住"字节未变且无 ack/abort"，POSIX 侧只断"不留截断半份映像"加终态，不宣称三平台同一换入语义。
+- **「新侧已回 ack 之后、旧侧或新侧在让位/接管途中被杀」这一形状不覆盖，且是有意裁定**（2026-12-06，issue #19）：
+  旧 worker 一旦看见 ack 文件就立刻结束等待并让位，所以"已收到 ack 但还活着"的可观测区间不超过一个 50 ms 轮询周期
+  （`src/self_update.cpp` 的 ack 轮询），而剧本每 tick 都要 spawn 一个观测进程，其自身成本已是同量级——击杀竞速
+  在共享 runner 上必输。该面的承接链条是间接的：ack 之后新侧接管由正向让位用例覆盖，崩溃后不留下半新半旧由
+  "journal 是唯一真源、`relayup_boot --recover-pending` 按 journal 重驱"这条机制覆盖。为此加一个时序测试缝属动产品码，
+  已裁不做；不得把这一面写成"已验证"。
 - v3/v4 不与 v1/v2 混用；升级时应同时更新主程序、更新器、helper 和配置。
 - 发布包中的 `SOURCE.txt` 给出对应 commit、源码包文件名与 SHA-256。

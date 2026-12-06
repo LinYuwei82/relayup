@@ -1324,7 +1324,7 @@ public:
 
 - journal schema 4 与 helper protocol 4 属于 v0.5.0 里程碑的破坏性协议变更；发布链已落地（`project(...)` 版本 `0.5.0`、`docs/release-notes/v0.5.0.md`），不能再按 0.4.2 的行为解读，也不存在跨版本混部——0.4.2 及更早的二进制仍写 schema 3 / 发 helper v3 请求，与本代组件互拒。其后的 `0.5.1` 是同协议位号的修复版（见 [release-notes/v0.5.1.md](release-notes/v0.5.1.md)），不改变本文对该世代的任何判定。
 - 原生 WKWebView/WebView2 宿主嵌入和消息桥 E2E 在手册中标记为未完全验证；浏览器 `?demo=1` 只能证明页面本身。
-- 更新器自更新的旧 worker → 新 worker ack 交接已有 CI 三平台真实进程 E2E（`tests/e2e/run_self_update_handoff.sh`：正向让位、交接窗口崩溃注入后由 boot 按 journal 恢复、两条超时降级、暂存映像被占用、反向锚）；仍缺真机一轮。其中"暂存的新 updater 映像正在运行"是平台分化形状：Windows 拒写＝sharing violation（该侧额外钉住映像字节未变、无 ack/abort），Linux 拒写＝`ETXTBSY`，macOS 允许覆写因此回落成静默映像的 ack 超时降级；POSIX 分支只断"不把暂存映像写成截断半份"加事务终态。三侧共同不变量是自更新降级但本次事务照常 `committed`。
+- 更新器自更新的旧 worker → 新 worker ack 交接已有 CI 三平台真实进程 E2E（`tests/e2e/run_self_update_handoff.sh`：正向让位、交接窗口崩溃注入后由 boot 按 journal 恢复、两条超时降级、暂存映像被占用、反向锚）；仍缺真机一轮。其中"暂存的新 updater 映像正在运行"是平台分化形状：Windows 拒写＝sharing violation（该侧额外钉住映像字节未变、无 ack/abort），Linux 拒写＝`ETXTBSY`，macOS 允许覆写因此回落成静默映像的 ack 超时降级；POSIX 分支只断"不把暂存映像写成截断半份"加事务终态。三侧共同不变量是自更新降级但本次事务照常 `committed`。**已 ack 之后的进程死亡面为有意不覆盖**（2026-12-06 裁，issue #19）：`SelfUpdater::handoff` 在 `src/self_update.cpp:255-257` 一看见 ack 就 `return true` 让位，可观测窗口 ≤ 一个 50 ms 轮询周期，小于剧本每 tick spawn 观测进程自身的成本，击杀竞速在共享 runner 上必输（首笔 `c2aa92b` 的 mac/windows 红即红在这条自设竞速）；该面由"正向让位用例＋journal 唯一真源的 `--recover-pending` 重驱"间接承接，加时序测试缝需动产品码，已裁不做。
 - 多 CDN 故障转移和真实网络断点续传主要由假传输单测覆盖，真实公网演练不足。
 - Windows Authenticode 真实证书签名、杀毒软件锁文件矩阵、系统服务故障矩阵尚未完整验证；UAC 一次性提权虽已有真机成功记录，但样本和场景仍有限。
 - macOS 发布脚本当前主要构建本机 arm64，不提供 Intel/universal；Windows Inno 安装包和 Linux deb/AppImage 未接入。
