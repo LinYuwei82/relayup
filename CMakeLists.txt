@@ -279,6 +279,33 @@ if(WIN32)
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_install_helper_reset_parse.ps1")
 endif()
+# S3 取证剧本族的两道离线门（只进门件，真机剧本本身刻意不注册进 CI——
+# 静态门第 7 节会对"真机剧本进 CMake"的回归直接判红）：
+#   1) 文本/结构静态门：bash -n、BOM、SRC-LITERAL 与 src/app 交叉核对、
+#      取证先于删树、恢复在 finally、哨兵可 grep、凭据字面量禁令。
+find_program(RELAYUP_BASH NAMES bash)
+if(RELAYUP_BASH)
+  add_test(NAME relayup_ci_evidence_scripts_static
+    COMMAND ${RELAYUP_BASH}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_ci_evidence_scripts_static.sh"
+            "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+#   2) 故障判据纯函数门：ParseFile 0 错 + AST 抽取 + `. $loader` 点源后跑夹具。
+#      Windows 用 powershell；其他平台 -DRELAYUP_PWSH=<pwsh> 或 PATH 里有 pwsh 才挂。
+if(WIN32)
+  add_test(NAME relayup_ci_evidence_fault_harness_parse
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_fault_harness_parse.ps1")
+else()
+  if(NOT RELAYUP_PWSH)
+    find_program(RELAYUP_PWSH NAMES pwsh)
+  endif()
+  if(RELAYUP_PWSH)
+    add_test(NAME relayup_ci_evidence_fault_harness_parse
+      COMMAND ${RELAYUP_PWSH} -NoProfile -File
+              "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_windows_fault_harness_parse.ps1")
+  endif()
+endif()
 add_test(NAME relayup_tests_core COMMAND relayup_tests_core)
 add_test(NAME relayup_tests_http COMMAND relayup_tests_http)
 add_test(NAME relayup_tests_archive COMMAND relayup_tests_archive)
